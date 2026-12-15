@@ -21,7 +21,8 @@ import { FIRST_SESSION_MS, KEEP_DOWN, PLIST_DECL, PLIST_LABEL, PLIST_MARK, UNIT_
   latestResumeIn, pickSession, plistIsOurs, plistKeepsPath, plistPath, plistText, reportLine, reviveOrder, reviveTargets, sameBoot, seatHomeOf, seatHomesRecorded, sweptSince, unitIsOurs, unitPath, unitText } from "../mods/am-sidebar/revive.js";
 import { firstLine as firstLineTrusted, firstLineWithIdentity, passReads } from "../mods/am-sidebar/sessionFiles.mjs";
 import { readJsonLines } from "./log-lines.mjs";
-import { servicePath, unitKeepsPath } from "../mods/am-sidebar/revive.js";
+import { LEASE_PLIST_LABEL, LEASE_TIMER, leasePlistIsOurs, leasePlistPath, leasePlistText, leaseServiceIsOurs,
+  leaseServicePath, leaseServiceText, leaseTimerIsOurs, leaseTimerPath, leaseTimerText, servicePath, unitKeepsPath } from "../mods/am-sidebar/revive.js";
 import { scratchProject, scratchRoot } from "./scratch-project.mjs";
 import { codexCandidate, codexHomeOf, codexRolloutId, codexSessionsDir, kimiCandidates, kimiHomeOf, kimiIndexPath, uuidV7Ms } from "../mods/am-sidebar/revive.js";
 
@@ -2457,4 +2458,81 @@ test("#1418 defect A K9: revive of a keep-wrapped helper running no agent (npm r
   const run = runNamed(s, "t8");
   assert.ok(run && !run.includes("--keep"), run?.join(" "));
   assert.deepEqual(commandOf(run), ["sh", "-c", KEEP]);
+});
+
+test("lease timer definitions keep their marks, quote the runner and use a five-minute interval", () => {
+  const runner = "/home/test folder/am";
+  const env = { PATH: "/bin:/usr/bin", HERDR_APP_HOME: "/home/test & app" };
+  const service = leaseServiceText({ runner, env });
+  assert.equal(leaseServiceIsOurs(service), true);
+  assert.ok(service.includes(`ExecStart="${runner}" lease pass`), service);
+  assert.match(service, /^TimeoutStartSec=300$/m);
+  const timer = leaseTimerText();
+  assert.equal(leaseTimerIsOurs(timer), true);
+  assert.match(timer, /^OnCalendar=\*:0\/5$/m);
+  assert.match(timer, /^Unit=automagik-herdr-lease\.service$/m);
+  const plist = leasePlistText({ runner, env });
+  assert.equal(leasePlistIsOurs(plist), true);
+  assert.ok(plist.includes(`<string>${runner}</string>`));
+  assert.match(plist, /<key>StartInterval<\/key><integer>300<\/integer>/);
+  assert.match(plist, /test &amp; app/);
+  assert.doesNotMatch(plist, /RunAtLoad|KeepAlive/);
+});
+
+test("am lease timer installs, checks and removes only the marked Linux units", (t) => {
+  const s = world(t, { os: "Linux" });
+  const service = leaseServicePath(s.home);
+  const timer = leaseTimerPath(s.home);
+  const args = ["lease", "timer"];
+  const run = (verb) => s.cli([...args, verb, "--json"]);
+  const installed = run("install");
+  assert.equal(installed.code, 0, installed.err);
+  assert.equal(leaseServiceIsOurs(readFileSync(service, "utf8")), true);
+  assert.equal(leaseTimerIsOurs(readFileSync(timer, "utf8")), true);
+  assert.deepEqual(s.sysCalls(), ["--user daemon-reload", "--user daemon-reload", `--user enable --now ${LEASE_TIMER}`]);
+  const status = run("status");
+  assert.equal(status.code, 0, status.err);
+  assert.deepEqual(status.json(), { service, timer, installed: true, ours: true, enabled: true });
+  const removed = run("uninstall");
+  assert.equal(removed.code, 0, removed.err);
+  assert.deepEqual(s.sysCalls().slice(-3),
+    [`--user is-enabled ${LEASE_TIMER}`, `--user disable --now ${LEASE_TIMER}`, "--user daemon-reload"]);
+  assert.equal(existsSync(service), false);
+  assert.equal(existsSync(timer), false);
+  writeFileSync(timer, "user timer\n");
+  assert.equal(run("uninstall").code, 1);
+  assert.equal(readFileSync(timer, "utf8"), "user timer\n");
+});
+
+test("am lease timer install leaves no files when the systemd user session fails", (t) => {
+  const s = world(t, { os: "Linux" });
+  const r = s.cli(["lease", "timer", "install"], { env: { SYSTEMCTL_FAIL: "1" } });
+  assert.equal(r.code, 1, r.err);
+  assert.match(r.err, /systemd user session is not available/);
+  assert.match(r.err, /cron: "\*\/5 \* \* \* \*"/);
+  assert.match(r.err, /argv: \["am", "lease", "pass"\]/);
+  assert.equal(existsSync(leaseServicePath(s.home)), false);
+  assert.equal(existsSync(leaseTimerPath(s.home)), false);
+  assert.deepEqual(s.sysCalls(), ["--user daemon-reload"]);
+});
+
+test("am lease timer writes a macOS agent without bootstrapping and checks launchd before removal", (t) => {
+  const s = world(t, { os: "Darwin" });
+  const path = leasePlistPath(s.home);
+  const target = `gui/${process.getuid()}/${LEASE_PLIST_LABEL}`;
+  const installed = s.cli(["lease", "timer", "install"]);
+  assert.equal(installed.code, 0, installed.err);
+  assert.match(installed.out, /launchctl bootstrap/);
+  assert.match(readFileSync(path, "utf8"), /StartInterval<\/key><integer>300<\/integer>/);
+  assert.deepEqual(s.lcCalls(), []);
+  const status = s.cli(["lease", "timer", "status", "--json"]);
+  assert.equal(status.code, 0, status.err);
+  assert.deepEqual(status.json(), { path, label: LEASE_PLIST_LABEL, installed: true, ours: true, enabled: true });
+  const failed = s.cli(["lease", "timer", "uninstall"], { env: { LAUNCHCTL_PRINT_EXIT: "64" } });
+  assert.equal(failed.code, 1, failed.err);
+  assert.equal(existsSync(path), true);
+  const removed = s.cli(["lease", "timer", "uninstall"], { env: { LAUNCHCTL_LOADED: "1" } });
+  assert.equal(removed.code, 0, removed.err);
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(s.lcCalls(), [`print ${target}`, `print ${target}`, `bootout ${target}`]);
 });

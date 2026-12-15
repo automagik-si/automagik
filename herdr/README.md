@@ -728,6 +728,9 @@ am worker "<task>" (--branch B [--base REF] | --worktree DIR)
 am worker kill <pane>   # end a worker you started with am worker. Plain hc run cleanup belongs to the project's main bot.
 am worker done --report <file> [--state done|blocked]  # finish your own worker pane
 am gate record (--pass | --fail) --duration-ms N [--tests N] [--head COMMIT] -- <gate command...>  # record a gate's result (a worker's pane)
+am lease pass                                  # renew active task leases, release stalled/ended ones, retire old ones
+am lease show [<task>] [--project DIR]         # show task leases and shadow refusal log
+am lease timer install | uninstall | status    # install, remove or check the 5-minute lease pass timer
 am update [--check | --rollback | --retry-skipped]
 am meter install [--machine M | --linked | --local] | meter uninstall
 am machines [update [--machine M | --linked | --local] | --auto on|off|status [--machine M]]
@@ -1001,6 +1004,34 @@ way. When the command is gone, or its bounded read-only question doesn't answer,
 itself — with the same 113/exact-words rule — before it removes the pack and its link. It never
 overrules a refusal from a command that answered.
 Panes on a linked machine are that machine's own to bring back.
+
+## Task leases (shadow)
+
+When a writer starts with `am worker --task` in a repository with a remote, am records a task lease
+on this computer. Workers still start and panes keep running. The local
+`<app home>/automagik-herdr/lease-shadow.jsonl` records starts a lease would have refused and
+panes it would have stopped.
+
+Run `am lease timer install` on the computer that runs the workers to enable a pass every five
+minutes. It renews active leases, releases stalled or ended ones, and retires old ones.
+Use `am lease timer status` to check it and `am lease timer uninstall` to remove it. On Linux it
+uses `~/.config/systemd/user/automagik-herdr-lease.{service,timer}`. On macOS it uses
+`~/Library/LaunchAgents/dev.herdr.automagik-herdr-lease.plist`, which loads at the next login.
+
+On systems without systemd or launchd, add this command to the Herdr automations scheduler.
+
+```yaml
+automations:
+  - name: lease-pass
+    cron: "*/5 * * * *"
+    command:
+      argv: ["am", "lease", "pass"]
+    timeout_minutes: 4
+```
+
+After a week, run `am lease show` or `am lease show --json` to see the leases and the week's
+shadow entries. The corresponding `lease.*` facts are in
+`<app home>/automagik-herdr/facts/ae2-<YYYY-MM-DD>.jsonl`.
 
 ## More than one holder (#1432)
 

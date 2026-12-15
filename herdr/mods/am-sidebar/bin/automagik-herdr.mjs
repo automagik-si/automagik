@@ -9,7 +9,7 @@
 // Apache-2.0.
 
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, closeSync, constants, existsSync, fchmodSync, fstatSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, realpathSync,
   readSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync,
   writeSync } from "node:fs";
@@ -65,6 +65,12 @@ import { BORN_SLACK_MS, FIRST_SESSION_MS, PLIST_LABEL, SERVICE_WAIT_S, UNIT_NAME
   countsLine, discoversSession, dshHomeOf, dshSessionOf, dshSessionsDir, isBareShell, kimiCandidates, kimiHomeOf, kimiIndexPath, launchEnvOf, launchHomeEnv, launchdNotLoaded, ledgerRivals,
   lastText, latestResumeIn, lostSeatRefusal, pickSession, plistIsOurs, plistKeepsPath, plistPath, plistText, reportLine, reviveOrder, reviveTargets,
   sameBoot, seatHint, seatHomeOf, seatHomesRecorded, seatNow, servicePath, sweptSince, unitIsOurs, unitKeepsPath, unitPath, unitText, uuidV7Ms } from "../revive.js";
+import { LEASE_PLIST_LABEL, LEASE_TIMER, leasePlistIsOurs, leasePlistPath, leasePlistText, leaseServiceIsOurs,
+  leaseServicePath, leaseServiceText, leaseTimerIsOurs, leaseTimerPath, leaseTimerText } from "../revive.js";
+import { CAS_TRIES, DOC_CALL_MS, INDEX_NAME, LEASE_MS, LEASE_STEP_MS, PASS_BUDGET_MS, PASS_EVERY_MIN, PENDING_MS,
+  RESUME_REASONS, RETIRE_MS, appendShadow, bindDecision, claimDecision, derivedState, firstLease, indexShape, indexWith,
+  indexWithout, leaseName, leasePassLockPath, leasePassPath, leaseShape, passDecision, readShadow, releaseDecision,
+  releaseReason, schedulerEntry, screenDigest, startFailedDecision } from "../leases.mjs";
 import { firstLineWithIdentity, passReads, wholeTextWithIdentity } from "../sessionFiles.mjs";
 import { autoStatus, readAuto, binDirOf, checkForUpdate, defaultModsDir, installUpdate, liveHome, managedPack, readMarker, relinkCli, rollback as rollbackPack, stateDirOf, writeAuto, writeMarker } from "../update.mjs";
 import { NO_UPDATE_ENV, OLD_PACK_NAME, PACK_NAME, POCKET_LINK, heldModLine, updatesOff } from "../release.js";
@@ -94,7 +100,7 @@ import { loginEdit, setLoginOp, writerCapability, writerQualified, WRITER_MAX_BY
 import { exceptionWarning, routeManaged } from "../accountsLaunch.js";
 import { paneLogin } from "../loginProbe.js";
 import { DIRECT_LOGIN_PROBLEM, VENDORS, botLoginWords, directLoginVendor, loginLaunchHome, loginLaunchProblem, loginPolicyActive, loginPolicyEnv, loginPolicyForward, loginReadIo, resolveLogin } from "../loginRecord.js";
-import { DocError, docGet } from "../docGet.mjs";
+import { DocError, docGet, docRead, docSet, docUpdate } from "../docGet.mjs";
 import { isGuardFolder } from "../hcGuard.mjs";
 import { heldTarget } from "../hcGuard.mjs";
 import { SHARED_ROLES, SHARED_SEND_RANKS } from "../hcGuard.mjs";
@@ -106,7 +112,7 @@ import { APPROVAL_REVIEW, approvalProjectWord, approvedGrant, approvedProxyEnabl
   approvedRootOf, approvedWorkerHome, canonicalProject, commitApproval, escapeForTerminal, MissingApprovedRecord, parseApprovedRecord,
   previewApproval, proxyStateFor, readApprovedRecord, shellWord } from "../approved.js";
 import { hooksNotice } from "../migrateHooks.mjs";
-import { FACTS_DIR, appendFact, gateCheck, gateCheckKey, gateResult, repoOf, taskBound, workerEnded, workerRestartAt, workerStarted } from "../aeFacts.mjs";
+import { FACTS_DIR, appendFact, gateCheck, gateCheckKey, gateResult, leaseClaimed, leaseReleased, leaseRenewed, repoOf, taskBound, taskIssue, workerEnded, workerRestartAt, workerStarted } from "../aeFacts.mjs";
 import { SPACE_LABEL, plan as tidyPlan, planText } from "../tidy.js";
 import { fixNonVisual, readState, spacesOf } from "./state.mjs";
 import { bindWorkerSkillTeam, fitWorkerSkillArgs, readWorkerSkills, skillName, workerSkillLines } from "../workerSkills.mjs";
@@ -2836,6 +2842,10 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 The command's words are kept only as a keyed digest. --head: the
                                 commit tested (default: the worktree's HEAD). Exit 0 recorded,
                                 2 usage, 1 not recorded
+  lease pass                    renew active task leases, release stalled or ended ones, retire old ones
+  lease show [<task>]           show this computer's task leases and shadow refusal log (exit 3 if none)
+  lease timer install | uninstall | status
+                                install, remove or check the 5-minute user timer for am lease pass
   skill [name]                  from a worker's pane: list its Bot's Automatic skills or load one body
   reap                          explicitly check all ended workers' created worktrees, across
                                 repositories. Remove only with verified ownership and current
@@ -9127,8 +9137,8 @@ const isDir = (dir) => { try { return statSync(dir).isDirectory(); } catch { ret
  * there is no such terminal, or { state: "unknown", why } when hc failed otherwise.
  * The retirement walk requires a structured not_found before dropping a listed edge.
  */
-async function hcState(terminal) {
-  const r = await hc(["get", terminal, "--json"]);
+async function hcState(terminal, { timeout } = {}) {
+  const r = await hc(["get", terminal, "--json"], { timeout });
   if (r.code === 0) {
     try { const get = JSON.parse(r.stdout); return { state: get?.state === "finished" ? "finished" : "live", get }; } catch { /* below */ }
     return { state: "unknown", why: `hc get ${terminal} printed no JSON` };
@@ -15789,6 +15799,7 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     }
     const unrecorded = await recordWorkerEnded(row, handover.state, killed.endedPane);
     if (unrecorded) warnings.push(unrecorded);
+    await shadowRelease(row, handover.state, deadline);
     if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
       const current = lstatSync(source, { throwIfNoEntry: false });
       if (current && reportFileIdentity(current) === identity) unlinkSync(source);
@@ -15815,6 +15826,183 @@ async function recordWorkerEnded(row, how, ended) {
     exitCode: ended?.exit_code, signal: ended?.signal, threshold: workerRestartAt(bot) });
   const why = appendFact(appHome(), f);
   return why ? `${row.terminal}'s worker.ended fact isn't in ${FACTS_DIR}: ${why}.` : null;
+}
+
+function docErrorWhy(e) {
+  if (e?.kind === "timeout" || e?.timedOut) return "timeout";
+  if (e?.kind === "conflict") return "conflict";
+  if (e?.kind === "no_hc" || /not on PATH/.test(e?.message ?? "")) return "no_hc";
+  if (e?.kind === "unreadable") return "unreadable";
+  return "refused";
+}
+
+function leaseDocOpts(deadlineMs = null) {
+  return { hc: hcExecutable(realHcPath()), env: localHcEnv(), timeoutMs: DOC_CALL_MS,
+    ...(deadlineMs !== null ? { deadlineMs } : {}) };
+}
+
+function leaseCallOpts(opts) {
+  if (opts.deadlineMs === undefined) return opts;
+  const left = opts.deadlineMs - Date.now();
+  if (left <= 0) throw new DocError("The lease step ran out of time.", 1, "timeout");
+  return { ...opts, timeoutMs: Math.min(opts.timeoutMs, left) };
+}
+
+function shadowSkip(step, why, task) {
+  appendShadow(appHome(), { v: 1, at: Date.now(), kind: "skipped", step, why, task: task ?? null });
+}
+
+const shadowHolder = (holder) => holder
+  ? { terminal: holder.terminal, created_ms: holder.created_ms, bot: holder.bot } : null;
+
+async function shadowHolderEnded(holder, deadlineMs) {
+  if (typeof holder?.terminal !== "string") return null;
+  const state = await hcState(holder.terminal, { timeout: Math.min(DOC_CALL_MS, Math.max(100, deadlineMs - Date.now())) });
+  if (state.state === "unknown") return null;
+  return state.state === "gone" || state.state === "finished" || state.get?.created_ms !== holder.created_ms;
+}
+
+async function shadowClaim({ repo, task, branch, core, bot, queuedMs }) {
+  try {
+    const deadlineMs = Date.now() + LEASE_STEP_MS;
+    const opts = leaseDocOpts(deadlineMs);
+    const name = leaseName(repo, task);
+    const claim = randomBytes(16).toString("hex");
+    const wouldRefuse = (lease, holderEnded) => appendShadow(appHome(), {
+      v: 1, at: Date.now(), kind: "would_refuse", repo, task, name, epoch: lease.epoch, state: lease.state,
+      holder: shadowHolder(lease.holder), holder_ended: holderEnded, by: { bot },
+    });
+
+    const cur = await docRead(name, leaseCallOpts(opts));
+    if (cur.value !== null) {
+      const shape = leaseShape(cur.value, repo, task);
+      if (!shape.ok) {
+        shadowSkip("claim", shape.why, task);
+        return null;
+      }
+      if (cur.value.state === "fencing" || (cur.value.state === "held" && cur.value.expires_ms > Date.now())) {
+        wouldRefuse(cur.value, await shadowHolderEnded(cur.value.holder, deadlineMs));
+        return null;
+      }
+    }
+    if (cur.value === null || cur.value.state === "retired") {
+      await docUpdate(name, (val) => {
+        if (val === null) return firstLease({ repo, task, issue: taskIssue(task), branch });
+        if (val.v === 1 && val.repo === repo && val.task === task && val.state === "retired") {
+          return { ...val, state: "released" };
+        }
+      }, { tries: CAS_TRIES, ...opts });
+    }
+
+    let idxBad = false;
+    await docUpdate(INDEX_NAME, (val) => {
+      const s = indexShape(val);
+      if (!s.ok) {
+        idxBad = true;
+        return undefined;
+      }
+      return indexWith(s.index, name, repo, task);
+    }, { tries: CAS_TRIES, ...opts });
+    if (idxBad) {
+      shadowSkip("claim", "unreadable", task);
+      return null;
+    }
+
+    const ended = new Map();
+    let outcome = null;
+    const res = await docUpdate(name, async (val) => {
+      outcome = null;
+      if (val === null || val.state === "retired") {
+        outcome = { abort: "conflict" };
+        return undefined;
+      }
+      const shape = leaseShape(val, repo, task);
+      if (!shape.ok) {
+        outcome = { abort: shape.why };
+        return undefined;
+      }
+      let holderEnded = null;
+      if (typeof val.holder?.terminal === "string") {
+        const key = `${val.holder.terminal}:${val.holder.created_ms}`;
+        if (!ended.has(key)) ended.set(key, await shadowHolderEnded(val.holder, deadlineMs));
+        holderEnded = ended.get(key);
+      }
+      const d = claimDecision(val, { claim, core, bot, branch, issue: taskIssue(task), queuedMs, now: Date.now(), holderEnded });
+      if (d.abort) {
+        outcome = { abort: d.abort };
+        return undefined;
+      }
+      if (d.refuse) {
+        outcome = { refuse: d, holderEnded };
+        return undefined;
+      }
+      outcome = { claimed: d.write, wouldFence: d.wouldFence, oldHolder: d.oldHolder };
+      return d.write;
+    }, { tries: CAS_TRIES, ...opts });
+    if (outcome?.abort) {
+      shadowSkip("claim", outcome.abort, task);
+      return null;
+    }
+    if (outcome?.refuse) {
+      wouldRefuse(outcome.refuse, outcome.holderEnded);
+      return null;
+    }
+    if (res.written) {
+      if (outcome.wouldFence) appendShadow(appHome(), {
+        v: 1, at: Date.now(), kind: "would_fence", repo, task, name, epoch: res.value.epoch,
+        holder: shadowHolder(outcome.oldHolder), by: { bot },
+      });
+      return { name, repo, task, claim, epoch: res.value.epoch, claimedMs: res.value.claimed_ms, expiresMs: res.value.expires_ms };
+    }
+    return null;
+  } catch (e) {
+    shadowSkip("claim", docErrorWhy(e), task);
+    return null;
+  }
+}
+
+async function shadowStartFailed(lease) {
+  try {
+    await docUpdate(lease.name, (val) => startFailedDecision(val, { claim: lease.claim, now: Date.now() }),
+      { tries: CAS_TRIES, ...leaseDocOpts(Date.now() + LEASE_STEP_MS) });
+  } catch (e) {
+    shadowSkip("start_failed", docErrorWhy(e), lease.task);
+  }
+}
+
+async function shadowBind(lease, { row, repo, turn }) {
+  try {
+    const res = await docUpdate(lease.name, (val) => bindDecision(val, {
+      claim: lease.claim, core: row.core, terminal: row.terminal, createdMs: row.created_ms, turn,
+    }), { tries: CAS_TRIES, ...leaseDocOpts(Date.now() + LEASE_STEP_MS) });
+    if (res.written) appendFact(appHome(), leaseClaimed({
+      row, repo, ts: Date.now(), epoch: lease.epoch, expiresMs: lease.expiresMs, claimedMs: lease.claimedMs, resume: false,
+    }));
+  } catch (e) {
+    shadowSkip("bind", docErrorWhy(e), lease.task);
+  }
+}
+
+async function shadowRelease(row, reason, deadline) {
+  try {
+    if (!row?.task || !writesWorktree({ [WORKER_ROLE_LABEL]: row.role }) || !launchKey(row)) return;
+    const left = Math.min(LEASE_STEP_MS, Math.max(0, deadline - Date.now()));
+    if (left <= 0) {
+      shadowSkip("release", "timeout", row.task);
+      return;
+    }
+    const repo = await repoOf(row.project, workerReportGit);
+    if (!repo) return;
+    const name = leaseName(repo, row.task);
+    const res = await docUpdate(name, (val) => releaseDecision(val, {
+      core: row.core, terminal: row.terminal, createdMs: row.created_ms, reason, now: Date.now(),
+    }), { tries: CAS_TRIES, ...leaseDocOpts(Date.now() + left) });
+    if (res.written) appendFact(appHome(), leaseReleased({
+      row, repo, ts: res.value.released.ms, epoch: res.value.epoch, reason,
+    }));
+  } catch (e) {
+    shadowSkip("release", docErrorWhy(e), row.task);
+  }
 }
 
 const GATE_USAGE = "Usage: am gate record (--pass | --fail) --duration-ms <n> [--tests <n>] [--head <commit>] [--json] -- <gate command...>";
@@ -17589,7 +17777,19 @@ async function cmdWorker(opts, rest) {
     }
     const prepare = messageFirst ? undefined : workerSkillTransport(skillTeam, bot.id, warnings,
       (_original, catalog) => serialize(taskText(catalog)));
-    const started = await hcStartRun(proxied ? hcReal : hc, args, name, undefined, prepare);
+    const leaseWanted = taskId !== undefined && role !== "review" && !linked && !proxied;
+    const leaseRepo = leaseWanted ? await repoOf(place.worktree, git) : null;
+    const leaseCore = leaseRepo ? (core ?? await rowCore()) : null;
+    const lease = leaseRepo && leaseCore
+      ? await shadowClaim({ repo: leaseRepo, task: taskId, branch: place.branch, core: leaseCore, bot: bot.id, queuedMs: askedAt })
+      : null;
+    let started;
+    try {
+      started = await hcStartRun(proxied ? hcReal : hc, args, name, undefined, prepare);
+    } catch (e) {
+      if (lease) await shadowStartFailed(lease);
+      throw e;
+    }
     const { address } = started;
     // #1208: the pane is this launch only when its argv carries this launch's id; checked on every reply.
     const pane = chosen ? await verifiedChosenSpawn(chosen, address, started.late ? started.get : null, name, core) : null;
@@ -17603,7 +17803,7 @@ async function cmdWorker(opts, rest) {
       warnings.push(`${name} started, but its task wasn't delivered: hc never saw its terminal report a status${why ? ` (${why})` : ""}. `
         + `Send it: hc send ${address} "<task>".`);
     }
-    return { address, name, proxied, pane, answer: started.answer, homeEnv: loginLaunchHome(homeEnv, freshLogin) };
+    return { address, name, proxied, pane, answer: started.answer, homeEnv: loginLaunchHome(homeEnv, freshLogin), lease, leaseRepo };
   }, { wait: Math.max(0, deadline - Date.now()), what: `the worker lock on ${place.worktree}` });
   const started = await (taskName ? withLockAsync(taskLock(lockDir, taskName), inWorktree,
     { wait: WORKER_LOCK_WAIT, what: `the task name ${taskName}` }) : inWorktree())
@@ -17636,7 +17836,7 @@ async function cmdWorker(opts, rest) {
   // the row's launch key, in the app home the row went to. A launch hc gave no key for (no
   // created_ms) writes none: nothing could join it.
   if (launchKey(startedRow)) {
-    const repo = project.machine ? null : await repoOf(place.worktree, git);
+    const repo = project.machine ? null : (started.leaseRepo ?? await repoOf(place.worktree, git));
     const at = Date.now();
     const facts = [["worker.started", workerStarted({ row: startedRow, repo, ts: at })],
       ...(taskId !== undefined ? [["task.bound", taskBound({ row: startedRow, repo, ts: at, queuedMs: askedAt })]] : [])];
@@ -17644,6 +17844,7 @@ async function cmdWorker(opts, rest) {
       const why = appendFact(appHome(), f);
       if (why) warnings.push(`${terminal} runs, but its ${type} fact isn't in ${FACTS_DIR}: ${why}.`);
     }
+    if (started.lease) await shadowBind(started.lease, { row: startedRow, repo, turn: observed?.turn ?? 0 });
   }
   // An agent that takes no first prompt on its command line (kimi, #1032) started bare: its task
   // goes in as its first message, through the hc that started it, outside the worktree's lock.
@@ -18283,6 +18484,367 @@ async function reviveLaunchd(opts, verb) {
   notes.push("The agent keeps this PATH to find the agents and hc; rerunning am revive service install refreshes it.");
   return opts.json ? { path: plist, label: PLIST_LABEL, installed: true, enabled: true, runner, kept_path: keptPath, notes }
     : [`Installed the revive login service (${plist}): after a restart it runs ${runner} revive --boot.`, ...notes].join("\n");
+}
+
+const LEASE_USAGE = "Usage: am lease (pass | show [<task>] [--project DIR] | timer install|uninstall|status) [--json]";
+
+async function cmdLease(opts, [verb, ...rest]) {
+  const allowed = verb === "show" ? ["json", "project"] : ["json"];
+  if (Object.keys(opts).some((opt) => !allowed.includes(opt))) throw new CliError(LEASE_USAGE, 2);
+  if (verb === "pass" && rest.length === 0) return leasePass(opts);
+  if (verb === "show" && rest.length <= 1) return leaseShow(opts, rest);
+  if (verb === "timer") return leaseTimer(opts, rest);
+  throw new CliError(LEASE_USAGE, 2);
+}
+
+function passScreenState(path) {
+  try {
+    const value = JSON.parse(readBoundedFile(path, 1024 * 1024).toString("utf8"));
+    if (value?.v === 1 && /^[0-9a-f]{32}$/.test(value.salt) && object(value.screens)) return value;
+  } catch { /* the first look at each screen establishes a baseline */ }
+  return { v: 1, salt: randomBytes(16).toString("hex"), screens: {} };
+}
+
+const sameLeaseHolder = (a, b) => a?.claim === b?.claim && a?.core === b?.core
+  && a?.terminal === b?.terminal && a?.created_ms === b?.created_ms;
+
+async function removeRetiredLease(name, opts) {
+  let last;
+  for (let attempt = 0; attempt < CAS_TRIES; attempt += 1) {
+    const { value: index, version } = await docRead(INDEX_NAME, leaseCallOpts(opts));
+    if (!indexShape(index).ok) throw new DocError("The lease index could not be read.", 1, "unreadable");
+    const { value: lease } = await docRead(name, leaseCallOpts(opts));
+    if (lease?.v !== 1 || lease.state !== "retired") return;
+    const next = indexWithout(index, name);
+    if (next === undefined) return;
+    try {
+      await docSet(INDEX_NAME, next, version, leaseCallOpts(opts));
+      return;
+    } catch (e) {
+      if (!(e instanceof DocError) || e.kind !== "conflict") throw e;
+      last = e;
+    }
+  }
+  throw last;
+}
+
+function passLeaseRow(lease, starts) {
+  const { core, terminal, created_ms, bot } = lease.holder;
+  const row = { core, terminal, created_ms, botId: bot, branch: lease.branch, task: lease.task, role: null, agent: null };
+  return starts.get(launchKey(row)) ?? row;
+}
+
+async function passLeaseObservation(value, core, row, ledger, opts) {
+  const holder = value.holder;
+  if (!holder?.terminal || holder.core !== core || value.state === "fencing" || value.state === "retired") return {};
+  const resumable = value.state === "released" && RESUME_REASONS.includes(value.released?.reason);
+  if (value.state === "released" && !resumable && !(Date.now() - value.released?.ms >= RETIRE_MS)) return {};
+  const hc = await hcState(holder.terminal, { timeout: leaseCallOpts(opts).timeoutMs });
+  if (hc.state !== "live" || hc.get?.created_ms !== holder.created_ms || (value.state !== "held" && !resumable)) return { hc };
+  const capture = hc.get?.status?.state === "working" ? null : await readScreenCapture(holder.terminal);
+  const screen = capture?.ok ? capture.text : null;
+  let overThreshold = false;
+  if (row?.project && resolveAgent(row.agent) === "claude") {
+    let bot = null;
+    try { bot = loadProject(row.project).file.bots.find((b) => b.id === row.botId) ?? null; } catch { /* no threshold */ }
+    const threshold = workerRestartAt(bot);
+    if (threshold !== null) {
+      const ctx = seatContext(null, { agent: row.agent }, hc.get, ledger);
+      overThreshold = Number.isSafeInteger(ctx?.tokens) && ctx.tokens >= threshold;
+    }
+  }
+  return { hc, screen, overThreshold };
+}
+
+function passLeaseFact(decision, value, row) {
+  const { epoch, repo, expires_ms } = value;
+  if (decision.action === "renew") return leaseRenewed({
+    row, repo, ts: value.renewed_ms, epoch, expiresMs: expires_ms, turn: value.holder.turn,
+  });
+  if (decision.action === "resume") return leaseClaimed({
+    row, repo, ts: value.claimed_ms, epoch, expiresMs: expires_ms, claimedMs: value.claimed_ms, resume: true,
+  });
+  return leaseReleased({ row, repo, ts: value.released.ms, epoch, reason: decision.reason });
+}
+
+function leaseIndexEntry(name, entry) {
+  return typeof entry?.repo === "string" && typeof entry?.task === "string" && name === leaseName(entry.repo, entry.task);
+}
+
+async function passIndexedLease(name, entry, core, opts, ledger, starts, state, out) {
+  if (!leaseIndexEntry(name, entry)) throw new DocError("The lease index entry could not be read.", 1, "unreadable");
+  const { value, version } = await docRead(name, leaseCallOpts(opts));
+  const shape = leaseShape(value, entry.repo, entry.task);
+  if (!shape.ok) {
+    out.failed.push({ name, why: shape.why });
+    return;
+  }
+  const holder = value.holder;
+  const row = holder?.terminal ? passLeaseRow(value, starts) : null;
+  const observed = await passLeaseObservation(value, core, row, ledger, opts);
+  const now = Date.now();
+  const previous = state.screens[name];
+  const sameScreenLaunch = previous && previous.terminal === holder?.terminal && previous.created_ms === holder?.created_ms;
+  const get = observed.hc?.get;
+  const hasStatus = Boolean(get?.status && typeof get.status.state === "string");
+  const turn = Number.isSafeInteger(get?.turn) && get.turn >= 0 ? get.turn : 0;
+  const digest = !hasStatus && turn === 0 && holder?.turn === 0 && observed.screen != null
+    ? screenDigest(state.salt, observed.screen) : null;
+  const decision = passDecision(value, { ...observed, screenChanged: Boolean(digest && sameScreenLaunch && previous.digest !== digest), now });
+  let current = value;
+  if (decision.write) {
+    // Observations belong to this revision. A concurrent release, renewal or claim gets a fresh
+    // observation on a later pass, even when it kept the same launch.
+    const result = await docUpdate(name, (val, readVersion) => {
+      if (readVersion !== version || val?.state !== value.state || !sameLeaseHolder(val.holder, holder)) return undefined;
+      return decision.write;
+    }, { tries: CAS_TRIES, ...opts });
+    if (!result.written) {
+      out.unchanged += 1;
+      current = result.value;
+    } else {
+      current = result.value;
+      if (decision.fact) appendFact(appHome(), passLeaseFact(decision, current, row));
+      const summary = { task: current.task, repo: current.repo, epoch: current.epoch };
+      if (decision.action === "renew") out.renewed.push({ ...summary, terminal: holder.terminal });
+      if (decision.action === "resume") out.resumed.push({ ...summary, terminal: holder.terminal });
+      if (decision.action === "release") out.released.push({ ...summary, reason: decision.reason });
+      if (decision.action === "retire") {
+        out.retired.push(summary);
+        await removeRetiredLease(name, opts);
+      }
+    }
+  } else if (decision.action === "remove_index") {
+    await removeRetiredLease(name, opts);
+  } else {
+    out[decision.action] += 1;
+  }
+  if (current?.state !== "held" || (previous && !sameScreenLaunch) || !sameLeaseHolder(current.holder, holder)) {
+    delete state.screens[name];
+  }
+  if (current?.state === "held" && sameLeaseHolder(current.holder, holder) && digest && (!sameScreenLaunch || previous.digest !== digest)) {
+    state.screens[name] = { terminal: holder.terminal, created_ms: holder.created_ms, digest, at: now };
+  }
+}
+
+function leasePassOutput(opts, out) {
+  if (opts.json) return out;
+  const reasons = new Map();
+  for (const { reason } of out.released) reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  const releases = [...reasons].map(([reason, count]) => `${reason} ${count}`).join(", ");
+  return `lease pass: ${out.leases} leases, ${out.renewed.length} renewed, ${out.released.length} released`
+    + (releases ? ` (${releases})` : "")
+    + `, ${out.resumed.length} resumed, ${out.retired.length} retired, ${out.unchanged} unchanged, ${out.fencing} fencing,`
+    + ` ${out.unknown} unknown, ${out.failed.length} failed, ${out.more} left for the next pass.`;
+}
+
+async function leasePass(opts) {
+  const lock = leasePassLockPath(appHome());
+  mkdirSync(dirname(lock), { recursive: true, mode: 0o700 });
+  try {
+    return await withLockAsync(lock, async () => {
+      const deadlineMs = Date.now() + PASS_BUDGET_MS;
+      const core = await rowCore();
+      if (!core) return opts.json ? { ran: false, reason: "no_core" }
+        : "lease pass: nothing was renewed or released because herdr-core is not answering.";
+      const docOpts = leaseDocOpts(deadlineMs);
+      let idxRead;
+      try { idxRead = await docRead(INDEX_NAME, leaseCallOpts(docOpts)); }
+      catch { throw new CliError("lease pass: am-lease-index could not be read."); }
+      const shape = indexShape(idxRead.value);
+      if (!shape.ok) throw new CliError("am-lease-index has an unsupported version or shape; nothing was written.", 1);
+      const { index } = shape;
+      const entries = Object.entries(index.leases);
+      const out = { ran: true, core, leases: entries.length, renewed: [], released: [], resumed: [], retired: [],
+        unchanged: 0, fencing: 0, unknown: 0, failed: [], more: 0 };
+      if (idxRead.value === null) return leasePassOutput(opts, out);
+      const ledger = workerLedgerRows();
+      const starts = new Map(ledger.filter((row) => row.event === "start" && row.kind === "worker")
+        .map((row) => [launchKey(row), row]));
+      const path = leasePassPath(appHome());
+      const state = passScreenState(path);
+      const initial = JSON.stringify(state);
+      for (const [name, entry] of entries) {
+        if (Date.now() >= deadlineMs) {
+          out.more += 1;
+          continue;
+        }
+        try {
+          await passIndexedLease(name, entry, core, docOpts, ledger, starts, state, out);
+        } catch (e) {
+          out.failed.push({ name, why: docErrorWhy(e) });
+        }
+      }
+      for (const name of Object.keys(state.screens)) {
+        if (!Object.hasOwn(index.leases, name)) delete state.screens[name];
+      }
+      const after = JSON.stringify(state);
+      if (after !== initial) {
+        try { writePrivateStateFile(path, after + "\n"); }
+        catch (e) { out.failed.push({ why: docErrorWhy(e) }); }
+      }
+      if (out.failed.length > 0) exitAfter.code = 1;
+      return leasePassOutput(opts, out);
+    }, { wait: 0, what: "the lease pass" });
+  } catch (e) {
+    if (!(e instanceof LockHeld)) throw e;
+    return opts.json ? { ran: false, reason: "locked" } : "another lease pass is running; this one did nothing";
+  }
+}
+
+function leaseShadowSummary(shadow, sinceMs) {
+  const skipped = shadow.filter((entry) => entry.kind === "skipped");
+  return {
+    since_ms: sinceMs, would_refuse: shadow.filter((entry) => entry.kind === "would_refuse"),
+    would_fence: shadow.filter((entry) => entry.kind === "would_fence"),
+    skipped: { count: skipped.length, last: skipped.at(-1) ?? null },
+  };
+}
+
+function leaseShadowText({ would_refuse, would_fence, skipped }) {
+  return `Shadow in the last 7 days: ${would_refuse.length} would-be refusals, ${would_fence.length} would-be stops, `
+    + `${skipped.count} skipped steps${skipped.last ? ` (last: ${skipped.last.why})` : ""}.`;
+}
+
+async function leaseShow(opts, [task]) {
+  let filterRepo;
+  if (opts.project !== undefined || task !== undefined) {
+    const folder = resolvePath(opts.project ?? process.cwd());
+    if (opts.project !== undefined && !statSync(folder, { throwIfNoEntry: false })?.isDirectory()) {
+      throw new CliError(`No directory at ${folder}.`, 2);
+    }
+    filterRepo = await repoOf(folder, git);
+    if (!filterRepo) throw new CliError("The project has no repository remote am can name.", 2);
+  }
+  const now = Date.now();
+  const sinceMs = now - RETIRE_MS;
+  const readLease = async (name, repo, task) => {
+    const { value, version } = await docRead(name, leaseDocOpts());
+    if (value === null) return null;
+    const shape = leaseShape(value, repo, task);
+    if (!shape.ok) throw new CliError(`Lease for ${task} in ${repo} could not be read (${shape.why}).`);
+    return { repo, task, name, version, lease: value, derived: derivedState(value, now) };
+  };
+  if (task !== undefined) {
+    const row = await readLease(leaseName(filterRepo, task), filterRepo, task);
+    if (!row) throw new CliError(`No lease for ${task} in ${filterRepo}.`, 3);
+    const shadow = readShadow(appHome(), sinceMs)
+      .filter((s) => (s.repo === filterRepo && s.task === task) || (s.kind === "skipped" && s.task === task));
+    if (opts.json) return { ...row, shadow };
+    const { lease, derived } = row;
+    const duration = derived.expires_in_ms === null ? "" : derived.state === "expired"
+      ? `, expired ${Math.round(-derived.expires_in_ms / 60_000)} min ago`
+      : `, expires in ${Math.ceil(derived.expires_in_ms / 60_000)} min`;
+    const holder = lease.holder ? lease.holder.terminal === null ? "pending"
+      : `${lease.holder.terminal} (${lease.holder.bot}), turn ${lease.holder.turn}` : "none";
+    return [`${task}  ${filterRepo}${lease.branch ? `  ${lease.branch}` : ""}`,
+      `  state   ${derived.state}${duration}${lease.released?.reason ? ` (${lease.released.reason})` : ""}`,
+      `  epoch   ${lease.epoch}`, `  holder  ${holder}`, `  ${leaseShadowText(leaseShadowSummary(shadow, sinceMs))}`].join("\n");
+  }
+  const core = await rowCore();
+  if (!core) throw new CliError("herdr-core is not answering on this computer.");
+  const { value } = await docRead(INDEX_NAME, leaseDocOpts());
+  const shape = indexShape(value);
+  if (!shape.ok) throw new CliError("am-lease-index has an unsupported version or shape.");
+  const leases = [];
+  for (const [name, entry] of Object.entries(shape.index.leases)) {
+    if (filterRepo && filterRepo !== entry?.repo) continue;
+    if (!leaseIndexEntry(name, entry)) throw new CliError("am-lease-index has an unreadable entry.");
+    const row = await readLease(name, entry.repo, entry.task);
+    if (!row) throw new CliError(`Indexed lease for ${entry.task} in ${entry.repo} could not be read.`);
+    leases.push(row);
+  }
+  const shadow = leaseShadowSummary(readShadow(appHome(), sinceMs), sinceMs);
+  if (opts.json) return { core, leases, shadow };
+  const rows = leases.map(({ task, repo, derived, lease }) => `${task}  ${repo}  ${derived.state}  ${lease.epoch}  `
+    + (lease.holder ? lease.holder.terminal ?? "pending" : "none"));
+  return [...(rows.length ? ["Task  Repository  State  Epoch  Holder", ...rows] : ["No leases on this computer."]),
+    leaseShadowText(shadow)].join("\n");
+}
+
+async function leaseTimer(opts, [verb, ...extra]) {
+  if (!["install", "uninstall", "status"].includes(verb) || extra.length) throw new CliError(LEASE_USAGE, 2);
+  const os = await serviceOs();
+  if (os === "Linux") return leaseTimerSystemd(opts, verb);
+  if (os === "Darwin") return leaseTimerLaunchd(opts, verb);
+  throw new CliError(`The lease pass timer is built for Linux (systemd user timer) and macOS (launchd agent), not for ${os}: nothing was written.\n\nRun the pass from the Herdr automations scheduler instead:\n${schedulerEntry()}`, 1);
+}
+
+const leaseTimerEnv = () => ({ ...(process.env.HERDR_APP_HOME ? { HERDR_APP_HOME: appHome() } : {}), PATH: reviveKeptPath() });
+const leaseTimerSaid = (r) => (r.stderr || r.stdout).trim().split("\n")[0] || `exit ${r.code}`;
+
+async function leaseTimerSystemd(opts, verb) {
+  const service = leaseServicePath(home());
+  const timer = leaseTimerPath(home());
+  const serviceText = readText(service);
+  const timerText = readText(timer);
+  const installed = serviceText !== null || timerText !== null;
+  const ours = (serviceText === null || leaseServiceIsOurs(serviceText)) && (timerText === null || leaseTimerIsOurs(timerText));
+  const systemctl = (args) => runProgram("systemctl", ["--user", ...args], { timeout: 20_000 });
+  if (verb === "status") {
+    const enabled = timerText !== null && (await systemctl(["is-enabled", LEASE_TIMER])).code === 0;
+    return opts.json ? { service, timer, installed, ours: installed && ours, enabled }
+      : !installed ? "The lease pass timer is not installed."
+        : `${timer}: ${ours ? "Automagik Herdr's" : "unmarked files present"}, ${enabled ? "enabled" : "disabled"}.`;
+  }
+  if (!ours) throw new CliError("An unmarked lease timer or service file is present. The files were left in place.");
+  if (verb === "uninstall") {
+    if (!installed) return opts.json ? { service, timer, removed: false } : "The lease pass timer is not installed.";
+    const off = await systemctl(["disable", "--now", LEASE_TIMER]);
+    if (off.code !== 0) throw new CliError(`Could not disable the lease pass timer (${leaseTimerSaid(off)}).`);
+    for (const leaseUnit of [service, timer]) if (existsSync(leaseUnit)) unlinkSync(leaseUnit);
+    const reload = await systemctl(["daemon-reload"]);
+    if (reload.code !== 0) throw new CliError(`The lease timer files were removed. systemd could not reload (${leaseTimerSaid(reload)}).`);
+    return opts.json ? { service, timer, removed: true } : "Removed the lease pass timer.";
+  }
+  const probe = await systemctl(["daemon-reload"]);
+  if (probe.code !== 0) {
+    throw new CliError(`systemd user session is not available (${leaseTimerSaid(probe)}); nothing was written.\n\nRun the pass from the Herdr automations scheduler instead:\n${schedulerEntry()}`, 1);
+  }
+  const runner = reviveRunner();
+  mkdirSync(dirname(service), { recursive: true });
+  writeFileSync(service, leaseServiceText({ runner, env: leaseTimerEnv() }), { mode: 0o644 });
+  writeFileSync(timer, leaseTimerText({ everyMin: PASS_EVERY_MIN }), { mode: 0o644 });
+  const reload = await systemctl(["daemon-reload"]);
+  const on = reload.code === 0 ? await systemctl(["enable", "--now", LEASE_TIMER]) : reload;
+  if (on.code !== 0) throw new CliError(`The lease timer files were written. systemd could not enable the timer (${leaseTimerSaid(on)}).`);
+  return opts.json ? { service, timer, installed: true, enabled: true } : "Installed and enabled the lease pass timer.";
+}
+
+async function leaseTimerLaunchd(opts, verb) {
+  const leasePlist = leasePlistPath(home());
+  const text = readText(leasePlist);
+  const present = text !== null;
+  const ours = leasePlistIsOurs(text);
+  const domain = `gui/${process.getuid?.() ?? 0}`;
+  const label = LEASE_PLIST_LABEL;
+  const target = `${domain}/${label}`;
+  const launchctl = (args) => runProgram("launchctl", args, { timeout: 20_000 });
+  if (verb === "status") {
+    return opts.json ? { path: leasePlist, label, installed: present, ours, enabled: present && ours }
+      : !present ? "The lease pass timer is not installed."
+        : `${leasePlist}: ${ours ? "Automagik Herdr's, loads at login" : "unmarked file present"}.`;
+  }
+  if (present && !ours) throw new CliError(`The unmarked file at ${leasePlist} was left in place.`);
+  if (verb === "uninstall") {
+    const held = await launchctl(["print", target]);
+    if (held.code !== 0 && !launchdNotLoaded(held)) {
+      throw new CliError(`launchctl could not check ${target} (${leaseTimerSaid(held)}). Run launchctl bootout ${target} before trying again.`);
+    }
+    const loaded = held.code === 0;
+    if (loaded) {
+      const off = await launchctl(["bootout", target]);
+      if (off.code !== 0) throw new CliError(`launchctl could not unload ${target} (${leaseTimerSaid(off)}).`);
+    }
+    if (present) unlinkSync(leasePlist);
+    return opts.json ? { path: leasePlist, label, removed: present, loaded }
+      : present || loaded ? "Removed the lease pass timer." : "The lease pass timer is not installed.";
+  }
+  mkdirSync(dirname(leasePlist), { recursive: true });
+  writeFileSync(leasePlist, leasePlistText({ runner: reviveRunner(), env: leaseTimerEnv(), everyMin: PASS_EVERY_MIN }), { mode: 0o644 });
+  const bootstrap = `launchctl bootstrap ${domain} ${shellWord(leasePlist)}`;
+  return opts.json ? { path: leasePlist, label, installed: true, enabled: true, bootstrap }
+    : `Installed the lease pass timer (${leasePlist}). It loads at login. To start it now, run ${bootstrap}.`;
 }
 
 // ---- usagemeter on every linked machine (meterFleet.js) ----
@@ -20012,7 +20574,7 @@ function cmdLoginEnv(opts, rest) {
 
 const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreate, edit: cmdEdit, main: cmdMain, rm: cmdRm, stop: cmdStop, category: cmdCategory,
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
-  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, gate: cmdGate, watch: cmdWatch, skill: cmdSkill,
+  tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, gate: cmdGate, lease: cmdLease, watch: cmdWatch, skill: cmdSkill,
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
   proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "workers", "brief"]);
@@ -20182,7 +20744,7 @@ async function dispatch(argv, io) {
     // nor does the reader's read-only login --check (#1509), nor a linked machine's install (#206).
     // A caller's linked launch may be refused, including after automatic holder selection.
     if (!preview && !readOnly && !callerAction && !endingWorker && !opts["expect-no-pane"] && expectedInstructions === undefined
-        && !["accounts", "gate", "models", "proxy", "stop", "watch", "workers"].includes(command)
+        && !["accounts", "gate", "lease", "models", "proxy", "stop", "watch", "workers"].includes(command)
         && (command !== "login" || !opts.check))
       io.repairCliLinks?.();
   }

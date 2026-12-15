@@ -8,7 +8,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DocError, docGet } from "../mods/am-sidebar/docGet.mjs";
+import { DocError, docGet, docRead, docSet, docUpdate } from "../mods/am-sidebar/docGet.mjs";
 import { readJsonLines } from "./log-lines.mjs";
 import { scratchRoot } from "./scratch-project.mjs";
 
@@ -164,4 +164,47 @@ test("docGet: no answer in time is a failure (1), and hc connect is ended", { ti
 test("docGet: the default timeout is 10 s", async () => {
   const { DOC_TIMEOUT_MS } = await import("../mods/am-sidebar/docGet.mjs");
   assert.equal(DOC_TIMEOUT_MS, 10_000);
+});
+
+test("docRead reads missing docs at version zero and requires an integer version", async (t) => {
+  const s = scene(t, { docs: { bad: { value: METER, version: "7" }, deleted: { value: null, version: 4 } } });
+  const opts = { hc: s.hc, env: s.env };
+  assert.deepEqual(await docRead("missing", opts), { value: null, version: 0 });
+  assert.deepEqual(await docRead("deleted", opts), { value: null, version: 4 });
+  await assert.rejects(docRead("bad", opts), { kind: "unreadable" });
+});
+
+test("docSet writes with the current version and rejects a stale or invalid version", async (t) => {
+  const s = scene(t);
+  const opts = { hc: s.hc, env: s.env };
+  assert.deepEqual(await docSet("check", METER, 0, opts), { version: 1 });
+  await assert.rejects(docSet("check", {}, 0, opts), { kind: "conflict" });
+  await assert.rejects(docSet("check", {}, -1, opts), DocError);
+  assert.deepEqual(await docRead("check", opts), { value: METER, version: 1 });
+});
+
+test("docUpdate retries conflicts and stops at five attempts", async (t) => {
+  for (const conflicts of [4, 5]) {
+    const s = scene(t, { docSetConflicts: conflicts });
+    let calls = 0;
+    const result = docUpdate("check", async (value, version) => {
+      assert.equal(value, null);
+      assert.equal(version, 0);
+      calls += 1;
+      return METER;
+    }, { hc: s.hc, env: s.env });
+    if (conflicts === 4) assert.deepEqual(await result, { written: true, value: METER, version: 1 });
+    else await assert.rejects(result, { kind: "conflict" });
+    assert.equal(calls, 5);
+    assert.equal(s.hcState().connectRequests.filter((q) => q.method === "doc.set").length, 5);
+  }
+});
+
+test("docUpdate does not retry an unsupported method and honors the absolute deadline", async (t) => {
+  const s = scene(t, { noDocSet: true });
+  const opts = { hc: s.hc, env: s.env };
+  await assert.rejects(docUpdate("check", () => METER, opts), { kind: "method not found" });
+  assert.deepEqual(s.hcState().connectRequests.map((q) => q.method), ["doc.get", "doc.set"]);
+  await assert.rejects(docUpdate("check", () => METER, { ...opts, deadlineMs: Date.now() - 1 }), { kind: "timeout" });
+  assert.equal(s.hcState().connectRequests.length, 2);
 });

@@ -85,7 +85,7 @@ test("a worker's facts name its repository as host/owner/repo, without the remot
   const r = s.cli(["worker", "go", "--branch", "fix/gn-7-x", "--task", "gn-7", "--json"]);
   assert.equal(r.code, 0, r.err);
   const facts = readFacts(s.app);
-  assert.deepEqual(facts.map((f) => f.type), ["worker.started", "task.bound"]);
+  assert.deepEqual(facts.map((f) => f.type), ["worker.started", "task.bound", "lease.claimed"]);
   for (const f of facts) assert.equal(f.work.repo, "forge.example.com/Acme/proj");
   assert.equal(facts[1].data.issue, null);
   assert.ok(!JSON.stringify(facts).includes("FAKESECRET"));
