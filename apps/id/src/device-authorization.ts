@@ -20,6 +20,7 @@ import type { BetterAuthPlugin } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { seedClientId } from './client-policy';
 import { localDeviceResources, managedResources } from './oauth-resources';
+import { checkAlexMcpDeviceDecision } from './alex-mcp';
 import clients from '../clients.json';
 
 export const DEVICE_CODE_GRANT = 'urn:ietf:params:oauth:grant-type:device_code';
@@ -176,6 +177,25 @@ export async function deviceDecision(request: Request, db: D1Database, origin: s
   if (!current?.session?.id || !current.user?.id) return refuse(401, 'unauthorized', 'Sign in first');
   if (action !== 'deny' && current.session.signInMethod !== 'passkey') {
     return refuse(403, 'access_denied', 'Sign in with a passkey to approve a device');
+  }
+  if (action === 'claim' || action === 'approve') {
+    const pending = await db.prepare(
+      `SELECT userId, status, expiresAt <= ${DB_NOW} AS expired, clientId, oauthClientId, scope, resources
+        FROM deviceCode WHERE userCode IN (?1, ?2) LIMIT 1`,
+    ).bind(codes[0], codes[1]).first<{
+      userId: string | null; status: string; expired: number;
+      clientId: string | null; oauthClientId: string | null; scope: string | null; resources: string | null;
+    }>();
+    if (pending && !pending.expired && pending.status === 'pending' &&
+        (action === 'claim' ? (pending.userId === null || pending.userId === current.user.id)
+          : pending.userId === current.user.id)) {
+      const failure = await checkAlexMcpDeviceDecision(
+        db, pending.oauthClientId ?? pending.clientId, pending.scope, resourceList(pending.resources), current.user.id,
+      );
+      if (failure) {
+        return refuse(failure.error === 'access_denied' ? 409 : 400, failure.error, failure.description);
+      }
+    }
   }
   // Expiry is judged by the write itself, not by when the request arrived: a code or a session that
   // expires while the request waits is expired.

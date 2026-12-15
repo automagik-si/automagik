@@ -19,7 +19,7 @@ import type { ClientDiscovery, OAuthClient, OAuthOptions, SchemaClient, Scope } 
 import {
   isForbiddenCimdClientMetadataField, registerClientMetadataDocument,
 } from '@better-auth/oauth-provider/internal';
-import { cimdAllowedScopes, cimdResources } from './oauth-resources';
+import { cimdAllowedScopes, cimdDefaultScopes, cimdResources } from './oauth-resources';
 
 export const CIMD_DISCOVERY_ID = 'cimd';
 export const CIMD_USER_AGENT = 'Automagik-ID-CIMD/1.0';
@@ -299,7 +299,7 @@ export function validateCimdDocument(document: unknown, clientId: string, idOrig
     links[field] = value;
   }
 
-  let scope = cimdAllowedScopes.join(' ');
+  let scope = cimdDefaultScopes.join(' ');
   if (doc.scope !== undefined) {
     if (typeof doc.scope !== 'string') throw new CimdError('scope');
     const asked = new Set(doc.scope.split(/\s+/).filter(Boolean));
