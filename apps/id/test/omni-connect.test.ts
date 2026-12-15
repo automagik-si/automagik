@@ -2,7 +2,7 @@ import { expect, test } from 'vitest';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
 import clients from '../clients.json';
 import {
-  canonicalOmniOrigin, identityResources, identityScopes, localDeviceResources, localDeviceScopes,
+  canonicalOmniOrigin, cimdResources, identityResources, identityScopes, localDeviceResources, localDeviceScopes,
   managedResources, oauthResourceOptions, omniAccessTokenTtl, omniConnectClientIds, omniConnectScopes,
   omniResourceId, omniResourceLinkId,
 } from '../src/oauth-resources';
@@ -139,9 +139,17 @@ test('Omni Connect scopes are registered only on Alex CLI and never on managed o
   const db = await id.db();
   const seededResources = await db.prepare('SELECT identifier, allowedScopes FROM oauthResource')
     .all<{ identifier: string; allowedScopes: string }>();
-  expect(seededResources.results.length).toBe(localDeviceResources.length + managedResources.length);
+  expect(seededResources.results.length).toBe(localDeviceResources.length + managedResources.length + cimdResources.length);
+  const cimdIdentifiers = cimdResources.map(({ identifier }) => identifier);
   for (const { identifier, allowedScopes } of seededResources.results) {
-    expect(JSON.parse(allowedScopes).filter((scope: string) => scope.startsWith('omni:')), identifier).toEqual([]);
+    const omni = JSON.parse(allowedScopes).filter((scope: string) => scope.startsWith('omni:'));
+    // A CIMD resource carries only the Omni attachment scopes, never an Omni Connect scope.
+    if (cimdIdentifiers.includes(identifier)) {
+      expect(omni, identifier).toEqual(['omni:attachments:read', 'omni:attachments:write']);
+      expect(omni.filter((scope: string) => omniConnectScopes.includes(scope)), identifier).toEqual([]);
+    } else {
+      expect(omni, identifier).toEqual([]);
+    }
   }
 });
 

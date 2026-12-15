@@ -11,6 +11,8 @@
 import type { BetterAuthPlugin, GenericEndpointContext } from 'better-auth';
 import { APIError, createAuthMiddleware } from 'better-auth/api';
 import { omniConnectScopes } from './oauth-resources';
+import type { SchemaClient, Scope } from '@better-auth/oauth-provider';
+import type { CimdDiscovery } from './cimd';
 
 type ClientRow = {
   clientId: string;
@@ -146,7 +148,7 @@ function redirectError(
   throw ctx.redirect(target.toString());
 }
 
-export function omniConnectScopeRules(db: D1Database): BetterAuthPlugin {
+export function omniConnectScopeRules(db: D1Database, cimd?: CimdDiscovery): BetterAuthPlugin {
   return {
     id: 'automagik-omni-connect-scopes',
     async onRequest(request, ctx) {
@@ -198,8 +200,24 @@ export function omniConnectScopeRules(db: D1Database): BetterAuthPlugin {
           const responseType = param('response_type');
           if (typeof clientId !== 'string' || !clientId || responseType !== 'code') return;
 
-          const client = await db.prepare(`SELECT clientId, disabled, applicationType, redirectUris, scopes, grantTypes
-            FROM oauthClient WHERE clientId = ?`).bind(clientId).first<ClientRow>();
+          if (cimd?.matches(clientId)) {
+            // A CIMD client is resolved here, as the provider will resolve it: a new one is fetched
+            // and stored, an expired one refreshed, a fresh one has any missing resource link
+            // added. Its redirect URIs, scopes and resource are then checked against the row the
+            // provider will read, on this very request, and the provider never fetches again. A
+            // row another source owns is left to the provider, untouched.
+            const existing = await ctx.context.adapter.findOne<SchemaClient<Scope[]>>({
+              model: 'oauthClient', where: [{ field: 'clientId', value: clientId }],
+            });
+            const owned = !existing || existing.clientDiscoveryId === cimd.id;
+            if (owned && !await cimd.resolve(ctx, clientId, existing)) {
+              throw new APIError('BAD_REQUEST', {
+                error: 'invalid_client', error_description: 'Client metadata document could not be used',
+              });
+            }
+          }
+          const client = await db.prepare(`SELECT clientId, disabled, applicationType, redirectUris, scopes,
+            grantTypes FROM oauthClient WHERE clientId = ?`).bind(clientId).first<ClientRow>();
           if (!client || client.disabled) return;
           const grants = parseJsonStringArray(client.grantTypes);
           if (grants?.length && !grants.includes('authorization_code')) return;

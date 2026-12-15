@@ -9,7 +9,8 @@ import { passkeyAccountPlugin } from './passkeys';
 import { admitSignup, setPendingSignupName } from './gate';
 import { ADMISSION_HEADER, DEFAULT_USER_NAME } from './admission';
 import type { checkRecovery } from './gate';
-import { oauthResourceOptions } from './oauth-resources';
+import { cimdAllowedScopes, oauthResourceOptions } from './oauth-resources';
+import { cimdDiscovery, type CimdFetch } from './cimd';
 import { strictOAuthGrants } from './strict-oauth-grants';
 import { sessionSignInMethod } from './sign-in-method';
 import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL, DEVICE_CODE_TOKEN_RATE_LIMIT,
@@ -61,12 +62,16 @@ export interface Env {
 export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
   authorizeRegistration?: (endpoint: GenericEndpointContext, userId: string, credentialId: string,
     ceremonyContext: string | null | undefined) => Promise<void>,
-  recovery?: Awaited<ReturnType<typeof checkRecovery>>, googleCallback?: GoogleCallback) {
+  recovery?: Awaited<ReturnType<typeof checkRecovery>>, googleCallback?: GoogleCallback,
+  /** The transport for Client ID Metadata Documents; the runtime's fetch unless a test injects one. */
+  cimdFetch?: CimdFetch) {
   if (!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be provisioned');
   }
   const rpID = passkeySiteName(env);
   const origin = new URL(env.BETTER_AUTH_URL).origin;
+  // MCP clients that name themselves with a metadata document URL (src/cimd.ts).
+  const cimd = cimdDiscovery({ db: env.DB, idOrigin: origin, fetch: cimdFetch });
   return betterAuth({
     appName: 'Automagik ID',
     baseURL: origin,
@@ -134,7 +139,11 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         consentPage: '/consent',
         rateLimit: { token: DEVICE_CODE_TOKEN_RATE_LIMIT },
         ...oauthResourceOptions,
-        extensions: [sessionSignInMethod(env.DB)],
+        extensions: [sessionSignInMethod(env.DB), { clientDiscovery: cimd }],
+        // Dynamic registration stays off, so these bound only CIMD clients: never more than the
+        // CIMD resources' scopes, whatever a document asks for.
+        clientRegistrationDefaultScopes: cimdAllowedScopes,
+        clientRegistrationAllowedScopes: cimdAllowedScopes,
         customIdTokenClaims({ user, scopes }) {
           if (!scopes.includes('profile')) return {};
           const name = typeof user?.name === 'string' && !user.name.toLowerCase().includes('@id.invalid')
@@ -159,7 +168,7 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         verificationUri: `${origin}/device`, expiresIn: DEVICE_CODE_EXPIRES_IN, interval: DEVICE_CODE_INTERVAL,
       }),
       deviceAuthorizationRules(env.DB),
-      omniConnectScopeRules(env.DB),
+      omniConnectScopeRules(env.DB, cimd),
       strictOAuthGrants(env.DB),
       ...(googleEnabled(env) ? [googlePlugin(env, origin, googleCallback)] : []),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),

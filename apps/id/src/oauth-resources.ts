@@ -7,8 +7,10 @@ export const omniConnectScopes = [
   'omni:messages:send',
   'omni:webhooks:write',
 ];
+/** What a public MCP client (a Client ID Metadata Document) may ask of Omni Cloud: attachments only. */
+export const omniAttachmentScopes = ['omni:attachments:read', 'omni:attachments:write'];
 export const oauthResourceOptions = {
-  scopes: [...identityScopes, ...brainScopes, ...workitScopes, ...omniConnectScopes],
+  scopes: [...identityScopes, ...brainScopes, ...workitScopes, ...omniConnectScopes, ...omniAttachmentScopes],
   enforcePerClientResources: true,
 };
 
@@ -48,6 +50,22 @@ export const productResources = [
  * client's link to one (`scripts/client-seed.ts`).
  */
 export const managedResources = [...identityResources, ...productResources];
+
+/**
+ * RFC 8707 resources open to public MCP clients that identify themselves with a Client ID Metadata
+ * Document (`src/cimd.ts`). Kept apart from `managedResources`: no reviewed client is linked to one,
+ * each CIMD client is linked when its document is first fetched, and a re-seed updates the resource
+ * without removing those links (`scripts/client-seed.ts`). They carry no identity scope, so their
+ * tokens are never ID tokens and never refresh past the user's consent.
+ */
+export const cimdResources = [
+  {
+    identifier: 'https://omni.automagik.si/mcp', name: 'Omni Cloud MCP', accessTokenTtl: 300,
+    scopes: omniAttachmentScopes, clientIds: [] as readonly string[],
+  },
+];
+/** The only scopes a Client ID Metadata Document client is ever registered for. */
+export const cimdAllowedScopes = [...new Set(cimdResources.flatMap(resource => resource.scopes))];
 
 /** Clients allowed to be linked to operator-managed per-origin Omni resources. */
 export const omniConnectClientIds = ['alex-cli'];

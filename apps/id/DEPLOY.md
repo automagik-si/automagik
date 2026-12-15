@@ -282,6 +282,32 @@ enabled, client-linked Omni resource (multiple distinct origins and explicit
 of the scalar `aud` Omni's verifier requires) and `offline_access` (which adds a
 fifth scope, and refreshed tokens omit passkey proof).
 
+## Omni Cloud MCP for CIMD clients
+
+The client seed (`scripts/seed-clients.ts`) also writes the Omni Cloud MCP
+resource, `https://omni.automagik.si/mcp` (row `seed:https://omni.automagik.si/mcp`,
+300-second tokens, `omni:attachments:read` and `omni:attachments:write` only).
+MCP clients reach it with a Client ID Metadata Document (README.md); no client
+is reviewed for it in `clients.json`. Each re-seed restores its name, lifetime and
+scopes and enables it again, and keeps every link a CIMD client made; a CIMD
+client stored before the resource existed gets its link on its next authorization
+request, with no fetch. It does not
+collide with the bare-origin Omni Connect resource: `scripts/omni-resource.ts`
+manages only `op:omni:*` rows, so `add https://omni.automagik.si` still works.
+
+To stop CIMD clients using it until the next seed, disable the resource; no code
+or token is issued for a disabled resource:
+
+```sh
+bun x wrangler d1 execute DB --remote --config wrangler.local.toml \
+  --command "UPDATE oauthResource SET disabled = 1 WHERE identifier = 'https://omni.automagik.si/mcp'"
+```
+
+To stop one CIMD client, set `disabled = 1` on its `oauthClient` row (its
+`clientId` is its document URL); it is never re-enabled by a later fetch. The
+Worker fetches documents with its runtime's `fetch`, which on Cloudflare reaches
+only the public internet; the CIMD host checks are the application's own limit.
+
 ## Admission keys for sign-up and recovery
 
 Except for enabled Google Workspace domains, sign-up is invite only (RFC 0032, Decided 9).

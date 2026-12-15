@@ -3,8 +3,8 @@ import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, typ
 import clients from '../clients.json';
 import { seedClientId } from '../src/client-policy';
 import {
-  brainAccessTokenTtl, identityScopes, localDeviceClientIds, localDeviceResources, localDeviceScopes,
-  managedResources,
+  brainAccessTokenTtl, cimdResources, identityScopes, localDeviceClientIds, localDeviceResources,
+  localDeviceScopes, managedResources,
 } from '../src/oauth-resources';
 
 const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -221,6 +221,10 @@ export function clientSeedSQL(cloudSecretHash: string, overrides: ClientSeedOver
       resource(identifier, name, brainAccessTokenTtl, localDeviceScopes, localDeviceClientIds)),
     ...managedResources.flatMap(({ identifier, name, accessTokenTtl, scopes, clientIds }) =>
       resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),
+    // Public CIMD resources: each CIMD client links itself when its document is fetched, so a
+    // re-seed updates the resource and re-enables it, and never removes those links.
+    ...cimdResources.flatMap(({ identifier, name, accessTokenTtl, scopes, clientIds }) =>
+      resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),
   ];
   return [...clientStatements, ...resources].join('\n');
 }

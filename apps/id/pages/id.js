@@ -109,6 +109,8 @@
       openid: ['Know it’s you', 'Your Automagik ID'],
       profile: ['See your profile', 'Your name and picture'],
       offline_access: ['Stay connected', 'Keeps working while you’re away'],
+      'omni:attachments:read': ['See your Omni connections', 'Check which Omni instances are attached'],
+      'omni:attachments:write': ['Attach or detach an Omni', 'Start or cancel Omni pairing sessions'],
     },
     otherScope: 'Other access this app asks for',
     claims: 'Extra details',
