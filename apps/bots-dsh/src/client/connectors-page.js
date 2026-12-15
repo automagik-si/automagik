@@ -1,9 +1,11 @@
-// Settings > Apps shows Automagik products and official roles, then ACP coding agents.
-// The grid also shows Custom servers and any upstream tiles enabled in official.js.
-// Search covers the visible rows. A ready connector appears in the Connected view if
-// its tile is visible, and a Bot's connector request can still open its app directly.
+// Settings > Apps shows Automagik products, official connectors and official roles, then ACP
+// coding agents, then the services an official connector serves (Workit's Gmail, Drive, Docs,
+// Word...), each a tile of that one connector. The grid also shows Custom servers and any
+// upstream tiles enabled in official.js. Search covers the visible rows. A ready connector
+// appears once in the Connected view if its tile is visible, and a Bot's connector request can
+// still open its app directly.
 import { createElement as h, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { CODING_AGENTS, OFFICIAL_APPS, OFFICIAL_ROLE_PROVIDERS, UPSTREAM_SHOWN_IDS } from '../host/connectors/official.js'
+import { CODING_AGENTS, OFFICIAL_APPS, OFFICIAL_CONNECTOR_APPS, OFFICIAL_ROLE_PROVIDERS, UPSTREAM_SHOWN_IDS } from '../host/connectors/official.js'
 import { ConnectorMark, ConnectorRow, MailAccount, MailCatalogRow, MailPending, MailRules, AddMenu, openSignIn, SignInPanel } from './connectors.js'
 import { PRODUCT_MARK_ART, ROLE_MARK_ART } from './clay-art.js'
 import { AgentMark } from './marks.js'
@@ -40,8 +42,10 @@ function useJustConnected(state) {
   return fresh
 }
 
+// A service tile of an official connector draws that service's mark, not the connector's.
 function AppIcon({ app, size = 36 }) {
-  return h('span', { className: 'bt-app-icon', style: { width: size, height: size } }, h(ConnectorMark, { connector: app }))
+  const connector = app.mark ? { id: app.mark, name: app.name } : app
+  return h('span', { className: 'bt-app-icon', style: { width: size, height: size } }, h(ConnectorMark, { connector }))
 }
 
 function tileStatus(app) {
@@ -53,7 +57,8 @@ function tileStatus(app) {
   return null
 }
 
-function AppTile({ app, actions, onOpen }) {
+// `onConnect` hears the tile's own Connect; `subtitle` is the line an idle tile shows.
+function AppTile({ app, actions, onOpen, onConnect }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const fresh = useJustConnected(app.state)
@@ -64,6 +69,7 @@ function AppTile({ app, actions, onOpen }) {
   // Connects in place when no form is needed; a browser sign-in gets its window
   // inside the click so it is not blocked.
   const connect = () => {
+    onConnect?.()
     const auth = app.auth ?? {}
     // A choice to make (the machine's GitHub login, a token) opens the app's own view.
     if (app.id === 'mail' || auth.kind === 'key' || app.local?.login || (auth.kind === 'oauth' && auth.token && !auth.client?.id)) return onOpen()
@@ -75,7 +81,7 @@ function AppTile({ app, actions, onOpen }) {
   }
   const ready = app.state === 'ready'
   const off = app.state === 'off'
-  const status = error ? hostText(error) : tileStatus(app)
+  const status = error ? hostText(error) : tileStatus(app) ?? app.subtitle ?? null
   const label = busy ? t('Connecting…') : ready ? t('Connected') : off ? t('Connect') : app.state === 'error' ? t('Try again') : app.state === 'needs-sign-in' ? t('Sign in again') : t('Open')
   const press = () => {
     if (off) return connect()
@@ -89,7 +95,10 @@ function AppTile({ app, actions, onOpen }) {
     h('button', { type: 'button', className: 'bt-app-main', onClick: onOpen },
       h(AppIcon, { app }),
       h('span', { className: 'bt-app-text' },
-        h('span', { className: 'bt-app-name' }, app.name, app.custom ? h('span', { className: 'bt-tag' }, t('Added')) : null),
+        h('span', { className: 'bt-app-name' }, app.name,
+          app.custom ? h('span', { className: 'bt-tag' }, t('Added'))
+            : app.via ? h('span', { className: 'bt-tag' }, app.via)
+              : app.official ? h('span', { className: 'bt-tag' }, t('Official')) : null),
         status ? h('span', { className: 'bt-app-status' }, status) : null)),
     signIn ? null : h('button', { type: 'button', className: ready ? 'bt-app-btn bt-app-btn-done' : 'bt-app-btn', disabled: busy, onClick: press },
       ready ? h(CheckIcon) : null, label),
@@ -303,6 +312,8 @@ function OfficialSection({ title, hint, official = true, apps, children = null, 
 }
 
 const OFFICIAL_APP_IDS = new Set(OFFICIAL_APPS.map(app => app.id))
+// Official connectors that show as the services they serve, not as a tile of their own.
+const SERVICE_CONNECTOR_IDS = new Set(OFFICIAL_CONNECTOR_APPS.map(app => app.connectorId))
 const OFFICIAL_PROVIDER_IDS = new Set(OFFICIAL_ROLE_PROVIDERS)
 
 function officialRoleRows(roster) {
@@ -328,6 +339,8 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   }, [asked])
   const [expanded, setExpanded] = useState(null)
   const [error, setError] = useState(null)
+  // The service tile whose Connect started the sign-in draws it; the others only show the state.
+  const [signInTile, setSignInTile] = useState(null)
   const run = (task, onDone) => Promise.resolve(task).then((value) => { setError(null); onDone?.(value) }, failure => setError(failure?.message ?? String(failure)))
   const roleOperation = useRolePackageAction(run)
   const rolesEnabled = rolesOn(roster?.prefs)
@@ -357,13 +370,15 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   const allowed = new Set(upstream)
   const mailAllowed = allowed.has('mail')
   const tiles = apps.filter(app => app.custom === true || allowed.has(app.id))
+  // Automagik's own connectors (the host marks their rows) are always shown, in the official section.
+  const officialConnectors = apps.filter(app => app.official === true && app.custom !== true)
   const shownCategories = CATEGORIES.filter(([id]) => tiles.some(app => app.category === id))
   const category = shownCategories.some(([id]) => id === selectedCategory) ? selectedCategory : ''
   useEffect(() => {
     if (category !== selectedCategory) setCategory('')
   }, [category, selectedCategory])
   const readyMailAccounts = mailAllowed ? accounts.filter(account => !account.error) : []
-  const readyRows = tiles.filter(app => app.id !== 'mail' && app.state === 'ready')
+  const readyRows = [...officialConnectors, ...tiles].filter(app => app.id !== 'mail' && app.state === 'ready')
   const marks = [...readyMailAccounts.map(account => ({ id: 'mail-' + account.provider, name: account.address })), ...readyRows]
   const count = readyMailAccounts.length + readyRows.length
   const open = id => setView({ app: id })
@@ -387,7 +402,10 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   if (shown) {
     return h(Subview, { title: shown.name, onBack: back },
       h('div', { className: 'bt-set-card bt-connectors-card bt-app-detail' }, h(ConnectorRow, { key: shown.id, connector: shown, actions })),
-      shown.about ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null)
+      shown.about ? h('p', { className: 'bt-app-about' }, t(shown.about)) : null,
+      shown.id === 'workit' && shown.official
+        ? h('p', { className: 'bt-app-about' }, t('Connecting Workit once turns on Gmail, Google Drive, Docs, Sheets, Slides and Calendar, Microsoft 365 Outlook mail and calendar, and live Word (.docx) editing.'))
+        : null)
   }
   if (view === 'connected') {
     return h(Subview, { title: t('Connected'), onBack: back }, banner,
@@ -409,6 +427,27 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   // Products, roles and coding agents have no upstream category.
   const appMatches = app => matches(queryText, app.name, app.about, t(app.about))
   const official = category === '' ? OFFICIAL_APPS.filter(appMatches) : []
+  const foundConnectors = category === '' ? officialConnectors.filter(app => !SERVICE_CONNECTOR_IDS.has(app.id) && appMatches(app)) : []
+  const connectorTiles = foundConnectors.map(app => h(AppTile, { key: app.id, app, actions, onOpen: () => open(app.id) }))
+  // The services an official connector serves: every tile shows that one connector's row.
+  const foundServices = category === '' ? OFFICIAL_CONNECTOR_APPS.flatMap((service) => {
+    const row = officialConnectors.find(app => app.id === service.connectorId)
+    if (row === undefined) return []
+    return matches(queryText, service.name, service.about, t(service.about), row.name, ...service.keywords) ? [{ service, row }] : []
+  }) : []
+  const signInAt = foundServices.find(({ service }) => service.id === signInTile) ?? foundServices[0]
+  const serviceTiles = foundServices.map(({ service, row }) => h(AppTile, {
+    key: service.id, actions, onOpen: () => open(row.id), onConnect: () => setSignInTile(service.id),
+    app: {
+      ...row, name: service.name, mark: service.mark, via: row.name, subtitle: t(service.about),
+      ...(signInAt?.service === service ? {} : { pending: undefined }),
+    },
+  }))
+  const servicesSection = serviceTiles.length === 0 ? null : h('section', { key: 'services', className: 'bt-app-section' },
+    h('div', { className: 'bt-app-section-head' },
+      h('h3', null, t('Workspace & Office')),
+      h('span', { className: 'bt-app-status' }, t('Connect once with Workit'))),
+    h('div', { className: 'bt-app-grid' }, serviceTiles))
   const codingAgents = category === '' ? CODING_AGENTS.filter(appMatches) : []
   const foundRoles = category === '' ? roleRows.filter(row =>
     matches(queryText, row.name, row.id, row.listed?.name, row.listed?.publisher, row.record?.publisher,
@@ -423,20 +462,22 @@ function AppsPage({ roster, actions, id = null, upstream = UPSTREAM_SHOWN_IDS })
   const officialSection = h(OfficialSection, {
     key: 'official', title: t('Automagik official'), hint: t('Included with Automagik'), apps: official,
     roster, actions, expanded, onToggle: toggle,
-  }, roleTiles)
+  }, connectorTiles, roleTiles)
   const codingSection = h(OfficialSection, {
     key: 'coding-agents', title: t('Coding agents'), official: false, apps: codingAgents,
     roster, actions, expanded, onToggle: toggle,
   })
   let body
   if (searching || category !== '') {
-    body = found.length === 0 && official.length === 0 && foundRoles.length === 0 && codingAgents.length === 0
+    body = found.length === 0 && official.length === 0 && foundConnectors.length === 0 && foundServices.length === 0
+      && foundRoles.length === 0 && codingAgents.length === 0
       ? h('p', { className: 'bt-app-empty' }, t('Nothing matches'))
-      : [officialSection, codingSection, found.length === 0 ? null : h(Grid, { key: 'found', apps: found, actions, open })]
+      : [officialSection, codingSection, servicesSection, found.length === 0 ? null : h(Grid, { key: 'found', apps: found, actions, open })]
   } else {
     body = [
       officialSection,
       codingSection,
+      servicesSection,
       h(Section, { key: 'custom', title: t('Custom'), apps: customRows, actions, open }),
       ...shownCategories.map(([id, label]) => h(Section, { key: id, title: t(label), apps: inCategory(id), actions, open, onAll: () => setCategory(id) })),
     ]

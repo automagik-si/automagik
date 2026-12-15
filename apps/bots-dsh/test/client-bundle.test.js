@@ -54,7 +54,7 @@ test('client.js registers a factory that exports apply and inject', () => {
   assert.deepEqual(Object.keys(exports.omni).sort(), [
     'addStrings', 'badges', 'botChannels', 'botChildren', 'botSettings', 'call', 'chatSuggestions',
     'dateLocale', 'face', 'genui', 'headerButtons', 'hostText', 'language', 'nav',
-    'officialInstall', 'onShell', 'registerComposerPack', 'roles', 'setCanvasRenderer', 'sidebarTools',
+    'officialInstall', 'onShell', 'openWorkspaceFile', 'registerComposerPack', 'roles', 'setCanvasRenderer', 'sidebarTools',
     't', 'toolCards', 'ui',
   ])
   assert.deepEqual(Object.keys(exports.omni.ui).sort(), ['BotMark', 'CHARACTERS', 'MAIN_LOOK', 'OmniMark', 'createSource', 'icons', 'relativeShort'])
@@ -70,6 +70,8 @@ test('client.js registers a factory that exports apply and inject', () => {
   assert.deepEqual(Object.keys(exports.omni.genui.model).sort(), ['backfillDay', 'backfillRange', 'backfillSummaryText', 'backfillView', 'canCancel', 'countText', 'coverageLine', 'coverageOf', 'parseReadingNote', 'percentOf', 'personView', 'proposalView', 'rowView', 'runView', 'shortDate', 'spanOf', 'stateId', 'stateWord'])
   assert.ok(Object.isFrozen(exports.omni))
   assert.equal(exports.omni.face(), null)
+  // Unmounted, a workspace file opens nowhere and the call says so.
+  assert.equal(exports.omni.openWorkspaceFile('session', 'a.md'), false)
   const { roles, toolCards } = exports.omni
   assert.deepEqual(Object.keys(roles).sort(), ['all', 'hasRole', 'of', 'register'])
   const pin = { id: 'guide', version: '1.0.0', attachedAt: 'fixture', source: 'registry' }

@@ -2,7 +2,8 @@
 // connected service's MCP server on the plugin context through the local
 // gateway (gateway.js), so every Bot gets mcp__<id>__* tools while credentials
 // stay Omni secrets that never reach the mcp-client config. OAuth sign-in is
-// in oauth.js, the service list in catalog.js, mail in mail/.
+// in oauth.js, the service list in catalog.js (upstream's) and official.js
+// (Automagik's own connectors), mail in mail/.
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
@@ -10,6 +11,7 @@ import { homedir, platform } from 'node:os'
 import { join } from 'node:path'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { CATALOG, CONNECTOR_SECRET_REF, entryOf, customId, tokenSecretOf, refreshSecretOf, clientSecretOf, keySecretOf, envSecretOf } from './catalog.js'
+import { OFFICIAL_CONNECTORS, OFFICIAL_CONNECTOR_IDS } from './official.js'
 import { CREDENTIAL_UNAVAILABLE } from './credential-key.js'
 import { credentialParts } from './credential-fields.js'
 import { checkedArguments, hasFieldControls, INVALID_COMMAND, MISSING_COMMAND, normalizeStoredCommand, resolveCommandSpec } from './command-parse.js'
@@ -107,9 +109,17 @@ export async function signIn(token, { api = 'https://api.github.com', fetch: req
   return { login: user.login }
 }
 
+// Automagik's own connectors are served beside upstream's catalog.js without editing it.
+// Their rows say `official: true`, which Settings > Apps shows them by.
+const OFFICIAL_ENTRIES = new Map(OFFICIAL_CONNECTORS.map(entry => [entry.id, Object.freeze({ ...entry, official: true })]))
+
+// A custom connector id never takes an official connector's id, connected or not.
+const freeCustomId = (name, taken) => customId(name, new Set([...taken, ...OFFICIAL_CONNECTOR_IDS]))
+
 export function install(rt) {
   const { ctx, state } = rt
   for (const entry of CATALOG) CONNECTOR_IDS.add(entry.id)
+  for (const id of OFFICIAL_CONNECTOR_IDS) CONNECTOR_IDS.add(id)
   const options = rt.config.github === false ? null : { api: 'https://api.github.com', ...rt.config.github }
   const insecure = (url) => !/^https:\/\//i.test(String(url))
   let stopped = false
@@ -126,15 +136,21 @@ export function install(rt) {
     const stdio = custom.command === undefined ? undefined : normalizeStoredCommand(custom)
     return { id, name: custom.name, category: 'custom', about: parseConnectorUrl(custom.url)?.origin ?? stdio?.about ?? '', auth: { kind: 'custom' }, custom, stdio }
   }
+  // A custom connector saved under an official id before that id was official keeps its row.
+  const officialEntry = id => state.connectors?.[id]?.custom === undefined ? OFFICIAL_ENTRIES.get(id) : undefined
   const entries = () => {
     const list = CATALOG.filter(entry => entry.id !== 'github' || options !== null).map(entry => withGitHubApp(entry))
+    for (const id of OFFICIAL_ENTRIES.keys()) {
+      const entry = officialEntry(id)
+      if (entry !== undefined) list.push(entry)
+    }
     for (const [id, saved] of Object.entries(state.connectors ?? {})) {
       if (saved?.custom) list.push(customEntry(id, saved.custom))
     }
     return list
   }
   const entryFor = (id) => {
-    const catalog = withGitHubApp(entryOf(id))
+    const catalog = withGitHubApp(entryOf(id) ?? officialEntry(id))
     // rt.config.github keeps its url/api overrides from the old single connector.
     if (catalog !== undefined && id === 'github' && options?.url !== undefined) {
       return { ...catalog, remote: { url: options.url } }
@@ -797,6 +813,7 @@ export function install(rt) {
       offFor: saved?.offFor ?? [],
       tools: mounts.get(entry.id)?.tools ?? gateways.gw?.toolCount?.(entry.id) ?? 0,
       ...(entry.custom !== undefined ? { custom: true } : {}),
+      ...(entry.official === true ? { official: true } : {}),
       ...(pendings.has(entry.id) ? { pending: pendings.get(entry.id).row } : {}),
       ...(localLogin ? { local: { login: localLogin } } : {}),
     }
@@ -985,7 +1002,7 @@ export function install(rt) {
       let id
       const row = { custom, connectedAt: Date.now() }
       await rt.saveCopy(team => {
-        id = customId(name, new Set(Object.keys(team.connectors ?? {})))
+        id = freeCustomId(name, Object.keys(team.connectors ?? {}))
         team.connectors = { ...team.connectors, [id]: row }
       }, { beforeCommit: requireConnectorWrite, afterWrite: () => {
         CONNECTOR_IDS.add(id)
@@ -1016,8 +1033,7 @@ export function install(rt) {
       for (const { url } of picked) if (url !== undefined) checkAddress(url)
       const created = []
       for (const { name, spec, url } of picked) {
-        const taken = new Set(Object.keys(state.connectors ?? {}))
-        const id = customId(name, taken)
+        const id = freeCustomId(name, Object.keys(state.connectors ?? {}))
         const remote = url !== undefined
         const kind = remote ? 'headers' : 'env'
         const fields = {}
