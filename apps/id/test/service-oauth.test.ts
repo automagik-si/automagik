@@ -11,6 +11,35 @@ import {
 } from './service-harness';
 
 describe('Worker + D1 identity', () => {
+  test('Arca Local uses the existing passkey and explicit consent on a loopback callback', async () => {
+    const client = { client_id: 'arca-local', redirect_uri: 'http://127.0.0.1:17700/api/local/identity/callback' };
+    const { authenticator, userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    const seed = await db.prepare('SELECT requirePKCE, clientSecret, scopes, grantTypes FROM oauthClient WHERE clientId = ?')
+      .bind(client.client_id).first();
+    expect(seed).toEqual({
+      requirePKCE: 1, clientSecret: null, scopes: '["openid","profile"]', grantTypes: '["authorization_code"]',
+    });
+    const login = await authorizationResult({ ...client, prompt: 'login' });
+    const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+    const after = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+      response: authenticator.authenticate(options, origin), oauth_query: login.url.search.slice(1),
+    }));
+    const consent = new URL(after.url, origin);
+    expect(consent.pathname).toBe('/consent');
+    const accepted = await jsonOK(await request('/api/auth/oauth2/consent', {
+      accept: true, oauth_query: consent.search.slice(1),
+    }));
+    const callback = new URL(accepted.url);
+    expect(callback.origin + callback.pathname).toBe(client.redirect_uri);
+    expect(callback.searchParams.get('state')).toBe('test-state');
+    const issued = await jsonOK(await exchange(callback.searchParams.get('code')!, client));
+    expect(issued.refresh_token).toBeUndefined();
+    expect(await verifyIdToken(issued.id_token, client.client_id)).toMatchObject({
+      sub: userId, nonce: 'test-nonce', [SIGN_IN_METHOD_CLAIM]: 'passkey',
+    });
+  });
+
   test('internal email stays out of response headers and bodies, including encoded JWTs', async () => {
     const { userId } = await signup();
     const db = await runtime.getD1Database('DB');

@@ -40,6 +40,17 @@
     "disabled": false
   },
   {
+    "clientId": "arca-local",
+    "name": "Arca Local",
+    "applicationType": "native",
+    "tokenEndpointAuthMethod": "none",
+    "redirectUris": ["http://127.0.0.1:49152/api/local/identity/callback"],
+    "scopes": ["openid", "profile"],
+    "grantTypes": ["authorization_code"],
+    "skipConsent": false,
+    "disabled": false
+  },
+  {
     "clientId": "arca",
     "name": "Arca",
     "applicationType": "web",
