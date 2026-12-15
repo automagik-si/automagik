@@ -938,6 +938,308 @@ const mutations = [
       '  if (unique.includes(userInfo) || unique.length !== 1) {',
       '  if (unique.includes(userInfo)) {']],
   },
+  {
+    name: 'follow redirects when fetching a CIMD document',
+    test: 'one GET with no redirect, the CIMD agent and a deadline',
+    edits: [
+      ['src/cimd.ts', 'redirect: \'manual\'', 'redirect: \'follow\''],
+    ],
+  },
+  {
+    name: 'accept a non-200 CIMD document response',
+    test: 'anything but a 200 JSON response fails closed',
+    edits: [
+      ['src/cimd.ts', 'if (response.status !== 200) {', 'if (response.status >= 400) {'],
+    ],
+  },
+  {
+    name: 'accept a CIMD document that is not application/json',
+    test: 'anything but a 200 JSON response fails closed',
+    edits: [
+      ['src/cimd.ts', 'if (mediaType !== \'application/json\') {', 'if (!mediaType.includes(\'json\')) {'],
+    ],
+  },
+  {
+    name: 'trust Content-Length instead of counting CIMD body bytes',
+    test: 'a document over 32 KiB is refused, by header or while streaming',
+    edits: [
+      ['src/cimd.ts', '      if (total > CIMD_MAX_DOCUMENT_BYTES) throw new CimdError(\'too_large\');\n', ''],
+    ],
+  },
+  {
+    name: 'ignore an oversized CIMD Content-Length',
+    test: 'a document over 32 KiB is refused, by header or while streaming',
+    edits: [
+      ['src/cimd.ts', '(!/^\\d+$/.test(declared.trim()) || Number(declared) > CIMD_MAX_DOCUMENT_BYTES)', 'Number(declared) > Infinity'],
+    ],
+  },
+  {
+    name: 'never time out a CIMD document fetch',
+    test: 'a slow server is cut off after three seconds',
+    edits: [
+      ['src/cimd.ts', 'setTimeout(() => controller.abort(), CIMD_FETCH_TIMEOUT_MS)', 'setTimeout(() => undefined, CIMD_FETCH_TIMEOUT_MS)'],
+    ],
+  },
+  {
+    name: 'leave the CIMD fetch timer running',
+    test: 'a slow server is cut off after three seconds',
+    edits: [
+      ['src/cimd.ts', '    clearTimeout(timer);\n', ''],
+    ],
+  },
+  {
+    name: 'accept an http CIMD client_id',
+    test: 'a CIMD client_id is a canonical public https URL with a path',
+    edits: [
+      ['src/cimd.ts', '!input.startsWith(\'https://\') || ', ''],
+      ['src/cimd.ts', 'if (url.protocol !== \'https:\' || url.port', 'if (url.port'],
+    ],
+  },
+  {
+    name: 'accept an explicit port in a CIMD client_id',
+    test: 'a CIMD client_id is a canonical public https URL with a path',
+    edits: [
+      ['src/cimd.ts', "url.port !== '' || url.search", 'url.search'],
+    ],
+  },
+  {
+    name: 'accept a non-canonical CIMD client_id',
+    test: 'a CIMD client_id is a canonical public https URL with a path',
+    edits: [
+      ['src/cimd.ts', '  if (input !== `${url.origin}${url.pathname}`) return null;\n', ''],
+    ],
+  },
+  {
+    name: 'accept an IP address as a CIMD host',
+    test: 'a CIMD client_id never names an address, an internal name or this service',
+    edits: [
+      ['src/cimd.ts', 'if (/^\\d+$/.test(tld) || RESERVED_TLDS.has(tld)) return false;', 'if (RESERVED_TLDS.has(tld)) return false;'],
+    ],
+  },
+  {
+    name: 'accept an internal name as a CIMD host',
+    test: 'a CIMD client_id never names an address, an internal name or this service',
+    edits: [
+      ['src/cimd.ts', 'if (/^\\d+$/.test(tld) || RESERVED_TLDS.has(tld)) return false;', 'if (/^\\d+$/.test(tld)) return false;'],
+    ],
+  },
+  {
+    name: 'let a CIMD client_id name this service',
+    test: 'a CIMD client_id never names an address, an internal name or this service',
+    edits: [
+      ['src/cimd.ts', 'return host !== DEFAULT_ID_HOST && host !== idHost(idOrigin);', 'return true;'],
+    ],
+  },
+  {
+    name: 'drop the CIMD cache lifetime floor',
+    test: 'cache lifetime is held between one minute and one hour',
+    edits: [
+      ['src/cimd.ts', 'Math.max(CIMD_MIN_TTL, Number(match[1]))', 'Number(match[1])'],
+    ],
+  },
+  {
+    name: 'accept a CIMD document for another client_id',
+    test: 'the document must be a JSON object naming exactly this client_id',
+    edits: [
+      ['src/cimd.ts', 'if (doc.client_id !== clientId || parseCimdClientId', 'if (parseCimdClientId'],
+    ],
+  },
+  {
+    name: 'rely only on the provider list of forbidden CIMD fields',
+    test: 'every privileged or secret field is refused',
+    edits: [
+      ['src/cimd.ts', 'if (FORBIDDEN_FIELDS.has(field) || isForbiddenCimdClientMetadataField(field))', 'if (isForbiddenCimdClientMetadataField(field))'],
+    ],
+  },
+  {
+    name: 'let a CIMD client use private_key_jwt',
+    test: 'every privileged or secret field is refused',
+    edits: [
+      ['src/cimd.ts', 'doc.token_endpoint_auth_method !== \'none\') {', '![\'none\', \'private_key_jwt\'].includes(String(doc.token_endpoint_auth_method))) {'],
+    ],
+  },
+  {
+    name: 'accept any grant type in a CIMD document',
+    test: 'only the authorization code grant, with an optional refresh',
+    edits: [
+      ['src/cimd.ts', 'doc.grant_types.some(grant => !ALLOWED_GRANT_TYPES.has(grant))', 'false'],
+    ],
+  },
+  {
+    name: 'accept localhost and any http redirect for a CIMD client',
+    test: 'redirect URIs are loopback IP literals or public https',
+    edits: [
+      ['src/cimd.ts', 'if (url.protocol === \'http:\') return url.hostname === \'127.0.0.1\' || url.hostname === \'[::1]\';', 'if (url.protocol === \'http:\') return true;'],
+    ],
+  },
+  {
+    name: 'accept a private https redirect for a CIMD client',
+    test: 'redirect URIs are loopback IP literals or public https',
+    edits: [
+      ['src/cimd.ts', '  return url.protocol === \'https:\' && isPublicDnsHost(url.hostname, idOrigin);\n}', '  return url.protocol === \'https:\';\n}'],
+    ],
+  },
+  {
+    name: 'let a CIMD document choose its own scopes',
+    test: 'a document cannot reach beyond the CIMD resources scopes',
+    edits: [
+      ['src/cimd.ts', 'const granted = cimdAllowedScopes.filter(allowed => asked.has(allowed));', 'const granted = [...asked];'],
+    ],
+  },
+  {
+    name: 'show a CIMD client name without its host',
+    test: 'the name pages show is bound to the client host',
+    edits: [
+      ['src/cimd.ts', 'return rawName && rawName.toLowerCase() !== host ? `${rawName} (${host})` : host;', 'return rawName || host;'],
+    ],
+  },
+  {
+    name: 'let CIMD discovery take over a client another source owns',
+    test: 'discovery matches CIMD URLs only and leaves other owners alone',
+    edits: [
+      ['src/cimd.ts', '      if (existing && existing.clientDiscoveryId !== CIMD_DISCOVERY_ID) return null;\n', ''],
+    ],
+  },
+  {
+    name: 'refresh a disabled CIMD client',
+    test: 'a disabled CIMD client stays disabled and is not fetched again',
+    edits: [
+      ['src/cimd.ts', '      if (existing?.disabled) return existing;\n', ''],
+    ],
+  },
+  {
+    name: 'fetch a CIMD document on every lookup',
+    test: 'consent is never skipped and a stored client is served from cache',
+    edits: [
+      ['src/cimd.ts', 'if (existing && started < cimdExpiresAt(existing)) {', 'if (false) {'],
+    ],
+  },
+  {
+    name: 'never link a CIMD client to the Omni Cloud MCP resource',
+    test: 'a passkey user consents and the CIMD client gets a 300s EdDSA at',
+    edits: [
+      ['src/cimd.ts', '        await linkCimdResources(options.db, clientId);\n        return client;', '        return client;'],
+    ],
+  },
+  {
+    name: 'skip consent for CIMD clients',
+    test: 'consent is never skipped and a stored client is served from cache',
+    edits: [
+      ['src/cimd.ts', '    skip_consent: false,\n', '    skip_consent: true,\n'],
+    ],
+  },
+  {
+    name: 'stop advertising Client ID Metadata Document support',
+    test: 'discovery advertises CIMD and the attachment scopes',
+    edits: [
+      ['src/cimd.ts', 'discoveryMetadata: { client_id_metadata_document_supported: true },', 'discoveryMetadata: {},'],
+    ],
+  },
+  {
+    name: 'store the provider registration scopes instead of the CIMD document scopes',
+    test: 'the stored scopes are the document scopes, on registration and on every refresh',
+    edits: [
+      ['src/cimd.ts', 'registerClientMetadataDocument(ctx, scopedOptions, {', 'registerClientMetadataDocument(ctx, provider.options, {'],
+    ],
+  },
+  {
+    name: 'store the server default scopes beside the CIMD document scopes',
+    test: 'the stored scopes are the document scopes, on registration and on every refresh',
+    edits: [
+      ['src/cimd.ts', '          clientRegistrationDefaultScopes: documentScopes,\n', ''],
+    ],
+  },
+  {
+    name: 'ignore a CIMD supported auth methods list',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', 'if (supportedMethods !== undefined && (', 'if (false && ('],
+    ],
+  },
+  {
+    name: 'accept a CIMD supported auth methods list without none',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', ' || !supportedMethods.includes(\'none\')', ''],
+    ],
+  },
+  {
+    name: 'accept an empty entry in a CIMD supported auth methods list',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', 'supportedMethods.some(method => !method)', 'false'],
+    ],
+  },
+  {
+    name: 'accept a shared-secret method beside none in a CIMD supported auth methods list',
+    test: 'a supported auth methods list never names a shared-secret method',
+    edits: [
+      ['src/cimd.ts', ' ||\n      supportedMethods.some(method => FORBIDDEN_SHARED_SECRET_AUTH_METHODS.has(method))', ''],
+    ],
+  },
+  {
+    name: 'accept a CIMD supported auth methods list that is not a string array',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', '(!stringArray(supportedMethods) || ', '(!Array.isArray(supportedMethods) || '],
+    ],
+  },
+  {
+    name: 'never add a missing link to a fresh CIMD client',
+    test: 'a late seed or a lost link is recovered on retry without another fetch',
+    edits: [
+      ['src/cimd.ts', '          await linkCimdResources(options.db, clientId);\n          return existing;', '          return existing;'],
+    ],
+  },
+  {
+    name: 'trust a declared Content-Length while streaming a CIMD document',
+    test: 'a falsely low Content-Length does not lift the streaming cap',
+    edits: [
+      ['src/cimd.ts', 'if (total > CIMD_MAX_DOCUMENT_BYTES) throw', 'if (declared === null && total > CIMD_MAX_DOCUMENT_BYTES) throw'],
+    ],
+  },
+  {
+    name: 'skip Omni scope binding on a CIMD client first request',
+    test: 'the first request of an unseen CIMD client is bound',
+    edits: [
+      ['src/omni-connect.ts', 'if (cimd?.matches(clientId)) {', 'if (false) {'],
+    ],
+  },
+  {
+    name: 'let the provider fetch a refused CIMD document again',
+    test: 'a document that cannot be used fails closed on every OAuth endpoint',
+    edits: [
+      ['src/omni-connect.ts', 'if (owned && !await cimd.resolve(ctx, clientId, existing)) {', 'if (owned && !await cimd.resolve(ctx, clientId, existing) && false) {'],
+    ],
+  },
+  {
+    name: 'bind a stored CIMD client against its expired row',
+    test: 'an expired client is refreshed before the Omni scope binding runs',
+    edits: [
+      ['src/omni-connect.ts', 'const owned = !existing || existing.clientDiscoveryId === cimd.id;', 'const owned = !existing;'],
+    ],
+  },
+  {
+    name: 'let the provider refresh an expired CIMD client after a failed refresh',
+    test: 'an expired client whose document is gone or refused gets invalid_client',
+    edits: [
+      ['src/omni-connect.ts', 'if (owned && !await cimd.resolve(ctx, clientId, existing)) {', 'if (owned && !await cimd.resolve(ctx, clientId, existing) && !existing) {'],
+    ],
+  },
+  {
+    name: 'resolve a seeded client through CIMD in the Omni scope binding',
+    test: 'a seeded client is never taken over or refreshed by CIMD discovery',
+    edits: [
+      ['src/omni-connect.ts', 'const owned = !existing || existing.clientDiscoveryId === cimd.id;', 'const owned = true;'],
+    ],
+  },
+  {
+    name: 'seed the Omni Cloud MCP resource exclusively',
+    test: 'a re-seed updates Omni Cloud MCP and keeps every CIMD client link',
+    edits: [
+      ['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),'],
+    ],
+  },
 ];
 
 async function readReport(file) {

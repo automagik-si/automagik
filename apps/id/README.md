@@ -152,6 +152,59 @@ itself targets the canonical `https://id.automagik.si/api/auth` issuer (see
 [DEPLOY.md](DEPLOY.md#per-origin-omni-connect-resources) and its
 [device authorization request section](DEPLOY.md#initial-device-authorization-request-for-omni-pairing)).
 
+MCP clients that have never registered may sign in with an OAuth Client ID
+Metadata Document (CIMD, `draft-ietf-oauth-client-id-metadata-document`, as the
+MCP authorization spec uses it; `src/cimd.ts`). Their `client_id` is the HTTPS URL
+of a JSON document describing them, and discovery advertises
+`client_id_metadata_document_supported: true` (dynamic registration stays off).
+Such a client reaches one resource only, Omni Cloud MCP
+(`https://omni.automagik.si/mcp`, `cimdResources` in `src/oauth-resources.ts`),
+with the `omni:attachments:read` and `omni:attachments:write` scopes and nothing
+else: no identity scope, no refresh, no Brain, Workit or Omni Connect scope, and
+always PKCE and consent. Its access token is a 300-second `EdDSA` `at+jwt` with
+the scalar `aud` `https://omni.automagik.si/mcp`, carrying the passkey claims
+when a passkey session authorized the code. The resource is kept apart from the
+managed resources and from the bare-origin Omni Connect resource
+(`op:omni:https://omni.automagik.si`), and a re-seed updates it without
+removing any CIMD client's link.
+
+Fetching a URL a stranger chose is a server-side request, so it fails closed:
+
+- the `client_id` is a canonical `https://` URL with a path, on a public dotted
+  DNS name: no IP literal, port, query, fragment, userinfo, dot segment,
+  percent escape, single-label or internal name (`localhost`, `local`,
+  `internal`, `arpa`, `test`, ...), and never this service's own host;
+- one `GET` with `redirect: manual` (any status but 200 fails), `Accept:
+  application/json`, a 3-second deadline, `application/json` only and at most
+  32 KiB, counted while streaming;
+- the document must name exactly that `client_id`; secrets, keys and `jwks_uri`,
+  back-channel logout targets (`backchannel_logout_uri`,
+  `backchannel_logout_session_required`), `skip_consent`, `resources` and every
+  other server-owned field are refused, and an optional
+  `post_logout_redirect_uris` is ignored; `token_endpoint_auth_method` is `none`,
+  and a `token_endpoint_auth_methods_supported` list must be non-empty strings
+  that include `none` and must not list a shared-secret method
+  (`client_secret_basic`, `client_secret_post`, `client_secret_jwt`), even beside
+  `none` (the stored client is always `none`); grants are
+  `authorization_code` (and optionally `refresh_token`), responses `code`;
+  redirect URIs are 1 to 16 loopback IP literals (`127.0.0.1`, `[::1]`, never
+  `localhost`) or public `https` URLs; its `scope` is cut to the attachment scopes
+  and refused when nothing is left, and the client is stored with exactly that
+  scope, on its first fetch and on every refresh;
+- pages show the document's `client_name` with the client host after it
+  (`Name (host)`, or the host alone), so a document cannot pose as Automagik; its
+  `logo_uri` is never kept;
+- the stored client is reused until its `Cache-Control: max-age` (held to 60
+  seconds to an hour, 300 when absent) runs out; a CIMD client an operator
+  disabled stays disabled, and a row another source owns is never taken over;
+- every authorization request resolves a CIMD client before the Omni scope
+  binding runs: a new one is fetched and stored, an expired one refreshed, and a
+  fresh one gets any missing link to the CIMD resources (a resource seeded late,
+  an interrupted write) with no fetch. Its redirect URI, scopes and resource are
+  then checked against the row the provider reads, with a single fetch per
+  request; a document that cannot be fetched or used, first time or on refresh,
+  ends with `400 invalid_client`. Device codes are never issued to a CIMD client.
+
 Omni install (`omni-device`) is a public client for headless installs. It pairs
 through the RFC 8628 flow above with explicit passkey approval and supports the
 identity scopes and the LLM gateway. Each pairing creates a separate grant.

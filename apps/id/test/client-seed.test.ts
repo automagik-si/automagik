@@ -167,10 +167,14 @@ test('seed SQL installs Workit CLI as a public PKCE client with consent, and the
   );
   expect(sql).toContain(`VALUES ('seed:https://workit.automagik.si', 'https://workit.automagik.si', 'Workit MCP', 300, ` +
     `'${workitScopeList}', 0)`);
-  // The Brain resources and the gateway allow no Workit scope.
+  // The Brain resources, the gateway and Omni Cloud MCP allow no Workit scope.
   const resources = sql.match(/INSERT INTO "oauthResource"[^;]*;/g) ?? [];
-  expect(resources).toHaveLength(4);
+  expect(resources).toHaveLength(5);
   expect(resources.filter(statement => statement.includes('workit:'))).toHaveLength(1);
+  // Omni Cloud MCP is seeded without clients and is not exclusive: CIMD clients' links survive a re-seed.
+  expect(resources.filter(statement => statement.includes("'https://omni.automagik.si/mcp'"))).toHaveLength(1);
+  expect(sql).not.toMatch(/DELETE FROM "oauthClientResource" WHERE resourceId = 'https:\/\/omni\.automagik\.si\/mcp'/);
+  expect(sql).not.toMatch(/INSERT INTO "oauthClientResource"[^;]*'https:\/\/omni\.automagik\.si\/mcp'\)/);
   const statements = sql.split(';').map(statement => statement.replace(/\s+/g, ' ').trim());
   const link = (clientId: string) => statements.findIndex(statement => statement.startsWith('INSERT INTO "oauthClientResource"') &&
     statement.endsWith(`'${clientId}', 'https://workit.automagik.si') ON CONFLICT(clientId, resourceId) DO NOTHING`));

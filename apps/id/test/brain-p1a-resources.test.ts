@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { jwtVerify } from 'jose';
-import { localDeviceResources, localDeviceClientIds, managedResources } from '../src/oauth-resources';
+import { cimdResources, localDeviceResources, localDeviceClientIds, managedResources } from '../src/oauth-resources';
 import { desktop, issuer, jsonOK, p1aWorker, type Tokens } from './brain-p1a';
 
 const id = p1aWorker();
@@ -16,10 +16,11 @@ test('seed installs the two local-device resources, both native links, and a clo
   expect(links.results).toEqual([...localDeviceClientIds].sort().flatMap(clientId =>
     localDeviceResources.map(({ identifier: resourceId }) => ({ clientId, resourceId })).reverse()));
   // Every other resource is a managed one (identity-only or a product's), linked to its own reviewed
-  // clients and no Brain client.
+  // clients and no Brain client, or a CIMD resource, which the seed links to no client.
   const byText = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0;
   const others = await db.prepare(`SELECT identifier, accessTokenTtl FROM oauthResource WHERE NOT ${brain} ORDER BY identifier`).all();
-  expect(others.results).toEqual(managedResources.map(({ identifier, accessTokenTtl }) => ({ identifier, accessTokenTtl }))
+  expect(others.results).toEqual([...managedResources, ...cimdResources]
+    .map(({ identifier, accessTokenTtl }) => ({ identifier, accessTokenTtl }))
     .sort((a, b) => byText(a.identifier, b.identifier)));
   const otherLinks = await db.prepare(`SELECT clientId, resourceId FROM oauthClientResource
     WHERE resourceId NOT LIKE 'urn:automagik:brain:%' ORDER BY clientId, resourceId`).all();
