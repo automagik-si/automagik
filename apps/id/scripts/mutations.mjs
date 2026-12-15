@@ -27,6 +27,8 @@ const PASSKEY_CLIENT_AUTH_TEST = 'lookup and counter refuse a client that is not
 const PASSKEY_LOOKUP_404_TEST = 'lookup gives one passkey_not_found answer for every person or credential it cannot show';
 const PASSKEY_COUNTER_404_TEST = 'counter answers passkey_not_found for an unconsented person or a missing credential';
 const PASSKEY_COUNTER_CAS_TEST = 'counter refuses a stale or backward update with counter_conflict and changes nothing';
+const PASSKEY_LONG_CREDENTIAL_TEST = 'a credential ID up to the 1023 bytes WebAuthn allows registers';
+const PASSKEY_LOOKUP_REQUEST_TEST = 'lookup refuses malformed requests with invalid_request';
 const PASSKEY_COUNTER_REQUEST_TEST = 'counter refuses malformed requests and clients serving no enabled resource';
 // A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
 const MUTATION_TIMEOUT_MS = 5 * 60_000;
@@ -1305,6 +1307,27 @@ const mutations = [
     name: 'sign the passkey lookup proof as an access token',
     test: 'lookup returns the consented person active passkeys with a signed proof minted on first use',
     edits: [['src/passkey-lookup.ts', 'header: { typ: PASSKEY_LOOKUP_TYP },', "header: { typ: 'at+jwt' },"]],
+  },
+  {
+    name: 'sign the passkey lookup proof with whatever key the JWKS holds',
+    test: 'the lookup proof is signed with an EdDSA key even when the JWKS holds only another algorithm',
+    edits: [['src/passkey-lookup.ts', "    signingAlgorithm: 'EdDSA',\n", '']],
+  },
+  {
+    name: 'cap a credential ID at 512 characters instead of 1023 bytes',
+    test: PASSKEY_LONG_CREDENTIAL_TEST,
+    edits: [['src/passkey-lookup.ts', 'text.length > Math.ceil(maxBytes * 4 / 3)', 'text.length > 512']],
+  },
+  {
+    name: 'accept a credential ID past 1023 bytes',
+    test: PASSKEY_LOOKUP_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', 'bytes.length <= maxBytes && base64url(bytes)', 'base64url(bytes)'],
+      ['src/passkey-lookup.ts', ' || text.length > Math.ceil(maxBytes * 4 / 3)', '']],
+  },
+  {
+    name: 'accept a non-canonical credential ID spelling',
+    test: PASSKEY_LOOKUP_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', ' && base64url(bytes) === text ? bytes : null', ' ? bytes : null']],
   },
   {
     name: 'write the counter of a person who never consented to the client',

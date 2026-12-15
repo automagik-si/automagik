@@ -241,18 +241,19 @@ constant time before any account data is read (`401 invalid_client`). Every
 answer is `Cache-Control: no-store`. Nothing names a client: D1 decides.
 
 - `POST /api/id/passkeys/v1/lookup` with `sub`, `audience`, and optionally
-  `credentialId` and a 16 to 32 byte base64url `nonce`. The audience must be an
+  `credentialId` (unpadded base64url of 1 to 1023 bytes, as WebAuthn allows)
+  and a 16 to 32 byte base64url `nonce`. The audience must be an
   enabled resource linked to the client (`403 access_denied`). A person who has
   not consented to the client, an unknown person and an unknown or deleted
   credential all get the same `404 passkey_not_found`. The answer lists the
   active passkeys (credential ID, COSE public key, counter, device type, backup
   state, transports, `prfEnabled: null`) with `iss`, `aud`, `sub`, `rpId`,
   `userHandleB64Url: null`, the nonce, and a 60-second `proofJws`: the same
-  claims signed with the service's JWKS key (`/api/auth/jwks`) as
+  claims signed with the service's EdDSA JWKS key (`/api/auth/jwks`) as
   `typ: id-passkey-lookup+jwt`, never an access or ID token. No name, email,
   phone number, picture or AAGUID is included.
-- `POST /api/id/passkeys/v1/counter` with `sub`, `credentialId`,
-  `expectedCounter` and `newCounter` (1 to 2^32-1), for a client linked to at
+- `POST /api/id/passkeys/v1/counter` with `sub`, `credentialId` (the same
+  spelling), `expectedCounter` and `newCounter` (1 to 2^32-1), for a client linked to at
   least one enabled resource (`403 access_denied`). One conditional write moves
   the counter only from `expectedCounter` and only forward, for a consented
   person: `200 {counter}`, else `409 counter_conflict` for a live credential or

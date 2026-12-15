@@ -22,7 +22,6 @@ const MAX_AUTHORIZATION_LENGTH = 2048;
 const MAX_COUNTER = 0xffffffff;
 
 const SUBJECT = /^[\x21-\x7e]{1,128}$/;
-const CREDENTIAL_ID = /^[A-Za-z0-9_-]{1,512}$/;
 const NONCE = /^[A-Za-z0-9_-]{22,43}$/;
 const AUDIENCE = /^[\x21-\x7e]{1,512}$/;
 const LOOKUP_KEYS = new Set(['sub', 'audience', 'credentialId', 'nonce']);
@@ -55,19 +54,28 @@ function base64url(bytes: Uint8Array): string {
   return btoa(text).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** The decoded bytes of an unpadded base64url string in its one canonical spelling, else null. */
-function canonicalBase64url(text: string): Uint8Array | null {
-  if (text.length % 4 === 1) return null;
+/** WebAuthn Level 3, 6.5.1: a credential ID is 1 to 1023 bytes. */
+const MAX_CREDENTIAL_ID_BYTES = 1023;
+
+/**
+ * The decoded bytes of an unpadded base64url string in its one canonical spelling, from
+ * `minBytes` to `maxBytes` long, else null.
+ */
+function canonicalBase64url(text: string, minBytes: number, maxBytes: number): Uint8Array | null {
+  if (text.length % 4 === 1 || text.length > Math.ceil(maxBytes * 4 / 3)) return null;
   let binary: string;
   try { binary = atob(text.replace(/-/g, '+').replace(/_/g, '/')); } catch { return null; }
   const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-  return base64url(bytes) === text ? bytes : null;
+  return bytes.length >= minBytes && bytes.length <= maxBytes && base64url(bytes) === text ? bytes : null;
 }
 
 function isNonce(value: unknown): value is string {
   if (typeof value !== 'string' || !NONCE.test(value)) return false;
-  const bytes = canonicalBase64url(value);
-  return bytes !== null && bytes.length >= 16 && bytes.length <= 32;
+  return canonicalBase64url(value, 16, 32) !== null;
+}
+
+function isCredentialId(value: unknown): value is string {
+  return typeof value === 'string' && canonicalBase64url(value, 1, MAX_CREDENTIAL_ID_BYTES) !== null;
 }
 
 /** An absolute HTTPS resource identifier, spelled exactly as its URL serializes. */
@@ -152,7 +160,7 @@ async function lookup(request: Request, env: Env, auth: () => Auth): Promise<Res
   if (!body) return invalidRequest();
   const { sub, audience, credentialId, nonce } = body;
   if (typeof sub !== 'string' || !SUBJECT.test(sub) || !isAudience(audience) ||
-      (credentialId !== undefined && (typeof credentialId !== 'string' || !CREDENTIAL_ID.test(credentialId))) ||
+      (credentialId !== undefined && !isCredentialId(credentialId)) ||
       (nonce !== undefined && !isNonce(nonce))) {
     return invalidRequest();
   }
@@ -195,6 +203,8 @@ async function lookup(request: Request, env: Env, auth: () => Auth): Promise<Res
   const jwtOptions = (context.getPlugin('jwt') as { options?: JwtOptions } | null)?.options;
   const proofJws = await signJWT({ context } as unknown as GenericEndpointContext, {
     options: jwtOptions,
+    // Never whatever key the JWKS happens to hold: a proof is always EdDSA.
+    signingAlgorithm: 'EdDSA',
     header: { typ: PASSKEY_LOOKUP_TYP },
     payload: { ...claims, iat: issuedAt, exp: expiresAt, credentials },
   });
@@ -206,7 +216,7 @@ async function counter(request: Request, env: Env): Promise<Response> {
   if (!body) return invalidRequest();
   const { sub, credentialId, expectedCounter, newCounter } = body;
   if (typeof sub !== 'string' || !SUBJECT.test(sub) ||
-      typeof credentialId !== 'string' || !CREDENTIAL_ID.test(credentialId) ||
+      !isCredentialId(credentialId) ||
       !isCounter(expectedCounter, 0) || !isCounter(newCounter, 1)) {
     return invalidRequest();
   }

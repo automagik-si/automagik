@@ -1,7 +1,8 @@
 import { expect, test } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { decodeProtectedHeader, jwtVerify } from 'jose';
+import { symmetricEncrypt } from 'better-auth/crypto';
+import { decodeProtectedHeader, exportJWK, generateKeyPair, jwtVerify } from 'jose';
 import clients from '../clients.json';
 import { identityResources, productResources } from '../src/oauth-resources';
 import { clientSeedSQL, type ClientSeedOverrides } from '../scripts/client-seed';
@@ -39,6 +40,8 @@ type Lookup = {
 };
 
 const credentialOf = (authenticator: SoftwareAuthenticator) => Buffer.from(authenticator.id).toString('base64url');
+// Not a credential ID WebAuthn can make: one character left over, spare bits set, or over 1023 bytes.
+const badCredentialIds = ['A', 'AAAAA', 'AB', 'AAB', randomBytes(1024).toString('base64url'), 'A'.repeat(1368)];
 const basic = (clientId: string, secret: string) =>
   'Basic ' + Buffer.from(`${encodeURIComponent(clientId)}:${encodeURIComponent(secret)}`).toString('base64');
 
@@ -55,8 +58,7 @@ async function enableMcp() {
 }
 
 /** A new account with one passkey, signed in, named, with a phone number on file. */
-async function newPerson() {
-  const authenticator = new SoftwareAuthenticator();
+async function newPerson(authenticator = new SoftwareAuthenticator()) {
   const options = await jsonOK<Parameters<SoftwareAuthenticator['register']>[0]>(await id.request(
     '/api/auth/passkey/generate-register-options', { headers: { [ADMISSION_HEADER]: await id.mintTicket() } }));
   await jsonOK(await id.request('/api/auth/passkey/verify-registration', {
@@ -72,8 +74,7 @@ async function newPerson() {
   return { sub, authenticator };
 }
 /** A second passkey on the signed-in account, through the add routes. */
-async function addPasskey() {
-  const authenticator = new SoftwareAuthenticator();
+async function addPasskey(authenticator = new SoftwareAuthenticator()) {
   const options = await jsonOK<Parameters<SoftwareAuthenticator['register']>[0]>(
     await id.request('/api/auth/passkey/add/generate-register-options'));
   await jsonOK(await id.request('/api/auth/passkey/add/verify-registration', {
@@ -329,6 +330,7 @@ test('lookup refuses malformed requests with invalid_request', async () => {
     { ...good, audience: `https://${'a'.repeat(510)}.si` }, { ...good, audience: [workit] },
     { ...good, credentialId: '' }, { ...good, credentialId: null }, { ...good, credentialId: 'abc=' },
     { ...good, credentialId: 'a+b/' }, { ...good, credentialId: 'x'.repeat(513) }, { ...good, credentialId: 7 },
+    ...badCredentialIds.map(credentialId => ({ ...good, credentialId })),
     { ...good, nonce: null }, { ...good, nonce: '' }, { ...good, nonce: randomBytes(15).toString('base64url') },
     { ...good, nonce: randomBytes(33).toString('base64url') }, { ...good, nonce: randomBytes(16).toString('base64') },
     // 22 characters whose last one carries bits past the 16 bytes: not the canonical spelling.
@@ -444,6 +446,7 @@ test('lookup gives one passkey_not_found answer for every person or credential i
     ['an unconsented person credential', { sub: stranger.sub, audience: workit, credentialId: credentialOf(stranger.authenticator) }],
     ['another person credential', { sub: consented.sub, audience: workit, credentialId: credentialOf(stranger.authenticator) }],
     ['an unknown credential', { sub: consented.sub, audience: workit, credentialId: randomBytes(32).toString('base64url') }],
+    ['an unknown longest credential', { sub: consented.sub, audience: workit, credentialId: randomBytes(1023).toString('base64url') }],
     ['an unknown person with a real credential', { sub: 'no-such-person', audience: workit,
       credentialId: credentialOf(consented.authenticator) }],
   ];
@@ -507,6 +510,8 @@ test('counter answers passkey_not_found for an unconsented person or a missing c
     ['another person credential', { sub: consented.sub, credentialId: strangerCredential, expectedCounter: 0, newCounter: 1 }],
     ['an unknown credential', { sub: consented.sub, credentialId: randomBytes(32).toString('base64url'),
       expectedCounter: 0, newCounter: 1 }],
+    ['an unknown longest credential', { sub: consented.sub, credentialId: randomBytes(1023).toString('base64url'),
+      expectedCounter: 0, newCounter: 1 }],
   ] as const) {
     expect(await wire(await call(COUNTER, body, { auth })), label).toEqual(reference);
   }
@@ -532,6 +537,7 @@ test('counter refuses malformed requests and clients serving no enabled resource
     '{', 'null', '[]', { ...good, extra: true }, { ...good, audience: workit }, { sub, credentialId, expectedCounter: 0 },
     { sub, credentialId, newCounter: 1 }, { sub, expectedCounter: 0, newCounter: 1 }, { credentialId, expectedCounter: 0, newCounter: 1 },
     { ...good, credentialId: '' }, { ...good, credentialId: 'abc=' }, { ...good, sub: 'two words' },
+    ...badCredentialIds.map(credentialId => ({ ...good, credentialId })),
     { ...good, expectedCounter: -1 }, { ...good, expectedCounter: 1.5 }, { ...good, expectedCounter: '0' },
     { ...good, expectedCounter: null }, { ...good, expectedCounter: 2 ** 32 }, { ...good, newCounter: 0 },
     { ...good, newCounter: 2 ** 32 }, { ...good, newCounter: 1.5 }, { ...good, newCounter: '1' }, { ...good, newCounter: true },
@@ -556,4 +562,45 @@ test('counter refuses malformed requests and clients serving no enabled resource
   expect(await storedCounter(credentialId)).toBe(0);
   await db.prepare('UPDATE oauthResource SET disabled = 0 WHERE identifier = ?').bind(workit).run();
   expect(await jsonOK(await call(COUNTER, good, { auth }))).toEqual({ counter: 1 });
+});
+
+test('a credential ID up to the 1023 bytes WebAuthn allows registers, is listed, looked up and counted', async () => {
+  const secret = await enableMcp();
+  const auth = basic('workit-mcp', secret);
+  // 385 bytes is 514 characters, past the old 512 cap; 1023 bytes is 1364, the longest there is.
+  const person = await newPerson(new SoftwareAuthenticator(385));
+  const longest = await addPasskey(new SoftwareAuthenticator(1023));
+  await consentToMcp();
+  const ids = [credentialOf(person.authenticator), credentialOf(longest)];
+  expect(ids.map(credentialId => credentialId.length)).toEqual([514, 1364]);
+  const listed = await jsonOK<Lookup>(await call(LOOKUP, { sub: person.sub, audience: workit }, { auth }));
+  expect(listed.credentials.map(credential => credential.credentialId)).toEqual(ids);
+  for (const credentialId of ids) {
+    const found = await jsonOK<Lookup>(await call(LOOKUP, { sub: person.sub, audience: workit, credentialId }, { auth }));
+    expect(found.credentials.map(credential => credential.credentialId), String(credentialId.length)).toEqual([credentialId]);
+    expect(await jsonOK(await call(COUNTER, { sub: person.sub, credentialId, expectedCounter: 0, newCounter: 1 }, { auth })))
+      .toEqual({ counter: 1 });
+    expect(await storedCounter(credentialId)).toBe(1);
+  }
+});
+
+test('the lookup proof is signed with an EdDSA key even when the JWKS holds only another algorithm', async () => {
+  const { sub, auth } = await consentedPerson();
+  const db = await id.db();
+  // A usable ES256 key and no EdDSA one: the only key Better Auth would otherwise fall back to.
+  const { publicKey, privateKey } = await generateKeyPair('ES256', { extractable: true });
+  await db.prepare('INSERT INTO jwks (id, publicKey, privateKey, createdAt, alg) VALUES (?1, ?2, ?3, ?4, ?5)').bind(
+    'es256-only', JSON.stringify(await exportJWK(publicKey)),
+    JSON.stringify(await symmetricEncrypt({ key: id.inboundSecret(), data: JSON.stringify(await exportJWK(privateKey)) })),
+    new Date().toISOString(), 'ES256').run();
+  const { proofJws } = await jsonOK<Lookup>(await call(LOOKUP, { sub, audience: workit }, { auth }));
+  const header = decodeProtectedHeader(proofJws);
+  expect(header).toEqual({ typ: PROOF_TYP, alg: 'EdDSA', kid: header.kid });
+  expect(header.kid).not.toBe('es256-only');
+  const keys = (await jsonOK<{ keys: { kid: string; alg?: string; crv?: string }[] }>(await id.request('/api/auth/jwks'))).keys;
+  expect(keys.map(key => key.kid)).toContain(header.kid);
+  expect(keys.find(key => key.kid === header.kid)).toMatchObject({ crv: 'Ed25519' });
+  await jwtVerify(proofJws, await id.jwks(), { issuer, audience: workit, subject: sub, typ: PROOF_TYP, algorithms: ['EdDSA'] });
+  // The EdDSA key was minted beside the ES256 one, which was not used.
+  expect(await db.prepare('SELECT count(*) AS n FROM jwks').first<number>('n')).toBe(2);
 });
