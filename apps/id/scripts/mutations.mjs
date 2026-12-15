@@ -1249,8 +1249,17 @@ const mutations = [
     test: 'exact 35-scope Alex MCP allowlist, CIMD exclusions, client registration, and consent UI labels',
     edits: [
       ['src/oauth-resources.ts',
-        'export const cimdAllowedScopes = [\n  ...new Set([...cimdResources.flatMap(resource => resource.scopes), ...alexMcpCimdScopes]),\n];',
-        'export const cimdAllowedScopes = [\n  ...new Set([...cimdResources.flatMap(resource => resource.scopes), ...alexMcpScopes]),\n];'],
+        'export const cimdAllowedScopes = [...new Set([...cimdDefaultScopes, ...alexMcpCimdScopes])];',
+        'export const cimdAllowedScopes = [...new Set([...cimdDefaultScopes, ...alexMcpScopes])];'],
+    ],
+  },
+  {
+    name: 'default omitted CIMD document scope to all cimdAllowedScopes including alex:*',
+    test: 'omitted-scope CIMD document reaches Omni Cloud MCP consent',
+    edits: [
+      ['src/cimd.ts',
+        "  let scope = cimdDefaultScopes.join(' ');",
+        "  let scope = cimdAllowedScopes.join(' ');"],
     ],
   },
   {
@@ -1276,8 +1285,17 @@ const mutations = [
     test: 'alexResourceCommand validates canonical /mcp resources, scopes, owner, client allowlist, and D1 lifecycle',
     edits: [
       ['src/oauth-resources.ts',
-        "  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||\n      url.port === '0' || url.pathname !== '/mcp' || input !== `${url.origin}/mcp`) {",
+        "  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||\n      url.port !== '' || url.pathname !== '/mcp' || input !== `${url.origin}/mcp`) {",
         '  if (url.username || url.password) {'],
+    ],
+  },
+  {
+    name: 'accept an explicit port in an Alex MCP resource URL',
+    test: 'alexResourceCommand validates canonical /mcp resources, scopes, owner, client allowlist, and D1 lifecycle',
+    edits: [
+      ['src/oauth-resources.ts',
+        "url.port !== '' || url.pathname !== '/mcp'",
+        "url.port === '0' || url.pathname !== '/mcp'"],
     ],
   },
   {

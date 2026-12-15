@@ -115,10 +115,10 @@ export const cimdResources = [
     scopes: omniAttachmentScopes, clientIds: [] as readonly string[],
   },
 ];
+/** Default scopes for a CIMD client that omits `scope`: Omni Cloud attachments only. */
+export const cimdDefaultScopes = [...new Set(cimdResources.flatMap(resource => resource.scopes))];
 /** The only scopes a Client ID Metadata Document client is ever registered for. */
-export const cimdAllowedScopes = [
-  ...new Set([...cimdResources.flatMap(resource => resource.scopes), ...alexMcpCimdScopes]),
-];
+export const cimdAllowedScopes = [...new Set([...cimdDefaultScopes, ...alexMcpCimdScopes])];
 
 /** Clients allowed to be linked to operator-managed per-origin Omni resources. */
 export const omniConnectClientIds = ['alex-cli'];
@@ -194,7 +194,7 @@ export function canonicalAlexMcpResource(input: string, idOrigin: string = DEFAU
   }
   const url = new URL(input);
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||
-      url.port === '0' || url.pathname !== '/mcp' || input !== `${url.origin}/mcp`) {
+      url.port !== '' || url.pathname !== '/mcp' || input !== `${url.origin}/mcp`) {
     return null;
   }
   const host = url.hostname;

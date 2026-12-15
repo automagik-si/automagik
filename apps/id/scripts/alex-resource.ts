@@ -68,7 +68,7 @@ function parseFlaggedArgs(tokens: string[]) {
       continue;
     }
     if (token === '--owner' || token === '--scopes' || token === '--client') {
-      if (options.has(token) || i + 1 >= tokens.length) throw new Error(USAGE);
+      if (options.has(token) || i + 1 >= tokens.length || tokens[i + 1].startsWith('-')) throw new Error(USAGE);
       options.set(token, tokens[++i]);
       continue;
     }
@@ -82,7 +82,9 @@ export function alexResourceCommand(args: string[], env: Record<string, string |
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     if (args[i] === '--id-origin') {
-      if (idOriginArg !== undefined || i + 1 >= args.length || !args[i + 1]) throw new Error(USAGE);
+      if (idOriginArg !== undefined || i + 1 >= args.length || !args[i + 1] || args[i + 1].startsWith('-')) {
+        throw new Error(USAGE);
+      }
       idOriginArg = args[++i];
     } else {
       rest.push(args[i]);

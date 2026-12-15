@@ -6,8 +6,8 @@ import clients from '../clients.json';
 import {
   alexMcpAccessTokenTtl, alexMcpCimdScopes, alexMcpClientIds, alexMcpExecutionScopes, alexMcpPrivilegedScopes,
   alexMcpReadScopes, alexMcpResourceId, alexMcpResourceLinkId, alexMcpScopes, canonicalAlexMcpResource,
-  cimdAllowedScopes, cimdResources, identityResources, localDeviceResources, localDeviceScopes, managedResources,
-  oauthResourceOptions, validateAlexMcpOwner, validateAlexMcpScopes,
+  cimdAllowedScopes, cimdDefaultScopes, cimdResources, identityResources, localDeviceResources, localDeviceScopes,
+  managedResources, oauthResourceOptions, omniAttachmentScopes, validateAlexMcpOwner, validateAlexMcpScopes,
 } from '../src/oauth-resources';
 import { parseAlexResourceMetadata } from '../src/alex-mcp';
 import { DEVICE_CODE_GRANT } from '../src/device-authorization';
@@ -303,7 +303,6 @@ test('alexResourceCommand validates canonical /mcp resources, scopes, owner, cli
     instanceA,
     instanceB,
     'https://sub.alex.example.org/mcp',
-    'https://a.example:8443/mcp',
   ]) {
     expect(canonicalAlexMcpResource(valid), valid).toBe(valid);
   }
@@ -315,7 +314,7 @@ test('alexResourceCommand validates canonical /mcp resources, scopes, owner, cli
     'http://a.example/mcp', 'ftp://a.example/mcp',
     'https://a.example', 'https://a.example/', 'https://a.example/mcp/', 'https://a.example/mcp2',
     'https://a.example/api/mcp', 'https://a.example/mcp?a=1', 'https://a.example/mcp#frag',
-    'https://A.Example/mcp', 'https://a.example:443/mcp', 'https://a.example:0/mcp',
+    'https://A.Example/mcp', 'https://a.example:443/mcp', 'https://a.example:8443/mcp', 'https://a.example:0/mcp',
     'https://user:pass@a.example/mcp', 'https://@a.example/mcp',
     'https://a.example/./mcp', 'https://a.example/../mcp', 'https://a.example/%6dcp', 'https://a.example/m\\cp',
     'https://127.0.0.1/mcp', 'https://127.0.0.1:8443/mcp', 'https://10.0.0.1/mcp',
@@ -397,8 +396,18 @@ test('alexResourceCommand validates canonical /mcp resources, scopes, owner, cli
     ['--local', 'add', instanceA, '--scopes', 'alex:chat:read'],
     ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', 'alex:chat:read', '--client', 'alex-cli', '--no-client'],
     ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', 'alex:chat:read', '--no-cimd'],
+    ['--local', 'add', instanceA, '--owner', '--no-client', '--scopes', 'alex:chat:read'],
+    ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', '--allow-cimd'],
+    ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', 'alex:chat:read', '--client', '--allow-cimd'],
+    ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', 'alex:chat:read', '--id-origin', '--allow-cimd'],
+    ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', 'alex:chat:read', '--client'],
+    ['--local', 'add', instanceA, '--owner', 'user-1', '--scopes', 'alex:chat:read', '--id-origin'],
     ['--local', 'update', instanceA],
     ['--local', 'update', instanceA, '--scopes', 'alex:chat:read', '--allow-cimd', '--no-cimd'],
+    ['--local', 'update', instanceA, '--scopes', '--allow-cimd'],
+    ['--local', 'update', instanceA, '--scopes', 'alex:chat:read', '--owner', '--allow-cimd'],
+    ['--local', 'update', instanceA, '--scopes', 'alex:chat:read', '--client', '--allow-cimd'],
+    ['--local', 'update', instanceA, '--scopes', 'alex:chat:read', '--id-origin', '--allow-cimd'],
     ['--local', 'retire'], ['--local', 'unlink', instanceA], ['--local', 'delete', instanceA],
   ]) {
     expect(() => alexResourceCommand(badArgs), JSON.stringify(badArgs)).toThrow('Usage:');
@@ -1037,4 +1046,54 @@ test('CIMD enforcement: opt-in only, non-privileged only, strict resource isolat
     .toEqual({ id: `op:alex:${instanceA}`, disabled: 0 });
   expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ?').bind(instanceA).all()).results)
     .toEqual([{ clientId: 'alex-cli' }]);
+});
+
+test('omitted-scope CIMD document reaches Omni Cloud MCP consent without registering alex:* scopes', async () => {
+  const userA = await signupUser();
+  serveCimd(cimdDoc());
+  const authorizeRes = await authorizeWithCookie(userA.cookie, {
+    client_id: cimdClientId,
+    redirect_uri: cimdRedirect,
+    scope: undefined,
+    resource: omniCloudMcp,
+  });
+  const consentRedirect = await id.redirect(authorizeRes);
+  expect(consentRedirect.pathname).toBe('/consent');
+  expect(consentRedirect.searchParams.get('error')).toBeNull();
+
+  const db = await id.db();
+  const row = await db.prepare('SELECT scopes FROM oauthClient WHERE clientId = ?')
+    .bind(cimdClientId).first<{ scopes: string }>();
+  expect(row).not.toBeNull();
+  const registeredScopes = JSON.parse(row!.scopes) as string[];
+  expect(registeredScopes).toEqual(cimdDefaultScopes);
+  expect(registeredScopes).toEqual(omniAttachmentScopes);
+  expect(registeredScopes.some(scope => scope.startsWith('alex:'))).toBe(false);
+
+  // Consent and token exchange succeed for Omni Cloud MCP, while alex:* stays refused.
+  const callbackRedirect = await id.redirect(await consentWithCookie(userA.cookie, consentRedirect.search.slice(1)));
+  expect(callbackRedirect.origin + callbackRedirect.pathname).toBe(cimdRedirect);
+  const tokens = await jsonOK<Tokens>(await id.request('/api/auth/oauth2/token', {
+    session: false,
+    form: {
+      grant_type: 'authorization_code',
+      client_id: cimdClientId,
+      redirect_uri: cimdRedirect,
+      code: callbackRedirect.searchParams.get('code')!,
+      code_verifier: pkceVerifier,
+      resource: omniCloudMcp,
+    },
+  }));
+  expect(tokens.scope).toBe(omniAttachmentScopes.join(' '));
+
+  await applySql(alexResourceCommand([
+    '--local', 'add', instanceA, '--owner', userA.userId, '--scopes', 'alex:chat:read', '--no-client', '--allow-cimd',
+  ]).sql);
+  const alexAttempt = await id.redirect(await authorizeWithCookie(userA.cookie, {
+    client_id: cimdClientId,
+    redirect_uri: cimdRedirect,
+    scope: 'alex:chat:read',
+    resource: instanceA,
+  }));
+  expect(alexAttempt.searchParams.get('error')).toBe('invalid_scope');
 });

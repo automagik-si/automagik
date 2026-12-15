@@ -7,7 +7,7 @@ import {
   parseCimdClientId, validateCimdDocument, type CimdFetch,
 } from '../src/cimd';
 import {
-  alexMcpCimdScopes, alexMcpPrivilegedScopes, canonicalOmniOrigin, cimdAllowedScopes, cimdResources,
+  alexMcpCimdScopes, alexMcpPrivilegedScopes, canonicalOmniOrigin, cimdAllowedScopes, cimdDefaultScopes, cimdResources,
   localDeviceResources, managedResources, oauthResourceOptions, omniAttachmentScopes, omniConnectScopes,
 } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
@@ -234,7 +234,7 @@ describe('document validation', () => {
     expect(validateCimdDocument({ client_id: clientId, redirect_uris: [redirectUri] }, clientId)).toEqual({
       client_id: clientId, client_name: host, redirect_uris: [redirectUri],
       token_endpoint_auth_method: 'none', grant_types: ['authorization_code'], response_types: ['code'],
-      scope: cimdAllowedScopes.join(' '), require_pkce: true, skip_consent: false,
+      scope: cimdDefaultScopes.join(' '), require_pkce: true, skip_consent: false,
     });
     expect(validateCimdDocument(document({
       token_endpoint_auth_method: 'none', grant_types: ['authorization_code', 'refresh_token'],
@@ -387,10 +387,11 @@ describe('document validation', () => {
   });
 
   test('a document cannot reach beyond the CIMD resources scopes', () => {
+    expect(cimdDefaultScopes).toEqual(['omni:attachments:read', 'omni:attachments:write']);
     expect(cimdAllowedScopes).toEqual([...omniAttachmentScopes, ...alexMcpCimdScopes]);
     expect(oauthResourceOptions.scopes).toEqual(expect.arrayContaining(omniAttachmentScopes));
     const scope = (value: unknown) => validateCimdDocument(document({ scope: value }), clientId).scope;
-    expect(scope(undefined)).toBe(cimdAllowedScopes.join(' '));
+    expect(scope(undefined)).toBe(cimdDefaultScopes.join(' '));
     expect(scope('omni:attachments:write')).toBe('omni:attachments:write');
     expect(scope('  omni:attachments:write\tomni:attachments:read ')).toBe(attachScopes);
     for (const value of ['', 'openid', 'openid profile offline_access', 'brain:admin workit:write',
@@ -581,7 +582,7 @@ describe('Omni Cloud MCP over CIMD', () => {
     expect(row).toMatchObject({
       clientDiscoveryId: 'cimd', disabled: 0, skipConsent: 0, requirePKCE: 1, name: 'Automagik (mcp.example.com)',
       icon: null, clientSecret: null, jwksUri: null, jwks: null, tokenEndpointAuthMethod: 'none',
-      scopes: JSON.stringify(cimdAllowedScopes), redirectUris: JSON.stringify([redirectUri]),
+      scopes: JSON.stringify(cimdDefaultScopes), redirectUris: JSON.stringify([redirectUri]),
       grantTypes: JSON.stringify(['authorization_code']), responseTypes: JSON.stringify(['code']),
     });
     expect(row.id).not.toMatch(/^seed:/);

@@ -152,21 +152,41 @@ itself targets the canonical `https://id.automagik.si/api/auth` issuer (see
 [DEPLOY.md](DEPLOY.md#per-origin-omni-connect-resources) and its
 [device authorization request section](DEPLOY.md#initial-device-authorization-request-for-omni-pairing)).
 
+Per-instance Alex MCP resources (`https://<instance>/mcp`, no explicit port)
+are registered at runtime via `scripts/alex-resource.ts` (`add`, `update`,
+`retire`, `unlink`, `list`) as `op:alex:<resource>` rows with a fixed
+300-second `EdDSA` `at+jwt` lifetime, scalar `aud`, and owner-bound passkey
+proof (`src/alex-mcp.ts`). For example, an operator registers a synthetic host
+such as `https://a.example/mcp` with an explicit `--owner`, an explicit
+`--scopes` subset (never defaulting to all 35 `alex:*` scopes), and optional
+`--allow-cimd` opt-in; `clientSeedSQL` re-seeding preserves `op:alex:*`
+resources and links. Only `alex-cli` is pre-registered for all 35 `alex:*`
+scopes (26 read/execution scopes plus 9 privileged fleet/deploy/guard/identity/mount
+scopes); public CIMD clients may request only the 26 non-privileged `alex:*`
+scopes on opted-in (`allowCimd: true`) instances and can never claim the 9
+privileged scopes. `retire` disables the resource, removes links, revokes
+stored tokens, and deletes in-flight codes immediately; already-issued stateless
+access JWTs remain valid until their 300-second lifetime expires.
+
 MCP clients that have never registered may sign in with an OAuth Client ID
 Metadata Document (CIMD, `draft-ietf-oauth-client-id-metadata-document`, as the
 MCP authorization spec uses it; `src/cimd.ts`). Their `client_id` is the HTTPS URL
 of a JSON document describing them, and discovery advertises
 `client_id_metadata_document_supported: true` (dynamic registration stays off).
-Such a client reaches one resource only, Omni Cloud MCP
+By default, a CIMD client reaches Omni Cloud MCP
 (`https://omni.automagik.si/mcp`, `cimdResources` in `src/oauth-resources.ts`),
-with the `omni:attachments:read` and `omni:attachments:write` scopes and nothing
-else: no identity scope, no refresh, no Brain, Workit or Omni Connect scope, and
-always PKCE and consent. Its access token is a 300-second `EdDSA` `at+jwt` with
-the scalar `aud` `https://omni.automagik.si/mcp`, carrying the passkey claims
-when a passkey session authorized the code. The resource is kept apart from the
-managed resources and from the bare-origin Omni Connect resource
-(`op:omni:https://omni.automagik.si`), and a re-seed updates it without
-removing any CIMD client's link.
+with the `omni:attachments:read` and `omni:attachments:write` scopes
+(`cimdDefaultScopes`); when its metadata document explicitly names them, it may
+also include non-privileged `alex:*` scopes (`alexMcpCimdScopes`, 26 scopes) to
+access opted-in per-instance Alex MCP resources (`allowCimd: true`), while the
+9 privileged `alex:*` scopes remain restricted to pre-registered clients (`alex-cli`).
+It gets no identity scope, no refresh, no Brain, Workit or Omni Connect scope,
+and always PKCE and consent. Its access token is a 300-second `EdDSA` `at+jwt`
+with the scalar `aud` of the single target resource (`https://omni.automagik.si/mcp`
+or `https://<instance>/mcp`), carrying the passkey claims when a passkey session
+authorized the code. Omni Cloud MCP is kept apart from the managed resources and
+from the bare-origin Omni Connect resource (`op:omni:https://omni.automagik.si`),
+and a re-seed updates it without removing any CIMD client's link.
 
 Fetching a URL a stranger chose is a server-side request, so it fails closed:
 
@@ -188,22 +208,27 @@ Fetching a URL a stranger chose is a server-side request, so it fails closed:
   `none` (the stored client is always `none`); grants are
   `authorization_code` (and optionally `refresh_token`), responses `code`;
   redirect URIs are 1 to 16 loopback IP literals (`127.0.0.1`, `[::1]`, never
-  `localhost`) or public `https` URLs; its `scope` is cut to the attachment scopes
-  and refused when nothing is left, and the client is stored with exactly that
-  scope, on its first fetch and on every refresh;
+  `localhost`) or public `https` URLs; an omitted `scope` defaults to the Omni
+  Cloud attachment scopes (`cimdDefaultScopes`), while an explicit `scope` is
+  cut to `cimdAllowedScopes` (Omni Cloud attachments plus the 26 non-privileged
+  `alex:*` scopes, never privileged `alex:*` scopes) and refused when nothing is
+  left, and the client is stored with exactly that scope, on its first fetch and
+  on every refresh;
 - pages show the document's `client_name` with the client host after it
   (`Name (host)`, or the host alone), so a document cannot pose as Automagik; its
   `logo_uri` is never kept;
 - the stored client is reused until its `Cache-Control: max-age` (held to 60
   seconds to an hour, 300 when absent) runs out; a CIMD client an operator
   disabled stays disabled, and a row another source owns is never taken over;
-- every authorization request resolves a CIMD client before the Omni scope
-  binding runs: a new one is fetched and stored, an expired one refreshed, and a
-  fresh one gets any missing link to the CIMD resources (a resource seeded late,
-  an interrupted write) with no fetch. Its redirect URI, scopes and resource are
-  then checked against the row the provider reads, with a single fetch per
-  request; a document that cannot be fetched or used, first time or on refresh,
-  ends with `400 invalid_client`. Device codes are never issued to a CIMD client.
+- every authorization request resolves a CIMD client before the Omni or Alex MCP
+  scope binding runs: a new one is fetched and stored, an expired one refreshed,
+  and a fresh one gets any missing link to the CIMD resources (a resource seeded
+  late, an interrupted write) with no fetch (links to opted-in `op:alex:*`
+  resources are added only when `allowCimd: true` and redirect/scope checks
+  pass). Its redirect URI, scopes and resource are then checked against the row
+  the provider reads, with a single fetch per request; a document that cannot be
+  fetched or used, first time or on refresh, ends with `400 invalid_client`.
+  Device codes are never issued to a CIMD client.
 
 Omni install (`omni-device`) is a public client for headless installs. It pairs
 through the RFC 8628 flow above with explicit passkey approval and supports the
