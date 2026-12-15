@@ -101,6 +101,10 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         registration: {
           requireSession: false,
+          // A capability hint only: the browser reports whether the new passkey supports PRF.
+          // No `eval` and no salt, so no PRF output is ever derived, sent, stored or logged here.
+          // SimpleWebAuthn's own input type predates PRF; it passes extensions through as given.
+          extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
           // Invite only (RFC 0032, Decided 9): the ticket is checked, and reserved, before the
           // user row is written. Every ceremony on one ticket gets the same row.
           async resolveUser({ ctx: endpoint }) {

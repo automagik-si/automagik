@@ -22,6 +22,7 @@ import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admis
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
 import { DEVICE_ROUTES, deviceDecision, deviceRoute, type DeviceSession } from './device-authorization';
 import { avatarClaimUrl, mutateAvatar, serveAvatar } from './avatar';
+import { PASSKEY_COUNTER_PATH, PASSKEY_LOOKUP_PATH, passkeyService } from './passkey-lookup';
 import clients from '../clients.json';
 import { clearGoogleCookie, googleAccountMethods, googleEnabled, GOOGLE_BEGIN, GOOGLE_CALLBACK,
   GOOGLE_FINISH, GOOGLE_LINK, GOOGLE_START, GOOGLE_UNLINK, takeGoogleChallenge } from './google';
@@ -188,6 +189,9 @@ const router = {
         const session = await createAuth(env, ctx).api.getSession({ headers: request.headers });
         return session?.user.id;
       });
+    }
+    if (url.pathname === PASSKEY_LOOKUP_PATH || url.pathname === PASSKEY_COUNTER_PATH) {
+      return passkeyService(request, env, () => createAuth(env, ctx));
     }
     const readPage = request.method === 'GET' || request.method === 'HEAD';
     if (url.pathname === '/robots.txt') {
