@@ -7,8 +7,8 @@ import {
   parseCimdClientId, validateCimdDocument, type CimdFetch,
 } from '../src/cimd';
 import {
-  canonicalOmniOrigin, cimdAllowedScopes, cimdResources, localDeviceResources, managedResources,
-  oauthResourceOptions, omniAttachmentScopes, omniConnectScopes,
+  alexMcpCimdScopes, alexMcpPrivilegedScopes, canonicalOmniOrigin, cimdAllowedScopes, cimdResources,
+  localDeviceResources, managedResources, oauthResourceOptions, omniAttachmentScopes, omniConnectScopes,
 } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { clientSeedSQL } from '../scripts/client-seed';
@@ -387,14 +387,15 @@ describe('document validation', () => {
   });
 
   test('a document cannot reach beyond the CIMD resources scopes', () => {
-    expect(cimdAllowedScopes).toEqual(['omni:attachments:read', 'omni:attachments:write']);
+    expect(cimdAllowedScopes).toEqual([...omniAttachmentScopes, ...alexMcpCimdScopes]);
     expect(oauthResourceOptions.scopes).toEqual(expect.arrayContaining(omniAttachmentScopes));
     const scope = (value: unknown) => validateCimdDocument(document({ scope: value }), clientId).scope;
-    expect(scope(undefined)).toBe(attachScopes);
+    expect(scope(undefined)).toBe(cimdAllowedScopes.join(' '));
     expect(scope('omni:attachments:write')).toBe('omni:attachments:write');
     expect(scope('  omni:attachments:write\tomni:attachments:read ')).toBe(attachScopes);
     for (const value of ['', 'openid', 'openid profile offline_access', 'brain:admin workit:write',
-      omniConnectScopes.join(' '), 'omni:attachments:admin', 'omni:attachments:read:x']) {
+      omniConnectScopes.join(' '), 'omni:attachments:admin', 'omni:attachments:read:x',
+      ...alexMcpPrivilegedScopes]) {
       expect(() => scope(value), value).toThrow(/scope/);
     }
     expect(() => scope(['omni:attachments:read'])).toThrow(/scope/);

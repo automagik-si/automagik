@@ -713,9 +713,13 @@ const mutations = [
   {
     name: 'register Alex CLI for the Workit scopes',
     test: 'cross-client isolation: Alex CLI and the desktop app get neither the Workit resource',
-    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access", "omni:connect", "omni:instances:read", "omni:messages:send", "omni:webhooks:write"],
+    edits: [['clients.json', `"alex:mounts:write"
+    ],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`,
-    `"scopes": ["openid", "profile", "offline_access", "omni:connect", "omni:instances:read", "omni:messages:send", "omni:webhooks:write", "workit:read", "workit:write"],
+    `"alex:mounts:write",
+      "workit:read",
+      "workit:write"
+    ],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`]],
   },
   {
@@ -1238,6 +1242,105 @@ const mutations = [
     test: 'a re-seed updates Omni Cloud MCP and keeps every CIMD client link',
     edits: [
       ['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),'],
+    ],
+  },
+  {
+    name: 'allow privileged alex:* scopes for CIMD clients',
+    test: 'exact 35-scope Alex MCP allowlist, CIMD exclusions, client registration, and consent UI labels',
+    edits: [
+      ['src/oauth-resources.ts',
+        'export const cimdAllowedScopes = [\n  ...new Set([...cimdResources.flatMap(resource => resource.scopes), ...alexMcpCimdScopes]),\n];',
+        'export const cimdAllowedScopes = [\n  ...new Set([...cimdResources.flatMap(resource => resource.scopes), ...alexMcpScopes]),\n];'],
+    ],
+  },
+  {
+    name: 'let CIMD runtime binding accept privileged alex:* scopes',
+    test: 'CIMD enforcement: opt-in only, non-privileged only, strict resource isolation, and no regression',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  const isCimd = client.clientDiscoveryId === CIMD_DISCOVERY_ID;\n  if (isCimd && requestedScopes.some(scope => !ALEX_CIMD_SCOPE_SET.has(scope))) {',
+        '  const isCimd = client.clientDiscoveryId === CIMD_DISCOVERY_ID;\n  if (false && isCimd && requestedScopes.some(scope => !ALEX_CIMD_SCOPE_SET.has(scope))) {'],
+    ],
+  },
+  {
+    name: 'let CIMD clients link to non-opted-in Alex MCP instances',
+    test: 'CIMD enforcement: opt-in only, non-privileged only, strict resource isolation, and no regression',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  if (isCimd) {\n    if (!metadata.allowCimd) {',
+        '  if (isCimd) {\n    if (false && !metadata.allowCimd) {'],
+    ],
+  },
+  {
+    name: 'accept non-canonical or reserved Alex MCP resource URLs',
+    test: 'alexResourceCommand validates canonical /mcp resources, scopes, owner, client allowlist, and D1 lifecycle',
+    edits: [
+      ['src/oauth-resources.ts',
+        "  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||\n      url.port === '0' || url.pathname !== '/mcp' || input !== `${url.origin}/mcp`) {",
+        '  if (url.username || url.password) {'],
+    ],
+  },
+  {
+    name: 'skip owner binding enforcement for Alex MCP resources',
+    test: 'owner binding refuses non-owner across authorize, consent, device claim/approve, token, and malformed metadata',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  if (options.requireOwnerMatch && (!options.userId || options.userId !== metadata.ownerUserId)) {',
+        '  if (false && options.requireOwnerMatch && (!options.userId || options.userId !== metadata.ownerUserId)) {'],
+    ],
+  },
+  {
+    name: 'skip owner binding on Alex MCP device claim/approve',
+    test: 'owner binding refuses non-owner across authorize, consent, device claim/approve, token, and malformed metadata',
+    edits: [
+      ['src/device-authorization.ts',
+        '      const failure = await checkAlexMcpDeviceDecision(\n        db, pending.oauthClientId ?? pending.clientId, pending.scope, resourceList(pending.resources), current.user.id,\n      );',
+        '      const failure = null;'],
+    ],
+  },
+  {
+    name: 'allow retired/disabled Alex MCP instances at token exchange',
+    test: 'retire immediately fails closed on authorize, device/code, in-flight exchanges, links, and stored tokens',
+    edits: [
+      ['src/alex-mcp.ts',
+        "  if (row.disabled) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Requested Alex MCP resource is disabled' },\n    };\n  }",
+        "  if (false && row.disabled) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Requested Alex MCP resource is disabled' },\n    };\n  }"],
+    ],
+  },
+  {
+    name: 'allow resourceless or multi-resource Alex MCP requests',
+    test: 'negative scalar aud, cross-instance isolation, resourceless, multi-resource, and ungranted scope denial',
+    edits: [
+      ['src/alex-mcp.ts',
+        "  if (unique.includes(userInfo) || unique.length !== 1) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Alex MCP scopes require exactly one target resource' },\n    };\n  }",
+        "  if (unique.includes(userInfo)) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Alex MCP scopes require exactly one target resource' },\n    };\n  }"],
+    ],
+  },
+  {
+    name: 'allow mixing openid or omni scopes with alex:* scopes',
+    test: 'negative scalar aud, cross-instance isolation, resourceless, multi-resource, and ungranted scope denial',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  if (requestedScopes.some(scope => !ALEX_SCOPE_SET.has(scope))) {',
+        '  if (false && requestedScopes.some(scope => !ALEX_SCOPE_SET.has(scope))) {'],
+    ],
+  },
+  {
+    name: 'leave active tokens unrevoked when retiring an Alex MCP instance',
+    test: 'retire immediately fails closed on authorize, device/code, in-flight exchanges, links, and stored tokens',
+    edits: [
+      ['scripts/alex-resource.ts',
+        "      `UPDATE \"oauthAccessToken\" SET revoked = ${DB_NOW}\n        WHERE revoked IS NULL AND ${owned} AND ${jsonArrayContains('resources', identifier)};`,",
+        '      `SELECT 1;`,'],
+    ],
+  },
+  {
+    name: 'issue Alex MCP access tokens longer than 300 seconds',
+    test: 'alex-cli loopback PKCE S256 and RFC 8628 device grant mint scalar-aud 300s passkey',
+    edits: [
+      ['src/oauth-resources.ts',
+        'export const alexMcpAccessTokenTtl = 300;',
+        'export const alexMcpAccessTokenTtl = 900;'],
     ],
   },
 ];
