@@ -34315,6 +34315,54 @@
           }
         }
       ]
+    },
+    {
+      "name": "@automagik/workit-dsh",
+      "title": {
+        "en": "Workit Workspace & Office"
+      },
+      "description": {
+        "en": "Rich Gmail, Calendar, Drive, Microsoft 365, DOCX tracked-change, and dry-run preview cards plus native sidebar preview for workspace-mirrored .workit/docs/ files in Workit MCP."
+      },
+      "author": "Automagik",
+      "homepage": "https://workit.automagik.si",
+      "repository": {
+        "url": "https://github.com/automagik-si/workit",
+        "directory": "plugins/workit-dsh"
+      },
+      "metadata": {
+        "category": "automagik",
+        "keywords": [
+          "workit",
+          "google-workspace",
+          "microsoft-365",
+          "gmail",
+          "calendar",
+          "drive",
+          "docx",
+          "xlsx",
+          "pptx",
+          "mcp"
+        ],
+        "labels": [
+          "official"
+        ]
+      },
+      "versions": [
+        {
+          "version": "0.1.0",
+          "publishTimestamp": 1797377267,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/automagik-si/workit",
+            "commit": "0302d38cb9933342ada4d8f578a527b0ce944ce6",
+            "path": "plugins/workit-dsh"
+          },
+          "engines": {
+            "dsh": ">=0.3.0-rc.2 <0.4.0-0"
+          }
+        }
+      ]
     }
   ]
 }
