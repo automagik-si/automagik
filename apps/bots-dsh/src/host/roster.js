@@ -1018,7 +1018,7 @@ export function install(rt) {
     return copy
   }
 
-  // Solver identity, and chief/Bot commits take the model-change slot exclusively.
+  // Solver identity and chief/Bot commits take the model-change slot exclusively.
   // Desktop owner picks can still validate concurrently. A nested switchRoute uses its update's slot.
   const modelChanges = new Map()
   const modelChange = new AsyncLocalStorage()
@@ -1027,13 +1027,13 @@ export function install(rt) {
     if (parent?.id === id && parent.active) return run()
     let slot = modelChanges.get(id)
     if (slot === undefined) {
-      slot = { desktop: new Set(), phone: undefined }
+      slot = { desktop: new Set(), exclusive: undefined }
       modelChanges.set(id, slot)
     }
     const waiting = exclusive ? [...slot.desktop] : []
-    if (slot.phone !== undefined) waiting.push(slot.phone)
+    if (slot.exclusive !== undefined) waiting.push(slot.exclusive)
     const { promise, resolve } = Promise.withResolvers()
-    if (exclusive) slot.phone = promise
+    if (exclusive) slot.exclusive = promise
     else slot.desktop.add(promise)
     const scope = { id, active: true }
     try {
@@ -1041,9 +1041,9 @@ export function install(rt) {
       return await modelChange.run(scope, run)
     } finally {
       scope.active = false
-      if (slot.phone === promise) slot.phone = undefined
+      if (slot.exclusive === promise) slot.exclusive = undefined
       slot.desktop.delete(promise)
-      if (slot.phone === undefined && slot.desktop.size === 0) modelChanges.delete(id)
+      if (slot.exclusive === undefined && slot.desktop.size === 0) modelChanges.delete(id)
       resolve()
     }
   }

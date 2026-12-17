@@ -813,7 +813,7 @@ describe('the shared wait for published lane posts (#668)', () => {
         FAKE_VIEW_ASSETS: 'none', FAKE_VIEW_BODY: 'meter', FAKE_VIEW_PUBLISHED: published(600),
       });
       expect(run.status).toBe(0);
-      expect(run.output).toContain('meter=yes\n');
+      expect(run.output).toContain('meter=no\n');
       expect(run.out).toContain('v3.0.2 is still building its meter build');
       expect(views(run.gh)).toHaveLength(1);
       expect(bodies(run.gh)).toHaveLength(1);

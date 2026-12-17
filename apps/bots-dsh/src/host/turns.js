@@ -880,7 +880,7 @@ export function install(rt) {
     }
   }
 
-  // The phone's Stop for a Bot's own-chat turn: the same cancel the group's
+  // Stop a Bot's own-chat turn: the same cancel the group's
   // member stop uses — end the running turn and any subagents it spawned.
   async function stopChat(botId) {
     await rt.load()

@@ -86,7 +86,8 @@ lane() {
   meter_version=$(read_meter_version) || meter_read_status=$?
   if (( meter_read_status != 0 )); then meter_version=''; fi
   prerelease_tags=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName')
-  mapfile -t prereleases <<< "${prerelease_tags}"
+  local prerelease
+  while IFS= read -r prerelease; do prereleases+=("$prerelease"); done <<< "${prerelease_tags}"
   meter_since=$(bun scripts/lane.ts meter-since "${last}" "${meter_version}" "${prereleases[@]}")
   if (( meter_read_status != 0 )); then
     probe_status=0

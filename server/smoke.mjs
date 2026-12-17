@@ -488,7 +488,12 @@ async function main() {
   check(dshMounts.length === 1, 'gate must mount the DSH volume exactly once')
   check(dshMounts[0].Destination === GATE_VIEW_MOUNT && !dshMounts[0].RW,
     'gate DSH view must be mounted read-only at /dsh-view')
-  // The rest of the DSH volume stays out of the gate's reach, even with the same uid.
+  // Both volumes can contain an image-seeded bots directory. Only the disposable DSH
+  // volume has this marker, which must stay invisible to the gate even with the same uid.
+  await docker(['exec', name, '/nodejs/bin/node', '--input-type=module', '-e', `
+    import fs from 'node:fs'
+    fs.writeFileSync('/data/bots/.smoke-dsh-only', 'DSH', { flag: 'wx', mode: 0o600 })
+  `])
   await docker(['exec', gateName, '/nodejs/bin/node', '--input-type=module', '-e', String.raw`
     import assert from 'node:assert/strict'
     import fs from 'node:fs'
@@ -510,7 +515,7 @@ async function main() {
     }
     for (const root of ['/dsh', '/dsh/dsh', '${GATE_VIEW_MOUNT}', '/data', '/data/dsh']) {
       assert.throws(() => fs.readFileSync(root + '/.credentials.yaml'), { code: 'ENOENT' })
-      assert.throws(() => fs.lstatSync(root + '/bots'), { code: 'ENOENT' })
+      assert.throws(() => fs.lstatSync(root + '/bots/.smoke-dsh-only'), { code: 'ENOENT' })
     }
   `])
   check(gateConfig.Mounts.some(m => m.Name === gateVolume && m.Destination === '/data' && m.RW), 'gate has no separate writable store')

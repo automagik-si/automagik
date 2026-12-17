@@ -1322,7 +1322,7 @@ export function install(rt) {
 /**
  * Auto's judge ahead of everyone who would show an approval as the person's to answer. createRuntime (index.js) calls this after every
  * module's install, and cordis runs `prepend` listeners newest first, so it runs before approvals.js:
- * a request the judge decides never reaches them (no card on the computer or the phone, nothing recorded as answered on the computer).
+ * a request the judge decides never reaches them (no card or recorded answer).
  * One it does not decide goes on in the same tick, as before; the team's lookups go straight on (approvals.js answers them).
  */
 export function installAhead(rt) {

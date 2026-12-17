@@ -15,6 +15,9 @@ test('the phone app, desktop link, CLI copies and Bots listener stay retired', (
     expect(source(path)).not.toMatch(/pocket|chat\.sock|feedTap/i);
   }
   expect(source('server/in-image-smoke.mjs')).toContain('check(!dataSockets.length,');
+  const gate = source('server/smoke.mjs');
+  expect(gate).toContain("fs.writeFileSync('/data/bots/.smoke-dsh-only'");
+  expect(gate).toContain("assert.throws(() => fs.lstatSync(root + '/bots/.smoke-dsh-only'), { code: 'ENOENT' })");
   expect(source('apps/landing/index.html')).not.toMatch(/href="[^"]*\/mobile\//);
 });
 
