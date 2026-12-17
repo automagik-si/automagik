@@ -102,9 +102,9 @@ test("applyInstall that fails mid-way (copy or rename) leaves the old folder in 
 test("the manager never installs over, records or removes pocket-link", async (t) => {
   const s = installed(scratch(t));
   const args = { appHome: s.appHome, source: "x", prefix: "", sha: "0" };
-  await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: { ...s.plan, mods: [core.POCKET_LINK] }, record: null }), /automagik-pocket/);
-  await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: s.plan, record: { mods: [core.POCKET_LINK] } }), /automagik-pocket/);
-  await assert.rejects(core.uninstall(ioOf(), { appHome: s.appHome, record: { mods: [core.POCKET_LINK] } }), /automagik-pocket/);
+  await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: { ...s.plan, mods: [core.POCKET_LINK] }, record: null }), /retired mod is read-only to preserve existing pairing data/);
+  await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: s.plan, record: { mods: [core.POCKET_LINK] } }), /retired mod is read-only to preserve existing pairing data/);
+  await assert.rejects(core.uninstall(ioOf(), { appHome: s.appHome, record: { mods: [core.POCKET_LINK] } }), /retired mod is read-only to preserve existing pairing data/);
   assert.equal(existsSync(join(s.appHome, "automagik-herdr", "staging")), false, "refused before anything was written");
 });
 
@@ -124,6 +124,7 @@ test("catalog.mjs: --check passes on this checkout and writes nothing; an unknow
   // The pack's own entry: the monorepo, its herdr/ folder.
   const pack = JSON.parse(before).mods.find((e) => e.fullName === "automagik-si/automagik" && e.path === "herdr");
   assert.equal(pack.modNames.includes("pocket-link"), false);
+  assert.equal(JSON.parse(before).mods.some(entry => entry.repo === "automagik-pocket"), false);
 });
 
 test("applyInstall refuses a package that ships a link (a .state pointing outside, a dangling dotfile), changing nothing", async (t) => {
@@ -188,7 +189,7 @@ test("names differing only in case: Pocket-Link, Demo and Main.json never touch 
   // And applyInstall refuses them even when handed a plan that missed them.
   const args = { appHome: s.appHome, source: "x", prefix: "", sha: "0", record: null };
   const bare = { clashes: [], layouts: [], base: s.base, keyAdds: [], keyConflicts: [], risks: [] };
-  await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: { ...bare, mods: ["Pocket-Link"] } }), /automagik-pocket/);
+  await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: { ...bare, mods: ["Pocket-Link"] } }), /retired mod is read-only to preserve existing pairing data/);
   await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: { ...bare, mods: ["Demo"] } }), /name refused: Demo/);
   await assert.rejects(core.applyInstall(ioOf(), { ...args, plan: { ...bare, mods: ["demo"] } }), /already there: mods\/demo/);
   // A layout that clashes (on macOS's disk) after a mod was placed: the undo removes only that mod.

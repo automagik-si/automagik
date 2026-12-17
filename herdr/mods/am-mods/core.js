@@ -13,7 +13,7 @@ export const MOD_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const LAYOUT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/;
 const lower = (names) => new Set([...names].map((n) => String(n).toLowerCase()));
 export const POCKET_LINK_REFUSAL =
-  "This retired mod is read-only to preserve existing pairing data."
+  "This retired mod is read-only to preserve existing pairing data.";
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 const backupDir = (appHome) => `${appHome}/automagik-herdr/backup`;

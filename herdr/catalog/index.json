@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-17T19:39:43.787Z",
+  "generatedAt": "2026-12-17T20:05:23.696Z",
   "modCount": 11,
   "repositoryCount": 3,
   "source": "automagik-herdr",
   "mods": [
     {
-      "owner": "automagik-dev",
+      "owner": "automagik-si",
       "repo": "automagik",
-      "fullName": "automagik-dev/automagik",
-      "url": "https://github.com/automagik-dev/automagik",
+      "fullName": "automagik-si/automagik",
+      "url": "https://github.com/automagik-si/automagik",
       "defaultBranch": "dev",
       "stars": 0,
-      "pushedAt": "2026-12-15T22:15:59Z",
+      "pushedAt": "2026-12-17T16:52:52-03:00",
       "headCommit": "",
       "path": "herdr",
       "name": "Automagik Herdr",

@@ -58,6 +58,8 @@ const git = (args, cwd = ROOT) => {
 function remote() {
   const url = git(["remote", "get-url", "origin"]);
   const m = /github\.com[:/]([^/]+)\/([^/.]+)(?:\.git)?$/.exec(url);
+  // GitHub redirects this former origin to the same pack. Keep one catalog identity.
+  if (m?.[1] === "automagik-dev" && m[2] === "automagik") return { owner: "automagik-si", repo: "automagik" };
   return m ? { owner: m[1], repo: m[2] } : { owner: "", repo: "" };
 }
 
