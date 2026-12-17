@@ -2098,7 +2098,7 @@ export function install(rt) {
         const target = prior?.provider && prior?.model ? prior : fallback
         if (!target) continue
         try {
-          await rt.selectSessionModel?.(sessionId, target, undefined,
+          await rt.selectSessionModel?.(sessionId, target,
             moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) })
         } catch (error) {
           firstError ??= error

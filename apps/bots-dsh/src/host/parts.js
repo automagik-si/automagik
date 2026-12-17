@@ -4675,7 +4675,7 @@ export function install(rt) {
             const prior = moved?.prior
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
             if (priorRoute) {
-              await rt.selectSessionModel?.(movedId, priorRoute, undefined,
+              await rt.selectSessionModel?.(movedId, priorRoute,
                 moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) }).catch(() => {})
             }
           }
@@ -4790,7 +4790,7 @@ export function install(rt) {
             const prior = moved?.prior
             const priorRoute = prior?.provider && prior?.model ? prior : fallback
             if (priorRoute) {
-              await rt.selectSessionModel?.(movedId, priorRoute, undefined,
+              await rt.selectSessionModel?.(movedId, priorRoute,
                 moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) }).catch(() => {})
             }
           }
