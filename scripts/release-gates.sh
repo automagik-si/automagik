@@ -71,6 +71,7 @@ lane() {
   local out="${1:-${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}}"
   local full last kind herdr meter_version prerelease_tags meter_since meter ships
   local lane_release probe_status meter_read_status=0
+  local prerelease
   local -a prereleases
   full=$(git tag --list 'v3.*.0' --sort=-v:refname | grep -E '^v3\.(0|[1-9][0-9]{0,3})\.0$' | head -1 || true)
   last=$(git tag --list 'v3.*' --sort=-v:refname | grep -E '^v3\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$' | head -1 || true)
@@ -86,7 +87,6 @@ lane() {
   meter_version=$(read_meter_version) || meter_read_status=$?
   if (( meter_read_status != 0 )); then meter_version=''; fi
   prerelease_tags=$(gh release list --repo "${GITHUB_REPOSITORY}" --limit 200 --json tagName,isPrerelease --jq '.[] | select(.isPrerelease) | .tagName')
-  local prerelease
   while IFS= read -r prerelease; do prereleases+=("$prerelease"); done <<< "${prerelease_tags}"
   meter_since=$(bun scripts/lane.ts meter-since "${last}" "${meter_version}" "${prereleases[@]}")
   if (( meter_read_status != 0 )); then
