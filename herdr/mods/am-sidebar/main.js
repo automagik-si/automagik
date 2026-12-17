@@ -11,7 +11,6 @@ import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Button } from "gpui-base";
 import { spaces, machines, panes, agents, terminals, focused, setAgentOrder, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, nextCommand, readTextFile, writeTextFile, appHome, home, knownAgents, notify, props } from "herdr";
 import * as fs from "fs/promises";
-import { isPng, keysFor, remote } from "./paste.js";
 import { command } from "./argv.js";
 import { AGY_APPS, AGY_SHAPES, agyCandidate } from "./agyPrompt.js";
 import { AGY_LOCAL_LIMIT, AGY_PER_TICK, AGY_READ_LINES, AGY_READ_MS, AGY_REMOTE_LIMIT, AGY_SCAN_MS,
@@ -93,42 +92,6 @@ function icon(p, size, color) {
   if (!p?.icon) return null;
   return p.tint ? svg(p.icon).size(size).flex_none().text_color(color) : image(p.icon).w(size).h(size).flex_none();
 }
-// The clipboard holds an image and no text: its type list only, never its contents.
-// The clipboard image, as a PNG checked by its bytes, put beside `address` on its machine
-// and its path typed there (no Enter). Any failure says so and pastes nothing else:
-// the native paste would send the image as it is (often TIFF).
-async function pngPaste(address) {
-  const dir = `${appHome()}/paste-tmp`;
-  const file = `${dir}/paste-${Date.now()}.png`;
-  try {
-    await fs.mkdir(dir, { recursive: true });
-    const r = await exec("osascript", ["-l", "JavaScript", `${appHome()}/mods/am-sidebar/clipboard-png.jxa`, file]);
-    if (r.code !== 0) throw new Error("Couldn't turn the clipboard image into a PNG.");
-    if (!isPng(await fs.readFile(file))) throw new Error("The converted image isn't a PNG.");
-    const put = await hc(["put", "--json", address, file]);
-    if (put.code !== 0) throw new Error(`Couldn't send the PNG to ${address}.`);
-    const landed = JSON.parse(put.stdout).path;
-    const keys = keysFor(landed);
-    if (!keys) throw new Error(`The PNG is at ${landed} on ${address.split("/")[0]}, but that path can't be typed.`);
-    const k = await hc(["keys", address, ...keys]);
-    if (k.code !== 0) throw new Error(`The PNG is at ${landed}, but typing its path failed.`);
-  } catch (e) {
-    notify({ title: "Image not pasted", body: e?.message ?? String(e), level: "warning", timeout: 6000 });
-  } finally {
-    await fs.unlink(file).catch(() => {});
-  }
-}
-
-async function imageOnly() {
-  try {
-    const r = await exec("osascript", ["-e", "clipboard info"]);
-    const info = r.stdout;
-    const pic = /«class (PNGf|TIFF|JPEG|GIFf|8BPS|BMP )»|TIFF picture|JPEG picture|GIF picture/.test(info);
-    const text = /(^|, )(string|Unicode text|«class utf8»|«class ut16»)(?=,|$)/.test(info);
-    return r.code === 0 && pic && !text;
-  } catch { return false; }
-}
-
 // Each tab's first pane with a folder in `ps`: { i: its index there, cwd }.
 function firstFolders(ps) {
   const out = new Map();
@@ -252,25 +215,15 @@ export default class Spaces extends View {
     // `automagik-herdr machines update` an hour, started apart and never waited for; its record
     // is read at each look, and a machine that was not updated is said once.
     cx.timer.after(MACHINES_FIRST_MS, (cx) => this.machinesTick(cx));
-    // Cmd+V ("am-sidebar.paste") and Ctrl+V ("am-sidebar.paste_image"). An image
-    // alone, into a terminal on another machine: sent there as a real PNG (pngPaste).
-    // Otherwise as before: Cmd+V pastes text, or gives a local agent its Ctrl+V for an
-    // image; Ctrl+V stays terminal.paste_image. The terminal is the one focused at the key.
     cx.spawn(async (cx) => {
       for (;;) {
         const { name: c, args } = parseCommand(await nextCommand());
         if (["new-bot", "edit", "start", "attach", "refresh"].includes(c)) {
-          // A throw here must not end this loop (paste and every command would stop).
+          // A throw here must not end this loop (every command would stop).
           try { await this.botCommand(c, args, cx); } catch (e) {
             console.error(e?.stack ?? e);
             notify({ title: "Bots", body: actionError(e, c === "start" ? "Start" : "Bot action"), level: "error" });
           }
-        }
-        else if (c === "paste" || c === "paste_image") {
-          const address = focused()?.terminal;
-          const image = await imageOnly();
-          if (image && remote(address)) await pngPaste(address);
-          else run(c === "paste" && !image ? "terminal.paste" : "terminal.paste_image", {});
         }
         cx.notify();
       }
