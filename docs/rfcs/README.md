@@ -4,6 +4,10 @@ An RFC here is a short design for one open decision surface: something that need
 before code, sets a public contract, or adds a trust boundary. Work that is already scoped as an
 issue ships as a plain fix and needs no RFC.
 
+**[Pocket retirement](../pocket-retirement.md)** supersedes the Android app, Link,
+phone bridge and APK delivery sections below. Their original decisions remain for reference.
+Desktop live chat and the shared meter remain supported.
+
 ## Status values
 
 | Status | Meaning |

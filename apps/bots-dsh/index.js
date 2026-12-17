@@ -112,7 +112,6 @@ import * as agentSpace from './src/host/agent-space.js'
 import * as feed from './src/host/feed.js'
 import * as genui from './src/host/genui.js'
 import * as appManifest from './src/host/app-manifest.js'
-import * as pocketChat from './src/host/pocket-chat.js'
 import * as grants from './src/host/grants.js'
 import * as skillLibrary from './src/host/skill-library.js'
 import * as skillLibraryCall from './src/host/skill-library-call.js'
@@ -156,7 +155,7 @@ const MODULES = [
   alexLogin,
   sharedUploads, images, attachedText, imagegen,
   avatarLibrary, secrets, connectors, capabilities, learning, schedules, browser, browserPlugins, computer, usage,
-  update, selfUpdate, selfUpdateCheck, selfUpdateHold, selfUpdateAuto, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, pocketChat, seatChat,
+  update, selfUpdate, selfUpdateCheck, selfUpdateHold, selfUpdateAuto, dshUpdate, thinking, agentSpace, feed, codeSide, codeStart, automations, accounts, genui, channel, appManifest, seatChat,
   officeSkills, goalSkills, grants, skillLibrary, skillLibraryCall,
 ]
 
@@ -446,7 +445,7 @@ export function createRuntime(ctx, config = {}) {
       try { dispose() } catch (error) { rt.warn?.('omni-ui: a module did not stop cleanly: %s', error?.message ?? error) }
     }
   }
-  // Cordis runs prepended listeners newest first: the review guard, Auto, person grants, Pocket,
+  // Cordis runs prepended listeners newest first: the review guard, Auto, person grants,
   // then the team card.
   autoJudge.installAhead(rt)
   reviewGuard.installAhead(rt)

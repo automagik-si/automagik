@@ -26,12 +26,11 @@ export function scopedTree() {
   }
 }
 
-export function verificationPlan({ ships, herdr, meter, pocket }, commit, scopedKey) {
+export function verificationPlan({ ships, herdr, meter }, commit, scopedKey) {
   if (ships !== 'yes') return [];
   const gates = ['base', 'am'];
   if (herdr === 'yes') gates.push(...isolatedTests, 'herdr-1', 'herdr-2', 'herdr-3', 'herdr-static');
   if (meter === 'yes') gates.push('meter');
-  if (pocket === 'yes') gates.push('pocket');
   return gates.map(gate => ({ gate, key: isolate(gate) ? scopedKey : commit }));
 }
 
@@ -46,7 +45,7 @@ export function herdrFiles(files, gate) {
 const run = (cmd, args, cwd) => execFileSync(cmd, args, { cwd, stdio: 'inherit' });
 
 function verify(gate, key) {
-  if (['base', 'am', 'meter', 'pocket', 'herdr-static'].includes(gate)) {
+  if (['base', 'am', 'meter', 'herdr-static'].includes(gate)) {
     run('bash', ['scripts/release-gates.sh', gate]);
     if (gate === 'herdr-static') {
       run('bash', ['scripts/release-gates.sh', 'herdr-imports']);

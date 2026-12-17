@@ -31,14 +31,13 @@ const theme = read('theme.css'), css = read('styles.css')
 const captures = read('assets/CAPTURES.md')
 const manifest = JSON.parse(read('assets/screens/manifest.json'))
 const art = JSON.parse(read('assets/art/manifest.json'))
-const release = JSON.parse(read('assets/releases.json')).pocket
 const privacy = JSON.parse(read('../../herdr/scripts/privacy-list.json'))
 const generated = pages()
 const htmlAt = route => read(`${route.slice(1)}index.html`)
 const repo = 'https://github.com/automagik-si/automagik'
 const alexandria = 'https://github.com/automagik-si/alexandria'
 const docs = 'https://docs.automagik.dev'
-const downloads = [...['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${repo}/releases/latest/download/Automagik-${name}`), release.url]
+const downloads = ['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${repo}/releases/latest/download/Automagik-${name}`)
 const googlePolicy = 'https://developers.google.com/terms/api-services-user-data-policy'
 const googlePermissions = 'https://myaccount.google.com/permissions'
 const workitSite = 'https://workit.automagik.si'
@@ -47,8 +46,8 @@ const workitLlms = 'https://workit.automagik.si/llms.txt'
 const allowed = new Set([repo, alexandria, docs, workitSite, workitMcp, workitLlms, ...downloads, ...routes.map(route => `https://automagik.si${route}`), 'mailto:privacy@automagik.si', googlePolicy, googlePermissions, weUnfold.url, ...used.map(project => project.href)])
 // Text as a reader gets it: inline tags vanish, block tags become a space.
 const plain = html => html.replace(/<\/?(?:a|span|strong)\b[^>]*>/g, '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ')
-const productOrder = ['/alexandria/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
-const siteProductOrder = ['/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
+const productOrder = ['/alexandria/', '/desktop/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
+const siteProductOrder = ['/desktop/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/']
 // Arca's page is Arca's own, served by Arca's Worker at this address (RFC 0027): a product in
 // every list here, linked in the same tab, and never a page this site builds.
 const arcaPath = '/arca/'
@@ -159,14 +158,14 @@ test('approved umbrella map, one h1 per page, generated sources current, two loc
   }
   const home = htmlAt('/')
   assert.match(home, /id="film"/); assert.match(home, /id="blocks"/)
-  assert.equal((home.match(/class="product-card"/g) ?? []).length, 10)
+  assert.equal((home.match(/class="product-card"/g) ?? []).length, 9)
   assert.equal([...generated.values()].join('').match(/data-film=/g).length, 1)
   assert.match(home, /data-film="placeholder"/)
 })
 
 test('the download hook: live platforms open a sheet with the exact file, soon ones are not controls', () => {
-  assert.deepEqual(Object.keys(offered), ['/desktop/', '/mobile/'])
-  assert.deepEqual(Object.keys(platforms).filter(id => platforms[id].soon), ['windows', 'iphone'])
+  assert.deepEqual(Object.keys(offered), ['/desktop/'])
+  assert.deepEqual(Object.keys(platforms).filter(id => platforms[id].soon), ['windows'])
   for (const [route, ids] of Object.entries(offered)) {
     const html = htmlAt(route)
     const row = html.match(/<ul class="get-row">(.*?)<\/ul>/)[1]
@@ -211,11 +210,7 @@ test('the download hook: live platforms open a sheet with the exact file, soon o
     assert.doesNotMatch(html, /Download for (?:Windows|iPhone)|\.exe\b|\.msi\b|\.ipa\b|apps\.apple\.com/i, route)
   }
   for (const route of routes.filter(route => !(route in offered))) assert.doesNotMatch(htmlAt(route), /class="get-row"|class="sheet"/, route)
-  const mobile = htmlAt('/mobile/'), desktop = htmlAt('/desktop/')
-  assert.equal(platforms.android.download[1], release.url)
-  assert.match(release.url, /^https:\/\/github.com\/automagik-si\/automagik\/releases\/download\/v[0-9.]+\/automagik-pocket-[0-9.]+\.apk$/)
-  assert.match(release.sha256, /^[a-f0-9]{64}$/)
-  for (const html of [mobile]) assert.ok(html.replaceAll('<wbr>', '').includes(`<code class="sum">${release.sha256}</code>`))
+  const desktop = htmlAt('/desktop/')
   // Herdr and DSH: two short entries after the downloads, each with one link to its guide and no commands.
   const ways = desktop.match(/<ul class="way-list">(.*?)<\/ul>/)[1]
   assert.ok(desktop.indexOf('class="get-row"') < desktop.indexOf('class="way-list"'))
@@ -290,8 +285,6 @@ test('images are reviewed brand assets, unchanged captures or recorded crops of 
   assert.deepEqual(manifest.themeCapture.runtime, manifest.runtime)
   assert.deepEqual(manifest.themeCapture.plugin, manifest.plugins['@automagik/bots-dsh'])
   assert.equal(manifest.themeCapture.reports.length, 4)
-  assert.deepEqual(manifest.pocketCapture.images.toSorted(), files.filter(file => file.startsWith('pocket-')))
-  assert.ok(existsSync(resolve(root, 'capture/pocket/PocketDemoShotsTest.kt')))
 })
 
 test('the projects row: eleven projects in the approved order, each with its own unchanged file and a link to its site', () => {
@@ -602,7 +595,7 @@ test('the title face is the brand\'s: Fredoka from docs/brand, at its three weig
   assert.deepEqual(theme.match(/--bt-head-font:[^;]+;/g), ['--bt-head-font:Fredoka,"DM Sans",ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;'])
   assert.ok(css.includes('--head:var(--bt-head-font);'))
   // Nothing set in the title face carries a weight of its own: a heavier Fredoka is heavier than the logo.
-  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 37)
+  assert.equal(css.match(/font:[^;}]*var\(--head\)/g).length, 36)
   assert.deepEqual(css.match(/font:[^;}]*var\(--head\)/g).filter(rule => !/^font:var\(--weight-(?:title|strong|label)\) /.test(rule)), [])
   // Each heading's weight, size and line height are the brand's, and its letter spacing reaches its
   // own brand token through the theme's variable, with only the leading zero CSS drops put back.
@@ -907,7 +900,7 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
   // Arca's row, written here from the piece's own Arca item (its top block's link): a logo
   // row without "You are here", holding the package's logo file.
   const arcaRow = `<a class="fam-item is-logo" href="/arca/" data-family-product="Arca" data-family-line="${arca.line}"><span class="fam-words"><span class="fam-logo">${read('assets/family/arca-logo-b.svg').trim()}</span><span>${arca.line}</span></span></a>`
-  const piece = uncommented(read('assets/family/family.html')), pieceButton = uncommented(read('assets/family/header-button.html')).split('\n')[0]
+  const piece = uncommented(read('assets/family/family.html')).replace('<a class="fam-chip" href="https://automagik.si/mobile/" data-family-product="Mobile" data-family-line="Your agents on your Android phone.">Mobile</a>', ''), pieceButton = uncommented(read('assets/family/header-button.html')).split('\n')[0]
   const slots = Object.fromEntries(Object.entries(familyArt).map(([slot, file]) => [`/assets/family/${file}`, slot]))
   // The button is the piece's own; only its script-off address is this site's.
   assert.equal(familyButton.replace('href="#sitemap"', 'href="https://automagik.si/"'), pieceButton)
@@ -955,8 +948,8 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     undo(`<a class="fam-item is-here" href="/" data-family-product="Automagik" data-family-line="${familyHost.line}" aria-current="${route === '/' ? 'page' : 'true'}">`, `<a class="fam-item is-here" href="https://automagik.si/arca/" data-family-product="Arca" data-family-line="${arca.line}" aria-current="page">`)
     undo(`</span><span>${familyHost.line}</span></span><span class="fam-here">`, `</span><span>${arca.line}</span></span><span class="fam-here">`)
     // 6. Addresses: this site's own pages are written from its root.
-    undo('href="/', 'href="https://automagik.si/', 5)
-    // 7. The host is Automagik: Desktop and Mobile go back from the top block to the
+    undo('href="/', 'href="https://automagik.si/', 4)
+    // 7. The host is Automagik: Desktop goes back from the top block to the
     // Automagik row, and the row itself (the piece's own lines) goes back in.
     const apps = piece.match(/<span class="fam-apps" role="group" aria-label="The Automagik app">.*?<\/span>/)[0]
     const row = piece.match(/\n  <div class="fam-top">\n    <a class="fam-home" .*<\/a>\n    .*\n  <\/div>/)[0]
@@ -967,7 +960,7 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
 
     // WHAT IT SHOWS, said outright so a later issue of the piece cannot change it unseen.
     const rows = [...drawer.matchAll(/data-family-product="([^"]+)" data-family-line="([^"]*)"/g)].map(([, name, line]) => [name, line])
-    assert.deepEqual(rows, [['Automagik', 'Open building blocks of superintelligence.'], ['Desktop', 'Your agent team, in your chats.'], ['Mobile', 'Your agents on your Android phone.'], ['Arca', 'Be your own cloud. Infrastructure for AI agents.'], ['Omni', 'Your chat apps, connected.'], ['Genie', 'A wish, a branch, a report.'], ['Mykes', 'Coming soon.']], route)
+    assert.deepEqual(rows, [['Automagik', 'Open building blocks of superintelligence.'], ['Desktop', 'Your agent team, in your chats.'], ['Arca', 'Be your own cloud. Infrastructure for AI agents.'], ['Omni', 'Your chat apps, connected.'], ['Genie', 'A wish, a branch, a report.'], ['Mykes', 'Coming soon.']], route)
     // Each product's line is the one the site's own menu gives it.
     for (const [name, line] of rows.slice(1)) assert.ok(html.includes(`<strong>${name}</strong><span>${line}</span>`), `${route} ${name}`)
     assert.ok(html.slice(html.indexOf('<footer')).includes(`<p>${familyHost.line}</p>`), route)
@@ -1001,27 +994,27 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
 // THE HOST IS AUTOMAGIK (the package's issue 11b, "A case of its own"). On Automagik's own
 // pages the "You are here" block and the Automagik row would show the same lockup, one under
 // the other. The rule: Automagik appears once, as the "You are here" block; the Automagik row
-// is left out; Desktop and Mobile move into that block, right under the link and above the
+// is left out; Desktop move into that block, right under the link and above the
 // page list; Products lists Arca first, by its own logo, then omni, genie and mykes.
-test('the family drawer, the host is Automagik: its lockup once, Desktop and Mobile in the top block, Arca first in Products', () => {
-  const piece = uncommented(read('assets/family/family.html'))
+test('the family drawer, the host is Automagik: its lockup once, Desktop in the top block, Arca first in Products', () => {
+  const piece = uncommented(read('assets/family/family.html')).replace('<a class="fam-chip" href="https://automagik.si/mobile/" data-family-product="Mobile" data-family-line="Your agents on your Android phone.">Mobile</a>', '')
   const lockup = piece.match(/<span class="fam-lockup"><picture class="fam-lock-cream">.*?<\/picture><picture class="fam-lock-ink">.*?<\/picture><\/span>/)[0]
   const apps = piece.match(/<span class="fam-apps" role="group" aria-label="The Automagik app">.*?<\/span>/)[0].replaceAll('href="https://automagik.si/', 'href="/')
   for (const [route] of generated) {
     const drawer = family(route), menu = drawer.slice(drawer.indexOf('<nav class="fam"'), drawer.indexOf('</nav>'))
-    const mark = route === '/desktop/' || route === '/mobile/' ? apps.replace(`href="${route}" data-family-product=`, `href="${route}" aria-current="page" data-family-product=`) : apps
+    const mark = route === '/desktop/' ? apps.replace(`href="${route}" data-family-product=`, `href="${route}" aria-current="page" data-family-product=`) : apps
     // ONCE: the menu holds Automagik's lockup one time, in the top block's link, and has
     // no Automagik row. (The layer that opens on the way to another product keeps the
     // piece's large lockup: it is not in the menu, and shows only then.)
     assert.equal(menu.split('<span class="fam-lockup">').length, 2, `${route}: Automagik's lockup stands once in the menu`)
     assert.equal(menu.split('data-family-product="Automagik"').length, 2, route)
     assert.doesNotMatch(drawer, /fam-top|fam-home/, `${route}: the Automagik row is left out`)
-    // THE TOP BLOCK, in order: the link (lockup, line, "You are here"), Desktop and Mobile
+    // THE TOP BLOCK, in order: the link (lockup, line, "You are here"), Desktop
     // right under it, then the list of pages.
     const block = menu.match(/<div class="fam-here-block" data-family-here>\n([\s\S]*?)\n  <\/div>/)[1].split('\n').map(line => line.trim())
     assert.equal(block.length, 3, route)
     assert.ok(block[0].startsWith('<a class="fam-item is-here" href="/" data-family-product="Automagik"') && block[0].includes(`<span class="fam-logo">${lockup.replaceAll('alt=""', 'alt="Automagik"')}</span><span>${familyHost.line}</span>`.replace(/__FAM_LOCKUP_(CREAM|INK)_(48|64)__/g, (slot, tone, size) => `/assets/family/automagik-lockup-three-colours-${tone.toLowerCase()}-${size}.png`)) && block[0].endsWith('<span class="fam-here">You are here</span></a>'), `${route}: the top block's link`)
-    assert.equal(block[1], mark, `${route}: Desktop and Mobile stand in the top block, right under the link`)
+    assert.equal(block[1], mark, `${route}: Desktop stand in the top block, right under the link`)
     assert.ok(block[2].startsWith('<ul class="fam-links" data-family-links aria-label="Sections">'), `${route}: the page list comes after them`)
     // PRODUCTS: Arca first, by its own logo (the package's file, inline, in the text colour)
     // and its own line; then the three words.
@@ -1034,7 +1027,7 @@ test('the family drawer, the host is Automagik: its lockup once, Desktop and Mob
     // NEVER REPEATED LOWER DOWN: each thing has one place in the menu, and the page list
     // holds only pages with no row or button of their own.
     const places = [...menu.matchAll(/data-family-product="([^"]+)"/g)].map(match => match[1])
-    assert.deepEqual(places, ['Automagik', 'Desktop', 'Mobile', 'Arca', 'Omni', 'Genie', 'Mykes'], route)
+    assert.deepEqual(places, ['Automagik', 'Desktop', 'Arca', 'Omni', 'Genie', 'Mykes'], route)
     const own = [...menu.matchAll(/<a class="fam-(?:item|chip)[^"]*" href="([^"]+)"/g)].map(match => match[1])
     for (const [href] of familyLinks) assert.ok(!own.includes(href), `${route}: ${href} already has its place in the menu`)
   }
@@ -1125,7 +1118,7 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
     assert.deepEqual(hrefs(group(footer, 'Products', 'Resources')), productOrder, route)
     // Resources and Company: the same links in the menu and the footer.
     const resources = hrefs(panel('resources')), company = hrefs(panel('company').split('</ul>')[0])
-    assert.deepEqual(resources, [docs, '/desktop/#install', '/mobile/#install'], route)
+    assert.deepEqual(resources, [docs, '/desktop/#install'], route)
     assert.deepEqual(company, [weUnfold.url, docs, '/privacy/', '/terms/'], route)
     assert.deepEqual(hrefs(group(footer, 'Resources', 'Company')), resources, route)
     assert.deepEqual(hrefs(footer.match(/<nav aria-label="Company">.*?<\/nav>/s)[0]), company, route)
@@ -1546,7 +1539,7 @@ test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and
   assert.deepEqual(homeGraph[2].sameAs, [repo])
   assert.deepEqual(homeGraph[2].hasPart?.map(part => part.url), ['https://workit.automagik.si', 'https://arca.automagik.si'])
 
-  for (const productRoute of ['/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/alexandria/']) {
+  for (const productRoute of ['/desktop/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/alexandria/']) {
     const html = productRoute === '/alexandria/' ? read('alexandria/index.html') : htmlAt(productRoute)
     const graph = JSON.parse(html.match(/<script type="application\/ld\+json">([^<]+)<\/script>/)[1])['@graph']
     const page = graph.find(node => node['@type'] === 'WebPage')

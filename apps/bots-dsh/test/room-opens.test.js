@@ -132,12 +132,9 @@ export async function mountHost(t, home, { beforeTeam, afterTeam, noSelection = 
     if (await readSessionLogText(persistence, id) === undefined) await harness.create(id, control, { cwd: teamDir })
   }
   await beforeTeam?.({ root, persistence, controller })
-  // All host behavior runs in a real Cordis scope. Its one socket-starting
-  // effect is held so the Pocket watch can be driven in-process.
   await root.plugin({ name: 'fixture-bot-team', inject, apply(ctx) {
     const teamCtx = new Proxy(ctx, {
       get(target, key, receiver) {
-        if (key === 'effect') return (effect, label) => label === 'ds-bot: pocket chat' ? () => {} : target.effect(effect, label)
         if (key === 'sessionController' && noSeed) return compatibilityController
         return Reflect.get(target, key, receiver)
       },

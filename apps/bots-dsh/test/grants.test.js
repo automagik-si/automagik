@@ -26,7 +26,6 @@ import { bindTicketDesk, createTicketDesk } from '../src/host/grant-ticket.js'
 import { capabilityOfArgs } from '../src/host/turns.js'
 import * as models from '../src/host/models.js'
 import * as permissions from '../src/host/permissions.js'
-import { DshChatSource } from '../src/host/pocket-chat.js'
 import { install as installResume } from '../src/host/resume.js'
 import * as stops from '../src/host/stops.js'
 import { bench as hostBench } from './grants-fixture.js'
@@ -48,7 +47,6 @@ async function bench(t, { taskRoom } = {}) {
   }
   const approval = ctx.get('approval')
   const sessions = ctx.get('sessions')
-  const phone = []
   const decisions = []
   const team = []
   const inputs = new Map()
@@ -138,18 +136,6 @@ async function bench(t, { taskRoom } = {}) {
       if (row.decidedBy === 'grant') steps.push(['grant', row.callId])
     } else team.push([kind, row])
   })
-  const source = new DshChatSource({
-    adapter: { prompt() {}, cancel() {} },
-    bots: async () => [{ id: 'ada', sessionId: 'chat' }],
-    writable: true,
-    chatOwner: id => rt.chatOwners.get(id),
-  })
-  source.entries.set('ada', {
-    botId: 'ada', sessionId: 'chat', gone: false, cursor: 0, rows: [],
-    scope: { turn: 1, calls: new Map() }, listeners: new Set([event => phone.push(event)]),
-  })
-  ctx.on('approval/request', (request, next) => source.raceApproval(request, next),
-    { prepend: true })
   t.after(install(rt))
   autoJudge.installAhead(rt)
 
@@ -226,8 +212,8 @@ async function bench(t, { taskRoom } = {}) {
     return grantId
   }
   return {
-    ctx, rt, opened, open, call, held, claim, click, reject, grant, ledger, phone, decisions, team,
-    steps, bots, room, tasks, folders, presets, source, mint, browser,
+    ctx, rt, opened, open, call, held, claim, click, reject, grant, ledger, decisions, team,
+    steps, bots, room, tasks, folders, presets, mint, browser,
     lock: value => { locked = value },
   }
 }
@@ -389,11 +375,10 @@ test('the offer never refreshes a changed binding, and Allow once still works', 
   assert.deepEqual(w.rt.grantsView(), [])
 })
 
-test('one-shot team lookups run without cards on the computer or Pocket', async t => {
+test('one-shot team lookups run without cards on the computer', async t => {
   const w = await bench(t)
   assert.equal(await w.call(w.opened.chat, { tool: 'mcp__dsh__propose_bot_change' }).answer,
     'allowed-once')
-  assert.deepEqual(w.phone, [])
   assert.deepEqual(w.team, [])
   assert.deepEqual(w.decisions, [])
 })
@@ -626,12 +611,10 @@ test('overlapping DSH asks on one call leave authority with the person', async t
 
 for (const [judge, outcome] of [
   ['allow', 'allowed-once'], ['deny', 'rejected'], ['ask', undefined], ['off', undefined],
-]) test(`a writable Pocket source sees no replay after team Auto ${judge}`, async t => {
+]) test(`the team does not replay a card after team Auto ${judge}`, async t => {
   const w = await bench(t)
   const id = await w.grant(w.opened.chat)
-  w.phone.length = 0
   w.steps.length = 0
-  w.source.settled.clear()
   const old = w.team.length
   w.rt.autoDecide = request => {
     w.steps.push(['auto', request.callId])
@@ -640,8 +623,6 @@ for (const [judge, outcome] of [
   const call = w.call(w.opened.chat)
   assert.equal(await call.answer, outcome ?? 'allowed-once')
   assert.deepEqual(w.steps.map(([step]) => step), outcome ? ['auto'] : ['auto', 'grant'])
-  assert.deepEqual(w.phone, [])
-  assert.equal(w.source.settled.size, 0)
   assert.equal(w.team.length, old)
   assert.deepEqual(w.rt.grantsView().map(grant => [grant.id, grant.uses]),
     [[id, outcome === undefined ? 1 : 0]])
@@ -690,13 +671,11 @@ for (const downstream of [{ kind: 'allow' }, { kind: 'ask', reason: REASON }]) {
     assert.equal(gate.reason, reason)
     if (downstream.kind === 'ask') assert.equal(gate, downstream)
     else assert.ok(gate.displayReason)
-    w.phone.length = 0
     const ask = await w.held(chat, {
       callId, evidence: false, reason, requestArgs: { displayReason: gate.displayReason },
     })
     assert.equal(ask.offer, undefined)
     assert.equal(w.click(ask), undefined)
-    assert.ok(w.phone.some(event => event.row?.answerable === true))
     await w.reject(ask)
     w.presets.delete(chat.id)
     assert.equal(rt.grantsView()[0].uses, 0)
@@ -795,50 +774,6 @@ test('native rejection, an already-settled card and a lost claim create nothing'
   assert.deepEqual(w.rt.grantsView(), [])
   assert.deepEqual(w.decisions, [])
   assert.deepEqual(w.rt.autoAuditRows(), [])
-})
-
-for (const phoneFirst of [true, false]) {
-  test(`Pocket rejection wins before approval propagation, phone first: ${phoneFirst}`, async t => {
-    const w = await bench(t)
-    const ask = await w.held(w.opened.chat)
-    const open = [...w.source.open.get('chat').values()][0]
-    const phoneReject = () => open.settle('rejected', { by: 'phone', outcome: 'rejected' })
-    if (phoneFirst) assert.equal(phoneReject(), true)
-    const receipt = w.click(ask)
-    if (!phoneFirst) {
-      assert.ok(receipt, 'the inner team claim won before the outer Pocket answer')
-      assert.equal(phoneReject(), true)
-    }
-    assert.equal(await ask.answer, 'rejected')
-    assert.equal(await receipt, undefined)
-    assert.equal(w.ledger.at(-1)[2].outcome, 'rejected')
-    assert.deepEqual(w.rt.grantsView(), [])
-    assert.deepEqual(w.decisions, [])
-    assert.deepEqual(w.rt.autoAuditRows(), [])
-  })
-}
-
-test('a completed web grant closes the Pocket ask before a later rejection', async t => {
-  const w = await bench(t)
-  const ask = await w.held(w.opened.chat)
-  const open = [...w.source.open.get('chat').values()][0]
-  assert.ok(await w.click(ask))
-  assert.equal(await ask.answer, 'allowed-once')
-  assert.equal(open.settle('rejected', { by: 'phone', outcome: 'rejected' }), false)
-  assert.equal(w.rt.grantsView().length, 1)
-})
-
-test('a Pocket Allow once wins the outer race without creating a person grant', async t => {
-  const w = await bench(t)
-  const ask = await w.held(w.opened.chat)
-  const open = [...w.source.open.get('chat').values()][0]
-  const grant = w.click(ask)
-  assert.ok(grant, 'the team claimed its card before its answer reached Pocket')
-  assert.equal(open.settle('allowed-once', { by: 'phone', outcome: 'allowed-once' }), true)
-  assert.equal(await ask.answer, 'allowed-once')
-  assert.equal(await grant, undefined)
-  assert.deepEqual(w.rt.grantsView(), [])
-  assert.deepEqual(w.decisions, [])
 })
 
 test('an original abort after claiming a card wins before DSH accepts the answer', async t => {
@@ -1189,17 +1124,6 @@ test('rfc0039 D4 R5x [H] a late replay decision records the use, audit and event
     assert.equal(w.rt.autoAuditRows()[0].grantId, grantId)
     assert.equal(w.decisions.at(-1).decidedBy, 'grant')
   } finally { gate.resolve() }
-})
-
-test('rfc0039 D4 R2 [H] Pocket Allow once first spends no grant authority', async t => {
-  const w = await bench(t)
-  const ask = await w.held(w.opened.chat)
-  const phone = [...w.source.open.get('chat').values()][0]
-  assert.equal(phone.settle('allowed-once', { by: 'phone', outcome: 'allowed-once' }), true)
-  assert.equal(w.click(ask), undefined)
-  assert.equal(await ask.answer, 'allowed-once')
-  assert.deepEqual(w.rt.grantsView(), [])
-  assert.deepEqual(w.decisions, [])
 })
 
 test('rfc0039 D4 E12 [H] selective ends bump only the affected Session generations',

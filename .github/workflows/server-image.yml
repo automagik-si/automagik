@@ -11,7 +11,7 @@ name: Server image
 #
 # workflow_dispatch takes one optional input, `content`: a release tag that carries
 # plugins.json (e.g. v3.160.6). Content must be 3.160.6 or later. Empty means the newest stable
-# release whose assets include plugins.json, searched among the last 30 releases. A herdr, Pocket or am patch carries no
+# release whose assets include plugins.json, searched among the last 30 releases. A herdr or am patch carries no
 # plugin tarballs, so a dispatch whose content has none fails, naming the tag. A dispatch runs
 # on dev or on a v<version> tag (which must be package.json's version). After merge:
 #
@@ -169,7 +169,7 @@ jobs:
       # The content is the release whose plugin tarballs the image installs; the image is the
       # dispatched tree plus that content. A dispatch chooses the content (empty picks the newest
       # stable release that carries plugins.json, within the last 30 releases); a release is its
-      # own content. A herdr/Pocket/am patch has no plugin tarballs: a dispatch whose content has
+      # own content. A herdr/am patch has no plugin tarballs: a dispatch whose content has
       # none is refused, and a release for such a version builds nothing.
       - name: Resolve the image content and whether to publish
         id: gate
@@ -198,7 +198,7 @@ jobs:
           has_plugins() {
             gh release view "$1" --repo "${REPOSITORY}" --json assets --jq '.assets[].name' | grep -qx plugins.json
           }
-          # The newest stable release that carries the plugin tarballs. A herdr, Pocket or am
+          # The newest stable release that carries the plugin tarballs. A herdr or am
           # patch has none, so the image pins the plugins from the last release that does.
           newest_plugins() {
             gh api "repos/${REPOSITORY}/releases?per_page=30" \
@@ -239,7 +239,7 @@ jobs:
                 fi
               fi
               if ! has_plugins "v${content}"; then
-                echo "::error::content v${content} carries no plugins.json (a herdr/Pocket/am patch). Pass a release tag at 3.160.6 or later whose assets include plugins.json, e.g. v3.160.6"
+                echo "::error::content v${content} carries no plugins.json (a herdr/am patch). Pass a release tag at 3.160.6 or later whose assets include plugins.json, e.g. v3.160.6"
                 exit 1
               fi
               publish=true
@@ -263,7 +263,7 @@ jobs:
                 publish=true
                 if [[ "${RELEASE_PRERELEASE}" != "true" ]]; then latest=true; fi
               else
-                echo "release ${RELEASE_TAG} carries no plugins.json (a herdr/Pocket/am patch): nothing builds or publishes"
+                echo "release ${RELEASE_TAG} carries no plugins.json (a herdr/am patch): nothing builds or publishes"
                 build=false
               fi
               ;;
@@ -736,7 +736,7 @@ jobs:
         if: always()
         run: docker logout ghcr.io
 
-  # The rolling server-lane prerelease (like pocket-lane): its own small job, so a dropped waiting
+  # The rolling server-lane prerelease: its own small job, so a dropped waiting
   # run never loses a content release's own record. GitHub keeps one job waiting in the group and
   # drops an older waiting one for a newer, so the lane still ends on the newest stable content;
   # server/server-lane.mjs refuses an older version anyway. A prerelease never enters it.

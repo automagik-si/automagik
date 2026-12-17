@@ -43,7 +43,7 @@ const WarnIcon = () => h('svg', { width: 14, height: 14, viewBox: '0 0 20 20', f
 // key; browsers without that CSS fall back to a new-password field.
 const MASK_BY_CSS = typeof CSS !== 'undefined' && typeof CSS.supports === 'function' && CSS.supports('-webkit-text-security', 'disc')
 
-// RFC 0034 Q10: only a page on this computer unlocks; Pocket and remote pages may approve only.
+// RFC 0034 Q10: only a page on this computer unlocks; remote pages may approve only.
 const insecure = () => typeof location !== 'undefined'
   && !/^(localhost|127(?:\.\d{1,3}){3}|\[::1\])$/.test(location.hostname)
 

@@ -193,7 +193,7 @@ test('server-lane is created as a prerelease, never Latest, when missing', () =>
 })
 
 // A release's target is a branch or a commit, never a tag: the lane's own tag does not exist yet,
-// and every sibling lane (herdr, plugin, pocket, am, meter) is created on dev.
+// and every sibling lane (herdr, plugin, am, meter) is created on dev.
 test('the bootstrap creates server-lane on dev, as every sibling lane does', () => {
   const argv = []
   const gh = fakeGh({ source: stable, calls: [] })

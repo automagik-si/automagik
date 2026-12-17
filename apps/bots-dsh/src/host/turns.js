@@ -1740,7 +1740,6 @@ export function install(rt) {
               ...(images.length > 0 ? { images } : {}),
               ...(files.length > 0 ? { files } : {}),
               ...(uploads.length > 0 ? { uploads } : {}),
-              ...(typeof source.rpcId === 'string' && source.rpcId.startsWith('pocket-') ? { requestId: source.rpcId } : {}),
               ...(viaOf(source) ? { via: viaOf(source) } : {}),
               ...(source.outside === true ? { outside: true } : {}),
               ...(source.principal !== undefined ? { principal: source.principal } : {}),
@@ -1940,7 +1939,7 @@ export function install(rt) {
             deferred: true,
           }).catch(error => rt.warn('omni-ui: handing back a result failed: %s', error))
         }
-        // No failure row, no failed state, no answer to a sender and no Pocket notice for it.
+        // No failure row, no failed state, no answer to a sender for it.
         if (noteTurn) break
         const reason = event.data?.reason
         const pauseFailure = entry.pauseFailure

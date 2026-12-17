@@ -2,11 +2,8 @@
 
 `usagemeter` counts the tokens coding agents use on one machine (Claude Code, Codex, omp,
 dsh-tui and Antigravity `agy`) and publishes a small summary to that machine's herdr-core.
-It is shared by two Automagik products:
-Automagik Herdr on the desktop, and the Automagik Pocket phone app through its Pocket Link mod,
-which install it with `install.sh` and run it on the machines they
-reach. Rows follow `ae/1` (agent event envelope, revision 3, owned by automagik-herdr). Design:
-[RFC 0005](https://github.com/automagik-si/automagik-pocket/blob/dev/docs/rfcs/0005-usage-meter.md).
+Automagik Herdr installs the signed meter as described in [RFC 0017](../../docs/rfcs/0017-usagemeter-crate.md).
+Rows follow `ae/1` (agent event envelope, revision 3, owned by automagik-herdr).
 
 It runs once and exits. It has no daemon, no listener and makes no network calls; the only process
 it talks to is the local `hc`.
@@ -571,7 +568,7 @@ codes are `coverage`'s.
 ## The summary doc
 
 `usagemeter sync` writes one doc per machine, `herdr-meter`, with `doc.get` then `doc.set` on the
-version (retrying on `conflict`). It is a projection of the store for the phone, and stays under
+version (retrying on `conflict`). It is a projection of the store, and stays under
 64 KiB (see [Summary doc schema](#summary-doc-schema)).
 
 $ is computed when the doc is written, never stored: omp's reported $ wins; otherwise a bundled,
@@ -581,7 +578,7 @@ tokens known only as a total (`total_only`), are never priced: they are counted 
 
 ## Summary doc schema
 
-This is the contract the phone reads. Any change to it bumps `schema_version` and is listed under
+This is the contract for readers. Any change to it bumps `schema_version` and is listed under
 [Schema history](#schema-history).
 
 A synthetic example (`schema_version` 2, numbers made up, arrays shortened):
@@ -668,7 +665,7 @@ Top-level fields:
 | `projects_other` | The repos cut from `projects` to fit, summed. Absent when nothing was cut. |
 | `tasks` | One entry per (repo, branch) that is a task, most recently active first. |
 | `tasks_other` | The tasks cut from `tasks` to fit, summed. Absent when nothing was cut. |
-| `hourly` | Per-harness series for the last 48 hours: value `i` is the hour `from + i` hours. The phone can sum it to its own local "today". |
+| `hourly` | Per-harness series for the last 48 hours: value `i` is the hour `from + i` hours. A client can sum it to its own local "today". |
 | `daily` | Per-harness series per UTC day for the last 30 days: value `i` is the day `from + i`. |
 | `truncated` | What was cut to fit 64 KiB, in order. Empty when nothing was. |
 

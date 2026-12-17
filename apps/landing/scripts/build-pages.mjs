@@ -8,7 +8,7 @@ import { alexandriaDiscovery, alexandriaPages } from './alexandria-pages.mjs'
 
 // The pages this site builds. /arca/ is not one of them: that address is Arca's own page,
 // served by Arca's Worker (RFC 0027). This site links to it and carries no file there.
-export const routes = ['/', '/desktop/', '/mobile/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/', '/terms/']
+export const routes = ['/', '/desktop/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/mykes/', '/privacy/', '/terms/']
 // Shared ecosystem entity graph and OpenGraph defaults for GEO & AI discovery.
 export const ORG_SAME_AS = ['https://github.com/automagik-si']
 export const OG_IMAGE = {
@@ -68,7 +68,6 @@ const appImage = `${repo}/releases/latest/download/Automagik-Linux.AppImage`
 // LINKS OUT: guides and help live on the docs site (no deep paths yet). GitHub is linked for
 // the downloads and once, quietly, in the footer; nothing links to a design document.
 const docs = 'https://docs.automagik.dev'
-const releases = JSON.parse(await readFile(new URL('../assets/releases.json', import.meta.url), 'utf8'))
 const artFiles = JSON.parse(await readFile(new URL('../assets/art/manifest.json', import.meta.url), 'utf8')).files
 // WE UNFOLD: the one place for its link and wording. The owner approves both lines before the
 // site goes live; change them here and regenerate. Rules from the we unfold team: "Open
@@ -192,7 +191,6 @@ function constellation() {
 const products = [
   { href: '/alexandria/', name: 'Alexandria', glyph: 'ai', line: 'Live Alex, verified GPU recipes and Open Books.' },
   { href: '/desktop/', name: 'Desktop', image: 'app-icon', line: 'Your agent team, in your chats.' },
-  { href: '/mobile/', name: 'Mobile', image: 'app-icon', line: 'Your agents on your Android phone.' },
   { href: '/workit/', name: 'Workit', glyph: 'terminal', line: 'Google Workspace CLI and hosted MCP server for agents.' },
   { href: '/usagemeter/', name: 'usagemeter', glyph: 'meter', line: 'Track coding-agent tokens and estimate costs locally.' },
   { href: '/omni/', name: 'Omni', image: 'omni', mark: productMark('omni'), line: 'Your chat apps, connected.' },
@@ -204,7 +202,6 @@ const products = [
 const resources = [
   { href: docs, name: 'Docs', glyph: 'book', line: 'Guides for the app and its blocks.', external: true },
   { href: '/desktop/#install', name: 'Get the app', glyph: 'download', line: 'Automagik Desktop, for Mac and Linux.' },
-  { href: '/mobile/#install', name: 'Get the phone app', glyph: 'phone', line: 'Automagik Mobile, for Android.' },
 ]
 const company = [
   { href: weUnfold.url, name: weUnfold.name, glyph: 'globe', line: weUnfold.openIntelligence, external: true },
@@ -212,7 +209,7 @@ const company = [
   { href: '/privacy/', name: 'Privacy', glyph: 'ask', line: 'Cookies, private chats, AI transparency and your rights.' },
   { href: '/terms/', name: 'Terms', glyph: 'files', line: 'Terms of service for Automagik, operated by Namastex Labs.' },
 ]
-const blocks = products.filter(({ href }) => ['/desktop/', '/mobile/', '/omni/', '/genie/', '/cloud/'].includes(href)).map(({ href, name, image, line }) => [href, name, image, line])
+const blocks = products.filter(({ href }) => ['/desktop/', '/omni/', '/genie/', '/cloud/'].includes(href)).map(({ href, name, image, line }) => [href, name, image, line])
 const partOf = () => {
   assert.equal(weUnfold.partOf.split(weUnfold.name).length, 2, 'the part-of line names we unfold once')
   return weUnfold.partOf.replace(weUnfold.name, `<a href="${weUnfold.url}">${weUnfold.name}</a>`)
@@ -223,7 +220,6 @@ const icon = {
   secret: '<rect x="4.5" y="10.5" width="15" height="10" rx="2.5"/><path d="M8 10.5V8a4 4 0 0 1 8 0v2.5"/><circle cx="12" cy="15.5" r="1.4"/>',
   ask: '<path d="M12 3.5l7 3v5.2c0 4.3-3 7.6-7 8.8-4-1.2-7-4.5-7-8.8V6.5z"/><path d="M9 12l2.2 2.2L15.5 10"/>',
   book: '<path d="M5 5.5A2.5 2.5 0 0 1 7.5 3H19v15H7.5A2.5 2.5 0 0 0 5 20.5z"/><path d="M5 20.5A2.5 2.5 0 0 0 7.5 21H19v-3"/><path d="M9 7.5h6"/>',
-  phone: '<rect x="7" y="2.8" width="10" height="18.4" rx="2.6"/><path d="M10.8 18h2.4"/>',
   download: '<path d="M12 4v11"/><path d="M7.5 11l4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/>',
   globe: '<circle cx="12" cy="12" r="8.6"/><path d="M3.4 12h17.2"/><path d="M12 3.4c2.7 2.5 2.7 14.7 0 17.2"/><path d="M12 3.4c-2.7 2.5-2.7 14.7 0 17.2"/>',
   chat: '<path d="M4.5 6.5A2.5 2.5 0 0 1 7 4h10a2.5 2.5 0 0 1 2.5 2.5v6.5a2.5 2.5 0 0 1-2.5 2.5h-5.2L7.5 19.5v-4H7a2.5 2.5 0 0 1-2.5-2.5z"/>',
@@ -237,20 +233,18 @@ const glyph = (name, cls = 'glyph') => `<svg class="${cls}" viewBox="0 0 24 24" 
 
 // GET AUTOMAGIK: one download hook for the whole site. A row of platforms, each with its
 // own sign; a live one opens a sheet with what you get, the exact file, how to install it
-// and its guide. Windows and iPhone are named and marked Soon, and are neither a link nor a
+// and its guide. Windows is marked Soon and is neither a link nor a
 // button: nothing here points at a file that does not exist. The sheets are popovers, so
 // they open, close on Escape or a click outside and hand the focus back with no script.
 // GUIDES: each platform's guide is one address here; they all open the docs' front page
 // until the docs have a page for each.
-const guide = { mac: docs, linux: docs, android: docs, herdr: docs, dsh: docs }
+const guide = { mac: docs, linux: docs, herdr: docs, dsh: docs }
 // The platforms' signs are drawn here as plain shapes in the text colour. The Apple, Linux,
-// Android and Windows signs name those systems; each belongs to its owner.
+// and Windows signs name those systems; each belongs to its owner.
 const sign = {
   mac: '<path d="M12.15 6.9c-.95 0-2.42-1.08-3.96-1.04-2.04.03-3.91 1.18-4.96 3.01-2.12 3.68-.55 9.1 1.52 12.09 1.01 1.45 2.2 3.09 3.79 3.04 1.52-.07 2.09-.99 3.93-.99 1.83 0 2.35.99 3.96.95 1.64-.03 2.68-1.48 3.68-2.95 1.16-1.69 1.64-3.33 1.66-3.42-.04-.01-3.18-1.22-3.22-4.86-.03-3.04 2.48-4.49 2.6-4.56-1.43-2.09-3.62-2.32-4.39-2.38-2-.16-3.68 1.09-4.61 1.09zM15.53 3.83c.84-1.01 1.4-2.43 1.25-3.83-1.21.05-2.66.8-3.53 1.82-.78.9-1.46 2.34-1.28 3.71 1.34.1 2.72-.69 3.56-1.7"/>',
   linux: '<path fill-rule="evenodd" d="M12 1.6c-2.2 0-3.7 1.8-3.7 4.2 0 1.1.1 2-.3 3-.5 1.3-2.3 3-3 5.2-.5 1.6-.5 3.1-.1 4.3-.9.3-1.7.9-1.7 1.7 0 1 1.1 1.3 2.3 1.5 1.2.2 1.9.9 3.1.9.9 0 1.4-.4 1.8-.9h3.2c.4.5.9.9 1.8.9 1.2 0 1.9-.7 3.1-.9 1.2-.2 2.3-.5 2.3-1.5 0-.8-.8-1.4-1.7-1.7.4-1.2.4-2.7-.1-4.3-.7-2.2-2.5-3.9-3-5.2-.4-1-.3-1.9-.3-3 0-2.4-1.5-4.2-3.7-4.2zm0 7.3c1.4 0 2 1.6 2.7 3.3.7 1.6 1 3.5.3 4.9-.5 1-1.7 1.3-3 1.3s-2.5-.3-3-1.3c-.7-1.4-.4-3.3.3-4.9.7-1.7 1.3-3.3 2.7-3.3zM10.5 4.9a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6zm3 0a.8.8 0 1 0 0 1.6.8.8 0 0 0 0-1.6zM12 6.7l-1.3.9 1.3.9 1.3-.9z"/>',
-  android: '<path fill-rule="evenodd" d="M6.3 9.3 4.7 6.5a.6.6 0 0 1 1-.6l1.7 2.9A11.3 11.3 0 0 1 12 7.8c1.6 0 3.2.4 4.6 1l1.7-2.9a.6.6 0 0 1 1 .6l-1.6 2.8a10.4 10.4 0 0 1 5.3 8.5H1a10.4 10.4 0 0 1 5.3-8.5zM7.5 13a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2zm9 0a1.1 1.1 0 1 0 0 2.2 1.1 1.1 0 0 0 0-2.2z"/>',
   windows: '<path d="M3 3h8.5v8.5H3zM12.5 3H21v8.5h-8.5zM3 12.5h8.5V21H3zM12.5 12.5H21V21h-8.5z"/>',
-  iphone: '<path fill-rule="evenodd" d="M8.2 1.5h7.6a2.6 2.6 0 0 1 2.6 2.6v15.8a2.6 2.6 0 0 1-2.6 2.6H8.2a2.6 2.6 0 0 1-2.6-2.6V4.1a2.6 2.6 0 0 1 2.6-2.6zm0 1.8a.8.8 0 0 0-.8.8v15.8c0 .4.4.8.8.8h7.6c.4 0 .8-.4.8-.8V4.1a.8.8 0 0 0-.8-.8zm2.3 1.5h3a.7.7 0 0 1 0 1.4h-3a.7.7 0 0 1 0-1.4z"/>',
 }
 const platformSign = id => `<svg class="platform-sign" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${sign[id]}</svg>`
 const desktopGets = 'Your agent team in one window. Talk with your Bots, hand work over and review what comes back.'
@@ -263,16 +257,10 @@ export const platforms = {
     file: 'Automagik-Linux.deb', needs: 'A 64-bit PC. The .deb is for Debian and Ubuntu.',
     steps: ['Open Automagik-Linux.deb and choose Install. Or, in a terminal: <code>sudo apt install ./Automagik-Linux.deb</code>', 'Open Automagik from your apps.'],
     download: ['Download for Linux', linux], other: ['On another Linux, use the', 'AppImage', appImage] },
-  android: { name: 'Android', kind: '.apk', product: 'Automagik Mobile', page: '/mobile/',
-    gets: 'Your coding agents on your phone. See which ones need you, open their terminals and answer. It pairs with your own machines.',
-    file: releases.pocket.url.split('/').pop(), needs: 'Android 8.0 or newer.', sha256: releases.pocket.sha256,
-    steps: ['Open the APK on your phone.', 'Allow your browser to install apps when Android asks.', 'Pair it with Pocket Link on your computer.'],
-    download: ['Download for Android', releases.pocket.url] },
   windows: { name: 'Windows', product: 'Automagik Desktop', soon: true },
-  iphone: { name: 'iPhone', product: 'Automagik Mobile', soon: true },
 }
 // Which platforms a page offers: all five on the home page, a product's own on its page.
-export const offered = { '/desktop/': ['mac', 'linux', 'windows'], '/mobile/': ['android', 'iphone'] }
+export const offered = { '/desktop/': ['mac', 'linux', 'windows'] }
 const steps = list => `<ol class="steps">${list.map(step => `<li>${step}</li>`).join('')}</ol>`
 // The row. A browser without popovers gets a plain link in each button's place: to the
 // product's page from the home page, straight to the file on the product's own page.
@@ -330,11 +318,11 @@ export const oiTag = readFileSync(new URL('../assets/brand/open-intelligence/ope
 //   bare #name, so the piece closes the drawer before going there;
 // - addresses on automagik.si are written from this site's root, as every other link here;
 // - the row or link of the page being read carries aria-current="page".
-// The rows are the approved ones: Automagik's lockup with Desktop and Mobile, then omni,
+// The rows are the approved ones: Automagik's lockup with Desktop, then omni,
 // genie and mykes, each as its word in the lettering with no mark, "Coming soon." under
 // Mykes. No pet, no Genie head, and the triskle beside nothing but Automagik.
 // THE HOST IS AUTOMAGIK (the package's issue 11b, "A case of its own"): Automagik appears
-// once, as the "You are here" block; the Automagik row is left out; Desktop and Mobile move
+// once, as the "You are here" block; the Automagik row is left out; Desktop moves
 // into that block, right under the link and above the list of pages; and Products lists
 // Arca first, by its own logo, then omni, genie and mykes.
 const familyFile = name => readFileSync(new URL(`../assets/family/${name}`, import.meta.url), 'utf8')
@@ -356,7 +344,7 @@ export const familyArt = {
 // The host's own parts. The line is the site's own, as in the footer.
 export const familyHost = { name: 'Automagik', line: 'Open building blocks of superintelligence.', arcaLine: 'Be your own cloud. Infrastructure for AI agents.' }
 // This site's pages with no row in the drawer, for a window whose header has no room for
-// the menus. Docs is the drawer's own Support link; the phone app is on Mobile's page.
+// the menus. Docs is the drawer's own Support link.
 export const familyLinks = [['/workit/', 'Workit'], ['/usagemeter/', 'usagemeter'], ['/cloud/', 'Cloud'], ['/desktop/#install', 'Get the app'], ['/privacy/', 'Privacy'], ['/terms/', 'Terms']]
 const withoutComments = html => html.replace(/<!--[\s\S]*?-->\n?/g, '').trim()
 // The button: the piece's own markup. With script off it is a plain link, and on this site
@@ -364,6 +352,8 @@ const withoutComments = html => html.replace(/<!--[\s\S]*?-->\n?/g, '').trim()
 export const familyButton = once(withoutComments(familyFile('header-button.html')).split('\n')[0], 'href="https://automagik.si/"', 'href="#sitemap"')
 export function family(route) {
   let html = withoutComments(familyFile('family.html'))
+  // Keep the upstream drawer byte-identical while omitting its retired Mobile entry.
+  html = once(html, '<a class="fam-chip" href="https://automagik.si/mobile/" data-family-product="Mobile" data-family-line="Your agents on your Android phone.">Mobile</a>', '')
   // The piece's own lockup markup, as it stands in the Automagik row, for the top block too:
   // there the link has no name of its own, so the picture carries it.
   const lockup = html.match(/<span class="fam-lockup"><picture class="fam-lock-cream">.*?<\/picture><picture class="fam-lock-ink">.*?<\/picture><\/span>/)[0]
@@ -386,16 +376,16 @@ export function family(route) {
   }).join('')
   const list = html.match(/(<ul class="fam-links" data-family-links aria-label="Sections">)(.*?)(<\/ul>)/)
   html = once(html, list[0], list[1] + links + list[3])
-  // The host is Automagik: its row is left out, Desktop and Mobile stand in the top block
+  // The host is Automagik: its row is left out, Desktop stands in the top block
   // right under the link, and Arca is the first of the products.
   const apps = html.match(/<span class="fam-apps" role="group" aria-label="The Automagik app">.*?<\/span>/)[0]
   const row = html.match(/\n  <div class="fam-top">\n    <a class="fam-home" .*<\/a>\n    (.*)\n  <\/div>/)
-  assert.equal(row[1], apps, 'the Automagik row holds the lockup and the two app buttons')
+  assert.equal(row[1], apps, 'the Automagik row holds the lockup and the Desktop button')
   html = once(html, row[0], '')
   html = once(html, '\n    <ul class="fam-links"', `\n    ${apps}\n    <ul class="fam-links"`)
   html = once(html, '<ul class="fam-list">\n', `<ul class="fam-list">\n    <li>${arcaRow}</li>\n`)
   for (const [slot, name] of Object.entries(familyArt)) html = html.replaceAll(slot, `/assets/family/${name}`)
-  html = once(html, 'href="https://automagik.si/', 'href="/', 6)
+  html = once(html, 'href="https://automagik.si/', 'href="/', 5)
   assert.doesNotMatch(html, /__FAM_|automagik\.si|fam-top|fam-home/, 'every slot is filled, every address is this site\'s own, and Automagik has no row of its own')
   if (route !== '/' && html.includes(`href="${route}" data-family-product=`)) html = once(html, `href="${route}" data-family-product=`, `href="${route}" aria-current="page" data-family-product=`)
   return html
@@ -431,7 +421,7 @@ function crumbs(route) {
   const page = company.find(({ href }) => href === route)
   return `<nav class="crumbs wrap" aria-label="Breadcrumb"><ol><li><a href="/">Home</a></li><li><span aria-current="page">${page.name}</span></li></ol></nav>`
 }
-const defaultDescription = 'Automagik: AI that belongs to everyone. Alexandria, Desktop, Mobile, Workit, usagemeter, Omni, Genie, Cloud, Arca and Mykes.'
+const defaultDescription = 'Automagik: AI that belongs to everyone. Alexandria, Desktop, Workit, usagemeter, Omni, Genie, Cloud, Arca and Mykes.'
 function frame(route, title, body, description = defaultDescription, structuredData = null) {
   const fullTitle = `${title} · Automagik`
   const url = `https://automagik.si${route}`
@@ -473,16 +463,9 @@ export const productLogo = (name, { small = false, ground, attrs = 'loading="laz
 const heading = (eyebrow, title, intro) => `<p class="eyebrow">${eyebrow}</p><h1>${title}</h1><p class="intro">${intro}</p>`
 
 export function pages() {
-  const preview = 'Automagik Mobile, in the app’s own interface preview with sample data'
-  const phoneAlt = {
-    home: `${preview}: the Home tab, with the agents that need you first.`,
-    chat: `${preview}: a Bot’s chat asks for approval to run the tests, with No and Yes buttons.`,
-    code: `${preview}: the Code tab, with three projects and their Bots.`,
-  }
   const [term, rest] = weUnfold.openIntelligence.split(/(?<=:) /)
   assert.ok(rest, 'the Open Intelligence line starts with its name and a colon')
   const openLine = `<span class="ink-grad">${term}</span> ${rest}`
-  const phone = (screen, cls, eager = false) => `<div class="phone ${cls}">${art(`pocket-${screen}`, phoneAlt[screen], { dark: true, sizes: '(max-width: 700px) 220px, 300px', eager })}</div>`
 
   const home = `<section class="hero home-hero">${constellation()}<div class="wrap home-hero-inner"><div class="hero-heading center">${heading('Automagik', 'AI that belongs to <span class="ink-grad">everyone.</span>', 'Making AI accessible and safer for everyone — open helpers, honest economics, and tools you actually own. Built together for the world.')}<div class="actions home-actions"><a class="button primary" href="/alexandria/">Meet Alex ${arrow}</a><a class="button secondary" href="#blocks">Meet the family ${down}</a></div></div>
 <div class="family-stage" aria-label="The Automagik clay family">
@@ -500,13 +483,12 @@ ${art('arca-clay', 'Arca’s clay ark vessel carrying a cyan passkey charm.', { 
 <section class="wrap promise" aria-labelledby="promise-title"><div class="section-heading center"><p class="eyebrow">Why we build this</p><h2 id="promise-title">Accessible, safer, and yours to keep.</h2></div><div class="principles promise-grid">
 <article><span class="glyph-chip cyan">${glyph('ai')}</span><h3>Accessible to everyone</h3><p>Open models, verified consumer-GPU recipes, and radical cost transparency — never locked behind walls.</p></article>
 <article><span class="glyph-chip magenta">${glyph('ask')}</span><h3>Safer by design</h3><p>Passkey approvals, read-only and dry-run guardrails, zero private chat storage, and open code anyone can audit.</p></article>
-<article><span class="glyph-chip lilac">${glyph('globe')}</span><h3>Yours to keep</h3><p>Run on your laptop, your phone, or your own server. Start with one helper, or bring the whole family together.</p></article>
+<article><span class="glyph-chip lilac">${glyph('globe')}</span><h3>Yours to keep</h3><p>Run on your laptop or your own server. Start with one helper, or bring the whole family together.</p></article>
 </div></section>
 <section id="blocks" class="blocks wrap" aria-labelledby="blocks-title"><div class="section-heading"><p class="eyebrow">Meet the family</p><h2 id="blocks-title">Start where your work is.</h2><p class="lede">Open any member of the family to see what it does and try it in practice.</p></div>
 <div class="bento">
 <article class="product-card" data-block="alexandria"><div class="tile-copy"><p class="tile-tag">Open Intelligence · Live now</p><h3><a href="/alexandria/">Alexandria &amp; Alex</a></h3><p>Our Open Intelligence library and living voice. Talk with Alex, compare verified GPU inference recipes, and audit our Open Books.</p><span class="detail-link" aria-hidden="true">Meet Alex →</span></div><div class="tile-art">${art('alex', 'Alex, Alexandria’s cosmic clay scholar holding an open book.', { cls: 'tile-alex' })}</div></article>
 <article class="product-card" data-block="desktop"><div class="tile-copy"><p class="tile-tag">Mac and Linux</p><h3><a href="/desktop/">Automagik Desktop</a></h3><p>Your agent team, in your chats. A place to talk, hand work over and review what comes back.</p><span class="detail-link" aria-hidden="true">Download or install →</span></div><div class="tile-art window">${art('app-review-crop', 'The Automagik app: the team in the sidebar, and a finished wish’s report with the files it changed.', { dark: true, sizes: '(max-width: 700px) 640px, (max-width: 1100px) 92vw, 760px' })}</div></article>
-<article class="product-card" data-block="mobile"><div class="tile-copy"><p class="tile-tag">Android</p><h3><a href="/mobile/">Automagik Mobile</a></h3><p>Your coding agents on your Android phone, paired to your own machines.</p><span class="detail-link" aria-hidden="true">Take your team along →</span></div><div class="tile-art">${phone('chat', 'tile-phone')}</div></article>
 <article class="product-card" data-block="workit"><div class="tile-copy"><p class="tile-tag">CLI &amp; Hosted MCP</p><h3><a href="/workit/">Workit</a></h3><p>Safe Google Workspace for agents — local CLI (<code>wk</code>) and hosted Streamable HTTP MCP server across 18+ services, with headless OAuth, read-only and dry-run built in.</p><span class="detail-link" aria-hidden="true">See Workit in practice →</span></div><div class="tile-art">${art('workit', 'Workit, Automagik’s clay briefcase helper.', { cls: 'tile-workit' })}</div></article>
 <article class="product-card" data-block="usagemeter"><div class="tile-copy"><p class="tile-tag">Open source</p><h3><a href="/usagemeter/">usagemeter</a></h3><p>See how many tokens your coding agents use and what they would cost at API rates. Your logs stay on your machine.</p><span class="detail-link" aria-hidden="true">Explore usagemeter →</span></div><div class="tile-art">${art('costit', 'usagemeter, Automagik’s clay token gauge.', { cls: 'tile-usagemeter' })}</div></article>
 <article class="product-card" data-block="omni"><div class="tile-copy"><p class="tile-tag">Chat apps</p><h3><a href="/omni/">${productLogo('Omni', { small: true })}</a></h3><p>Connect your chat apps to Automagik, with channels and canvases in the same window.</p><span class="detail-link" aria-hidden="true">Meet Omni →</span></div><div class="tile-art">${art('omni', 'Omni, the clay octopus.', { cls: 'tile-omni' })}</div></article>
@@ -530,10 +512,6 @@ ${usedRow()}
 <section class="wrap ways" aria-labelledby="ways-title"><div class="section-heading"><p class="eyebrow">Two more ways in</p><h2 id="ways-title">Code mode and Team mode.</h2><p class="lede">The app’s switch still says Work for Team mode. Code mode installs separately.</p></div><ul class="way-list"><li id="herdr"><span class="glyph-chip cyan">${glyph('terminal')}</span><div class="way-copy"><h3>Install on Herdr</h3><p>Code mode: your code agents in the Herdr window. It needs Herdr and the Automagik pack; the app alone does not set it up.</p></div><a class="detail-link" href="${guide.herdr}">Herdr guide ${out}</a></li><li id="dsh"><span class="glyph-chip lilac">${glyph('plug')}</span><div class="way-copy"><h3>Install on DSH</h3><p>Already on DeepSeek Harness? Add the Automagik Bot team through its plugin installer.</p></div><a class="detail-link" href="${guide.dsh}">DSH guide ${out}</a></li></ul></section>
 <section class="wrap principles-section" aria-labelledby="yours-title"><div class="section-heading"><p class="eyebrow">Make it yours</p><h2 id="yours-title">Your model. Your files. Your team.</h2></div><div class="principles"><article><span class="glyph-chip cyan">${glyph('ai')}</span><h3>Bring your AI.</h3><p>Connect an AI account or an API key. Each Bot runs on the model you give it. Omni and an AI account can wait until you are ready.</p></article><article><span class="glyph-chip lilac">${glyph('files')}</span><h3>Keep your files and memory.</h3><p>The team keeps its files in your computer’s <code>.automagik</code> folder. What Bots read and write goes to your connected AI provider under its terms.</p></article><article><span class="glyph-chip pink">${glyph('secret')}</span><h3>Secrets the Bots never see.</h3><p>Type keys and passwords into a card in the chat. The Bot never sees the value.</p></article><article><span class="glyph-chip cream">${glyph('ask')}</span><h3>Permission, with clear limits.</h3><p>It asks before sending as you to a person, deleting something or disconnecting a channel. Main and Omni Bots can read chats and post to groups, WhatsApp channels and your own chat without asking. Other Bots ask for chat access; an Always grant lets them post to that group again.</p></article></div></section>
 <section class="wrap first-steps" aria-labelledby="steps-title"><div class="section-heading"><p class="eyebrow">First steps</p><h2 id="steps-title">Install the app.</h2></div><div class="install-grid"><article><h3>Mac</h3>${steps(platforms.mac.steps)}</article><article><h3>Linux</h3>${steps(platforms.linux.steps)}<p class="fine">On another Linux, use the <a href="${appImage}">AppImage</a>.</p></article></div></section>${more('/desktop/')}`
-
-  const mobile = `<section class="hero split-hero mobile-hero"><div class="wrap split"><div class="hero-heading">${heading('Pocket, with your team', 'Automagik Mobile', 'Your coding agents on your Android phone, paired to your own machines.')}${getHook('/mobile/', 'Download for')}<p class="fine">Android 8.0 or newer.</p></div><div class="hero-visual stage-disc">${constellation()}${phone('home', 'hero-phone', true)}</div></div></section>
-<section class="wrap close" aria-labelledby="close-title"><div class="close-copy"><p class="eyebrow">On your phone</p><h2 id="close-title">Keep your agents close.</h2><p class="lede">See which agents need you, open their terminals and answer from your phone. Teams and code spaces come from your own machines.</p></div><div class="close-phones">${phone('chat', 'close-phone')}${phone('code', 'close-phone')}</div></section>
-<section class="wrap pair" aria-labelledby="pair-title"><div class="pair-card"><div class="pair-steps"><h2 id="pair-title">Pair with Pocket Link.</h2><ol class="steps"><li>Add Pocket Link to Herdr on your computer.</li><li>Choose Pair a phone.</li><li>Scan the QR code in Automagik Mobile.</li></ol></div><div class="pair-notes"><p class="pair-free">No Cloud account is needed.</p><p class="fine">Open the APK on your phone and allow your browser to install apps when Android asks. Pocket Link needs Herdr desktop and herdr-core on macOS or Linux.</p><a class="detail-link" href="${docs}">Set up Pocket Link ${out}</a></div></div></section>${more('/mobile/')}`
 
   const workit = `<section class="hero split-hero workit-hero"><div class="wrap split"><div class="hero-heading">${heading('Your office, from the terminal or MCP', 'Workit', `Agent-native Google Workspace CLI (<code>wk</code>) and hosted Streamable HTTP MCP server at <a href="${WORKIT_MCP}"><code>${WORKIT_MCP}</code></a>. 18+ services, headless OAuth with zero Google Cloud setup, local DOCX editing, and built-in safety guardrails.`)}<div class="actions"><a class="button primary" href="#workit-practice">See it in practice ${down}</a><a class="button secondary" href="${WORKIT_SITE}">Open Workit ${out}</a></div><p class="fine"><code class="command">wk auth add ops@northwind.example --headless</code></p></div><div class="hero-visual clay-hero-visual">${constellation()}${art('workit', 'Workit, Automagik’s clay briefcase helper with a terminal badge.', { cls: 'hero-clay', eager: true })}</div></div></section>
 <section id="workit-practice" class="wrap flow" aria-labelledby="workit-flow-title"><div class="section-heading"><p class="eyebrow">Workit in practice</p><h2 id="workit-flow-title">Three commands, safe by default.</h2><p class="lede">Every flag is built for agents and humans alike: structured JSON, read-only inspection, and dry-run previews before anything sends.</p></div>
@@ -607,8 +585,8 @@ ${usedRow()}
 
   const terms = `<section class="hero privacy-hero"><div class="wrap"><div class="privacy-banner">${constellation()}<div class="hero-heading"><h1>Terms of Service</h1><p class="intro">These Terms govern your use of Automagik websites, accounts, and hosted services.</p><p class="privacy-meta">Effective <time datetime="2026-12-10">December 10, 2026</time></p></div></div></div></section>
 <section class="wrap privacy-sections" aria-label="Terms of Service details">
-<article id="operator" class="privacy-card"><span class="glyph-chip cyan">${glyph('globe')}</span><div class="privacy-card-body"><h2>Operator &amp; scope</h2><p>Automagik is operated by <strong>Namastex Labs</strong>. The Automagik family includes <code>automagik.si</code>, Automagik ID (<code>id.automagik.si</code>), Desktop, Mobile, Workit, Alexandria, and Cloud services.</p></div></article>
-<article id="licensing" class="privacy-card"><span class="glyph-chip lilac">${glyph('files')}</span><div class="privacy-card-body"><h2>Open-source software &amp; hosted services</h2><p>Open-source packages such as Automagik Desktop, Mobile, Genie, Omni, and Workit are available under Apache-2.0 as published in their repositories. Their licenses govern how you can use, modify, and distribute the software. These Terms govern your use of hosted Automagik services, websites, and accounts.</p></div></article>
+<article id="operator" class="privacy-card"><span class="glyph-chip cyan">${glyph('globe')}</span><div class="privacy-card-body"><h2>Operator &amp; scope</h2><p>Automagik is operated by <strong>Namastex Labs</strong>. The Automagik family includes <code>automagik.si</code>, Automagik ID (<code>id.automagik.si</code>), Desktop, Workit, Alexandria, and Cloud services.</p></div></article>
+<article id="licensing" class="privacy-card"><span class="glyph-chip lilac">${glyph('files')}</span><div class="privacy-card-body"><h2>Open-source software &amp; hosted services</h2><p>Open-source packages such as Automagik Desktop, Genie, Omni, and Workit are available under Apache-2.0 as published in their repositories. Their licenses govern how you can use, modify, and distribute the software. These Terms govern your use of hosted Automagik services, websites, and accounts.</p></div></article>
 <article id="accounts" class="privacy-card"><span class="glyph-chip cream">${glyph('secret')}</span><div class="privacy-card-body"><h2>Accounts &amp; acceptable use</h2><p>Keep your account secure. Protect your passkeys and any account you use for Google sign-in. Tell us promptly if you suspect unauthorized use of your account.</p><p>Use Automagik lawfully. Do not access accounts, systems, or data without authorization, misuse credentials, evade rate limits, disrupt services, or use Automagik for harmful or illegal activity.</p></div></article>
 <article id="integrations" class="privacy-card"><span class="glyph-chip cyan">${glyph('globe')}</span><div class="privacy-card-body"><h2>Third-party &amp; Google Workspace integrations</h2><p>Connecting Google Workspace or another third-party service is optional. You control each connection through the scopes and permissions you grant. Our <a href="/privacy/">Privacy Policy</a> and the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including its Limited Use requirements, govern how Automagik handles Google API data.</p></div></article>
 <article id="ai-outputs" class="privacy-card"><span class="glyph-chip pink">${glyph('ai')}</span><div class="privacy-card-body"><h2>AI outputs &amp; no warranty</h2><p>AI-generated outputs, including outputs from open-weight models on Alexandria, are provided as is and may contain errors. You are responsible for reviewing outputs before relying on them, including in production and for legal, medical, or financial decisions.</p></div></article>
@@ -676,9 +654,9 @@ ${usedRow()}
         name: 'Automagik',
         url: 'https://automagik.si/',
         applicationCategory: 'DeveloperApplication',
-        operatingSystem: 'macOS, Linux, Android',
+        operatingSystem: 'macOS, Linux',
         license: APACHE_LICENSE,
-        description: 'Open-source agent suite including Alexandria, Desktop, Mobile, Workit, usagemeter, Omni, and Genie.',
+        description: 'Open-source agent suite including Alexandria, Desktop, Workit, usagemeter, Omni, and Genie.',
         publisher: { '@id': ORG_ID },
         sameAs: [repo],
         hasPart: [
@@ -689,7 +667,6 @@ ${usedRow()}
     ],
   }
   const desktopDesc = 'Automagik Desktop for Mac and Linux: persistent AI Bots in one window, plus Herdr and DeepSeek Harness installs.'
-  const mobileDesc = 'Automagik Mobile for Android: monitor coding agents, open their terminals, and approve work paired to your own machines.'
   const workitDesc = 'Workit: safe Google Workspace CLI (wk) and hosted Streamable HTTP MCP server at https://workit.automagik.si/mcp across 18+ services with read-only and dry-run guardrails.'
   const usagemeterDesc = 'usagemeter: open-source local token and cost meter for coding agents. Counts tokens on your machine and estimates API-rate costs.'
   const omniDesc = 'Omni: connect WhatsApp, Telegram, Slack, and other chat apps to your Automagik agent team with channels and canvases.'
@@ -708,15 +685,6 @@ ${usedRow()}
       operatingSystem: 'macOS, Linux',
       license: APACHE_LICENSE,
       description: desktopDesc,
-      sameAs: [repo],
-    }))],
-    ['/mobile/', frame('/mobile/', 'Mobile', mobile, mobileDesc, softwareGraph({
-      name: 'Automagik Mobile',
-      url: 'https://automagik.si/mobile/',
-      applicationCategory: 'DeveloperApplication',
-      operatingSystem: 'Android',
-      license: APACHE_LICENSE,
-      description: mobileDesc,
       sameAs: [repo],
     }))],
     ['/workit/', frame('/workit/', 'Workit', workit, workitDesc, softwareGraph({
@@ -803,7 +771,6 @@ ${alexandriaDiscovery.map(([path]) => `<url><loc>https://automagik.si${path}</lo
 ## Building blocks
 
 - [Automagik Desktop](https://automagik.si/desktop/): Mac and Linux downloads; install on Herdr or DSH.
-- [Automagik Mobile](https://automagik.si/mobile/): the Android companion for your own machines.
 - [Workit](https://automagik.si/workit/): safe Google Workspace CLI (\`wk\`) and hosted Streamable HTTP MCP server (\`${WORKIT_MCP}\`) for agents — 18+ services, headless OAuth, read-only & dry-run. Hosted site: [workit.automagik.si](${WORKIT_SITE}) · Assistant guide: [workit.automagik.si/llms.txt](${WORKIT_LLMS}).
 - [usagemeter](https://automagik.si/usagemeter/): open-source local token and cost meter for coding agents. Estimates costs at API rates.
 - [Omni](https://automagik.si/omni/): connect chat apps to your agent team.

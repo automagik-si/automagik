@@ -2,10 +2,9 @@ import { registerTeamTool, teamBinding } from '../src/host/services.js'
 import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
+import fs, { mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { registerHooks, syncBuiltinESMExports } from 'node:module'
-import { createConnection, createServer } from 'node:net'
-import { createInterface } from 'node:readline'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test } from 'node:test'
@@ -28,7 +27,6 @@ import { callArguments } from '../../acp-dsh/src/host/tool.js'
 import { apply } from '../index.js'
 import { ROUTE, STEER_CUT } from '../src/host/constants.js'
 import { questionReply } from '../src/host/parts.js'
-import { socketPathOf } from '../src/host/pocket-socket.js'
 import { inspectResult, resultSnapshot } from '../src/host/solver-progress.js'
 import { answerSender } from '../src/host/turns.js'
 import { DICTIONARY, installLocale } from '../src/client/i18n.js'
@@ -306,21 +304,7 @@ const wantedCopy = {
   pending: 'the Solver needs to finish recording its current progress with solver_progress',
 }
 
-async function watchSolver(t, home) {
-  const path = socketPathOf(home)
-  await until(() => existsSync(path), { label: 'the installed Pocket source socket' })
-  const socket = createConnection(path)
-  t.after(() => socket.destroy())
-  const events = []
-  createInterface({ input: socket }).on('line', line => events.push(JSON.parse(line)))
-  socket.write('{"id":1,"method":"hello","params":{"write":1}}\n')
-  await until(() => events.some(line => line.id === 1 && line.result?.write === 1))
-  socket.write('{"id":2,"method":"subscribe","params":{"terminal":"dsh:solver","channel":1}}\n')
-  await until(() => events.some(line => line.channel === 1 && line.event?.type === 'snapshot'))
-  return events
-}
-
-async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = false, withTimeout = false, holdDesktopFor } = {}) {
+async function bridgeFixture(t, { extra = {}, withPolicies = false, withTimeout = false, holdDesktopFor } = {}) {
   const root = new Context()
   t.after(() => root.fiber.dispose())
   root.provide('systemPrompt', { tools() {}, section() {}, context() {}, getContextOrder() { return 0 } })
@@ -350,20 +334,6 @@ async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = fal
         return on(name, listener, options)
       }
     }
-    if (pocket) Object.assign(ctx.sessionController, {
-      async *follow(_request, signal) {
-        yield { type: 'snapshot', header: { id: 'solver', version: 4 }, cursor: 0, records: [],
-          hasMore: false, projections: { asOfSeq: 0, values: {} } }
-        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-      },
-      async *observeState(_request, signal) {
-        yield { cursor: 0, pendingInput: [], running: true }
-        if (!signal.aborted) await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-      },
-      async events() { return { records: [] } },
-      async state() { return { cursor: 0, pendingInput: [], running: true } },
-      prompt() {}, cancel() {},
-    })
   }
   const h = await setup(t, { reviewGuard: true, ...extra }, 2, configure)
   let current = h
@@ -489,13 +459,11 @@ async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = fal
     }
     return pending.run()
   }
-  const phone = pocket ? await watchSolver(t, h.home) : []
   const cardCounts = () => {
     const byTool = names => names.reduce((out, name) => ({ ...out, [name]: (out[name] ?? 0) + 1 }), {})
     return {
       desktop: byTool(desktop.map(row => row.name)),
       team: byTool(team.map(row => row.tool)),
-      pocket: byTool(phone.filter(line => line.event?.type === 'approval' && line.event.row.open).map(line => line.event.row.tool)),
     }
   }
   const alias = name => {
@@ -507,7 +475,7 @@ async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = fal
 }
 
 for (const prefixed of [false, true]) test(`T1 Claude Code bridge Solver reaches Done with no ${prefixed ? 'prefixed' : 'bare'} progress card`, async t => {
-  const h = await bridgeFixture(t, { pocket: true })
+  const h = await bridgeFixture(t)
   // ACP exposes the prefix and normally sends the bare name to the host.
   // The literal-prefix fixture only admits an alias to the same registration.
   if (prefixed) for (const name of [progressName, 'message_bot', 'bash']) h.alias(name)
@@ -572,8 +540,7 @@ for (const prefixed of [false, true]) test(`T1 Claude Code bridge Solver reaches
   assert.equal(track().delivered, true)
   assert.deepEqual(h.rt.stopsView(), [])
   const ordinary = { message_bot: 2, bash: 2 }
-  await until(() => h.cardCounts().pocket.bash === 2)
-  assert.deepEqual(h.cardCounts(), { desktop: ordinary, team: ordinary, pocket: ordinary })
+  assert.deepEqual(h.cardCounts(), { desktop: ordinary, team: ordinary })
   const asked = h.audit.filter(event => event.type === 'approval/asked')
   assert.deepEqual(h.bodies, asked.map(event => [event.toolName, event.callId]))
   assert.equal(h.audit.filter(event => event.type === 'approval/decided' && event.outcome === 'allowed-once').length, asked.length)
@@ -709,17 +676,16 @@ test('AC-6 a replacement after the host answer still needs ordinary approval', a
 })
 
 test('Round 2 AC-7 a CLI referral leaves the progress decision to the person', async t => {
-  const h = await bridgeFixture(t, { pocket: true })
+  const h = await bridgeFixture(t)
   const routine = await h.attempt(progressName, { action: 'status' })
   assert.equal(routine.outcome, 'allowed-once')
   assert.equal(routine.result.isError, false)
-  assert.deepEqual(h.cardCounts(), { desktop: {}, team: {}, pocket: {} })
+  assert.deepEqual(h.cardCounts(), { desktop: {}, team: {} })
   const referred = h.start(progressName, { action: 'status' }, { agentAsked: true })
   t.after(() => referred.abort.abort())
   await immediate()
   const row = h.rt.approvalsView().find(row => row.callId === referred.callId)
   assert.ok(row, 'the CLI referral opened a person card')
-  await until(() => h.cardCounts().pocket[progressName] === 1)
   assert.equal(h.cardCounts().desktop[progressName], 1)
   h.rt.answerApproval(row.id, 'reject')
   assert.equal((await referred.run()).outcome, 'rejected')
@@ -910,7 +876,7 @@ test('H3 the registered Auto action still requires the exact words from the pers
 })
 
 test('H2 and H4 accepted plan still refuses an agreed check until start executes', async t => {
-  const h = await bridgeFixture(t, { pocket: true })
+  const h = await bridgeFixture(t)
   const { request } = await reviewedPlan(h, ['check-a'])
   assert.equal(h.rt.botOf('solver').reviewTrack.solver.plan.accepted, true)
   const start = h.start(progressName, { action: 'start', request, run: 'check-a', checks: ['check-a'] })
@@ -929,7 +895,6 @@ test('H2 and H4 accepted plan still refuses an agreed check until start executes
       assert.ok(h.desktop.some(row => row.name === name))
       assert.ok(h.team.some(row => row.tool === name))
     }
-    await until(() => h.cardCounts().pocket.bash === 1)
     t.diagnostic(JSON.stringify({ plan: 'SHIP', start: startOutcome ?? 'unanswered',
       agreedCheck: call.outcome, refusal: call.refused, cards: h.cardCounts() }))
   } finally {
@@ -938,9 +903,9 @@ test('H2 and H4 accepted plan still refuses an agreed check until start executes
   }
 })
 
-test('T4 the installed Pocket listener opens ordinary cards, with Solver progress ahead of Workspace Auto', async t => {
+test('T4 the desktop opens ordinary cards, with Solver progress ahead of Workspace Auto', async t => {
   const route = { provider: 'acp-claude', model: 'default' }
-  const h = await bridgeFixture(t, { pocket: true })
+  const h = await bridgeFixture(t)
   h.solver.session.requestHeader = () => ({ config: route })
   h.ctx.provided.set('permissionPresets', {
     current: () => 'workspace-write', resolve: () => ({ sandbox: 'workspace-write', approval: 'ask' }),
@@ -969,14 +934,13 @@ test('T4 the installed Pocket listener opens ordinary cards, with Solver progres
   const shell = await h.attempt('bash', { command: 'git status' })
   assert.equal(shell.outcome, 'allowed-once')
   assert.equal(shell.result.value.exitCode, 0)
-  await until(() => h.cardCounts().pocket.bash === 1)
   const attempted = decide.mock.calls.map(call => call.arguments[0].toolName)
   assert.deepEqual(guard.mock.calls.map(call => call.arguments[0].toolName), [progressName, 'list_bots', 'bash'])
   t.diagnostic(JSON.stringify({ cards: h.cardCounts(), judge: attempted }))
   assert.deepEqual(attempted, ['bash'])
   assert.deepEqual(h.rt.autoAuditRows().map(({ tool, decision }) => [tool, decision]), [['bash', 'ask']])
   const ordinary = { bash: 1 }
-  assert.deepEqual(h.cardCounts(), { desktop: ordinary, team: ordinary, pocket: ordinary })
+  assert.deepEqual(h.cardCounts(), { desktop: ordinary, team: ordinary })
   assert.equal(auto.outcome, 'allowed-once')
   assert.match(auto.text, /needs the person's own words/)
 })

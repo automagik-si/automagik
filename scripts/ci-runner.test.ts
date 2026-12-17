@@ -11,7 +11,7 @@ const ciRunnerVariable = 'CI_LINUX_RUNNER';
 const releaseRunnerVariable = 'CI_RELEASE_LINUX_RUNNER';
 const releaseRunnerJobs: Record<string, readonly string[]> = {
   'release.yml': [
-    'cut', 'handoff', 'server-image', 'pocket', 'pocket-lane', 'am-lane', 'meter',
+    'cut', 'handoff', 'server-image', 'am-lane', 'meter',
     'meter-attach', 'meter-lane', 'desktop-retry', 'list',
   ],
   'desktop-build.yml': ['version', 'build', 'release'],

@@ -172,30 +172,6 @@ The desktop renderer's `shell.css` and `frame.js` use the same table and ink col
 
 ## Site redesign, 2026-11-11
 
-### Pocket, in its own preview
-
-`pocket-home-light.png`, `pocket-home-dark.png`, `pocket-chat-light.png`,
-`pocket-chat-dark.png`, `pocket-code-light.png` and `pocket-code-dark.png` (1179×2556, a
-393×852 dp phone at 3x) are the real Automagik Mobile app: its Home tab, the sample Bot chat
-waiting on an approval, and its Code tab, recorded by `capture/pocket/PocketDemoShotsTest.kt`. The test launches the app's real
-`MainActivity` under Robolectric 4.14.1 with native graphics, calls the app's own
-`PocketViewModel.enterDemo()` (what **Explore the interface** on its welcome screen calls),
-opens each screen as a tap would (the tab bar's Home and Code, and the sample Bot's chat),
-and saves the window through Android's `PixelCopy`, light (`+notnight`) and dark (`+night`).
-The data is the app's built-in sample (made-up machines, projects and Bots), and the app
-itself labels every screen **Interface preview · sample data**. No machine, network or
-account is reached. Robolectric draws no Android status bar; the page's phone frame is plain
-CSS around the unchanged picture. Pets show the frame current at capture time.
-
-To record them again, copy `apps/pocket` (and `apps/bots-dsh/src/host/pets/genie-clay`, which
-the Genie pet bundling task reads, plus the root `package.json`) into a scratch folder with
-`git archive`, put the test in its `app/src/test/java/ai/namastex/automagik/`, give it a
-`local.properties` with the SDK path, and set `pocket.updateUrl` in its `gradle.properties` to a
-closed loopback address so the updater sends nothing. Then, with `POCKET_SHOTS` naming an
-output folder, run `./gradlew --no-daemon :app:testGithubDebugUnitTest --tests
-'ai.namastex.automagik.PocketDemoShotsTest'` there. The test never goes into `apps/pocket`.
-Checkout, renderer and digests are under `pocketCapture` and `images` in the manifest.
-
 ### Derived art
 
 The pages show WebP files from `assets/art/`, made by `scripts/build-art.mjs`. Each is one
@@ -219,7 +195,5 @@ the welcome, chat and wish-thread pictures and `theme.mjs` the four `app-stage-*
 picture changed size, so the crops in `assets/art/` keep their rectangles. The manifest
 holds the new checkout, pins and digests.
 
-The six Pocket screens were recorded again from the same checkout, by the steps above. The
-app's build bundles the same Genie sheet, which now shows in the sample Bot chat's header.
-The two `pocket-code-*` pictures came out byte-for-byte as before. `code-sidebar.png` is the
+`code-sidebar.png` is the
 pack's share image and did not change.

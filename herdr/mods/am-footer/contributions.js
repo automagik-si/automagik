@@ -6,8 +6,7 @@
 export const MAX_BUTTONS = 4;
 // Drawn when a button's icon is missing, outside the app home or not an SVG.
 export const FALLBACK_ICON = "mods/am-footer/circle.svg";
-// Pocket Link's folder belongs to automagik-pocket; the rail has its own tab for it and never
-// reads it here.
+// Never read contributions from a retired bridge folder.
 const SKIP = /^pocket-link$/i;
 
 const text = (v) => (typeof v === "string" && v.trim() !== "" ? v.trim() : null);

@@ -2784,7 +2784,7 @@ export function install(rt) {
             const host = request.headers.get('host')
             page = origin && origin !== 'null' ? new URL(origin) : host ? new URL(`http://${host}`) : undefined
           } catch { page = undefined }
-          // RFC 0034 Q10: Pocket and remote may approve but never unlock, so HTTPS from another host is
+          // RFC 0034 Q10: Remote users may approve but never unlock, so HTTPS from another host is
           // refused too; only the desktop's own window or a page on this computer unlocks.
           // The server gate rewrites its upstream Origin and Host to loopback.
           if (request.headers.has('x-automagik-principal') || (confirmingVaultSource && !desktopWindow)

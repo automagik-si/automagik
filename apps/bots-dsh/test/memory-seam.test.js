@@ -108,11 +108,6 @@ function makeProvider(overrides = {}) {
     edit: async () => ({ entries: [] }),
     add: async () => ({ entries: [] }),
     news: () => ({}),
-    pocketMemory: {
-      read: async () => ({ ok: true, state: 'read', memory: { entries: [] } }),
-      edit: async () => ({ ok: true, state: 'saved' }),
-      add: async () => ({ ok: true, state: 'saved' }),
-    },
     ...overrides,
   }
 }
@@ -127,7 +122,7 @@ test('(a) seam routes fallback, external override without split-brain, duplicate
   assert.equal(typeof env.rt.botShot, 'function')
   assert.equal(typeof env.rt.shotSession, 'function')
   await assert.rejects(() => env.rt.memoryEndpoint('memory-view', { botId: 'chief' }), err => err.code === 'memory/refused')
-  assert.deepEqual(await env.rt.pocketMemory.read({ scope: 'bot', id: 'chief' }), { ok: false, state: 'refused', reason: 'unavailable' })
+  assert.equal(env.rt.pocketMemory, undefined)
 
   // botShot remains functional for learning even when config.memory === false
   env.setLlm(async () => 'learned-ok')
@@ -405,8 +400,6 @@ test('(d)+(e) room-log user-line provenance and group review batch-OR, per-line 
   // Provenance helper checks:
   // Local UI owner (via absent) = false
   assert.equal(env.rt.roomPostTainted({ who: 'User', text: 'Owner prefers React.' }), false)
-  // Pocket owner (isPhoneRequest, via absent) = false
-  assert.equal(env.rt.roomPostTainted({ who: 'User', text: 'Owner from phone.', requestId: 'pocket-abc' }), false)
   // External channel (via set) = true
   assert.equal(env.rt.roomPostTainted({ who: 'User', text: 'External WhatsApp spam.', via: 'telegram' }), true)
   // Non-owner multiuser principal = true
@@ -705,7 +698,7 @@ test('(f-tidy-and-pull) memory-tidy omits tainted entries, read_own_chat taints 
   assert.equal(env.rt.isSessionTainted('worker-p3-current'), true)
 })
 
-test('Gate 2 regressions: multiuser callerOf, joinRound provenance, sessionOwner taint, pocketMemory gates, chief applyReview, schedules new target', async (t) => {
+test('Gate 2 regressions: multiuser callerOf, joinRound provenance, sessionOwner taint, chief applyReview, schedules new target', async (t) => {
   const rooms = {
     r1: { id: 'r1', name: 'Launch', named: true, members: ['chief', 'worker'], admin: 'worker', mode: 'everyone', notice: '', seq: 0, log: [], sessionId: 'room-r1', sessions: { chief: 'g-chief', worker: 'g-worker' }, seen: {} },
   }
@@ -769,15 +762,9 @@ test('Gate 2 regressions: multiuser callerOf, joinRound provenance, sessionOwner
   assert.equal(outsideEntry.tainted, true)
 
   const capturedTurnEnds = []
-  let extReads = 0
   const offExt = env.rt.hooks.memory(makeProvider({
     onTurnEnd: async (event) => {
       capturedTurnEnds.push(event)
-    },
-    pocketMemory: {
-      read: async () => { extReads += 1; return { ok: true, state: 'read', memory: { entries: [] } } },
-      edit: async () => ({ ok: true, state: 'saved' }),
-      add: async () => ({ ok: true, state: 'saved' }),
     },
   }))
   env.rt.partLines = async function* () {
@@ -808,18 +795,6 @@ test('Gate 2 regressions: multiuser callerOf, joinRound provenance, sessionOwner
   assert.equal(capturedTurnEnds.length, 2)
   assert.equal(capturedTurnEnds[1].botId, 'worker')
 
-  // 4. pocketMemory gates private Bot by body.botId AND invokes body.refresh/body.allowed on external
-  assert.deepEqual(await env.rt.pocketMemory.read({ botId: 'priv' }), { ok: false, state: 'refused', reason: 'private' })
-  assert.equal(extReads, 0)
-  let refreshed = false
-  const gatedRead = await env.rt.pocketMemory.read({
-    botId: 'worker',
-    refresh: async () => { refreshed = true },
-    allowed: () => 'unavailable',
-  })
-  assert.equal(refreshed, true)
-  assert.deepEqual(gatedRead, { ok: false, state: 'refused', reason: 'unavailable' })
-  assert.equal(extReads, 0)
   offExt()
 
   // 5. Built-in tainted Chief review cannot write to another Bot via change.for
@@ -1079,8 +1054,8 @@ test('Fable R1: local source kinds, cross-Bot recall exclusion, multiuser admiss
   assert.equal(memberRelayEntry?.tainted, true)
   assert.equal(ownerDrainEntry?.tainted, false)
   assert.equal(memberDrainEntry?.tainted, true)
-  // Pocket owner post (requestId or rpcId starting with pocket-, no via) stays clean; missing provenance fails closed
-  assert.equal(muRt.roomPostTainted({ who: 'User', text: 'From Pocket', requestId: 'pocket-phone-1' }), false)
+  // A legacy request id cannot prove ownership.
+  assert.equal(muRt.roomPostTainted({ who: 'User', text: 'From Pocket', requestId: 'pocket-phone-1' }), true)
   assert.equal(muRt.roomPostTainted({ who: 'User', text: 'Anonymous' }), true)
 
   // 4. External prompt snapshot persists across restart, never clobbered by timeout, namespaced across providers, and filters lanes
@@ -1110,7 +1085,6 @@ test('Fable R1: local source kinds, cross-Bot recall exclusion, multiuser admiss
     edit: async () => ({}),
     add: async () => ({}),
     news: () => ({}),
-    pocketMemory: { read: async () => ({ ok: true, state: 'read', memory: { entries: [] } }), edit: async () => ({ ok: true, state: 'unchanged' }), add: async () => ({ ok: true, state: 'saved' }) },
   })
   const ctx1 = fakeContext()
   const rt1 = createRuntime(ctx1, { home: snapHome })

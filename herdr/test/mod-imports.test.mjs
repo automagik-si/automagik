@@ -27,7 +27,7 @@ import { homedir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { PACK_MODS, POCKET_LINK } from "../mods/am-sidebar/release.js";
+import { PACK_MODS } from "../mods/am-sidebar/release.js";
 import { GUARD_DIR, guardDirOf } from "../mods/am-sidebar/workers.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -368,12 +368,9 @@ function installedDeclaration() {
 }
 
 test("the pack is every mods/<mod>/ with a mod.json, and each declares main.js for Herdr", () => {
-  // Pocket Link is Pocket's (mods/pocket-link, never in PACK_MODS), so the pack's set is every
-  // other folder with a mod.json. A new pack mod that forgets its mod.json fails here;
-  // scripts/parts.mjs checks its part.
   const found = readdirSync(MODS, { withFileTypes: true })
     .filter((e) => e.isDirectory() && existsSync(join(MODS, e.name, "mod.json")))
-    .map((e) => e.name).filter((name) => name !== POCKET_LINK).sort();
+    .map((e) => e.name).sort();
   assert.deepEqual(found, [...PACK_MODS].sort(), "herdr/mods' mod.json folders must be PACK_MODS");
   for (const mod of PACK_MODS) {
     const manifest = JSON.parse(readFileSync(join(MODS, mod, "mod.json"), "utf8"));

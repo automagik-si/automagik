@@ -38,8 +38,7 @@ export const OLD_PACK_NAME = "spaces-agents";
 /**
  * Every mod folder the pack ships (D3, D10): the tarball's top level is exactly these plus
  * `layouts/automagik.json`, and release.yml asserts it. It ships inside the tarball it checks, so
- * it guards against packaging bugs, not tampering (the signed pointer covers that). Pocket
- * Link is never one of them: Pocket owns it.
+ * it guards against packaging bugs, not tampering (the signed pointer covers that).
  */
 export const PACK_MODS = Object.freeze(["am-automations", "am-footer", "am-markdown", "am-mods", "am-new-menu", "am-quota",
   "am-sidebar", "am-status", "am-tabs"]);
@@ -56,7 +55,7 @@ export const POCKET_LINK = "pocket-link";
 export const OFF_BY_DEFAULT = Object.freeze(["am-automations", "am-quota"]);
 /**
  * Where install.sh and `automagik-herdr meter install` get usagemeter, the shared binary at
- * ~/.local/bin/usagemeter (Group 6c; Pocket Link runs it too, so it is never downgraded): the
+ * ~/.local/bin/usagemeter (Group 6c; it is never downgraded): the
  * signed pointer on this repository's rolling `lane` release names the newest build, per target
  * with its sha256 (meterLane.mjs checks it against meter-keys.json; RFC 0017 delivery 6). No version
  * or hash is pinned here any more.

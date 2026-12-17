@@ -1,5 +1,7 @@
 # The family drawer: where these files come from
 
+Automagik omits the retired Mobile link when rendering the drawer. The source below stays pinned.
+
 Every file in this folder is a byte copy from one package: **the menu drawer and its button,
 issue 12**, written by Arca's designer on 2026-11-12. Issue 11 ("the right names in the
 drawer") was approved by the owner that day ("thats better now, approved. coming soon under
@@ -72,7 +74,7 @@ Automagik lockup, one under the other. The package's rule, which the builder fol
 - **Automagik appears once**, as the "You are here" block: its lockup (the Automagik row's own
   pictures and classes, inside `.fam-logo`), its line, "You are here".
 - **The Automagik row (`.fam-top`) is not in the page.**
-- **Desktop and Mobile (`.fam-apps`) stand in that block**, right under the link and above the
+- **Desktop (`.fam-apps`) stands in that block**, right under the link and above the
   list of pages.
 - **Products lists Arca first**, by its own logo: `arca-logo-b.svg`, the ark with its word,
   inline in a `.fam-logo` inside a row with the class `is-logo`; then omni, genie, mykes.

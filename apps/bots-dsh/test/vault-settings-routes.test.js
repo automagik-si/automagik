@@ -133,7 +133,7 @@ test('the routes refuse an absent service, read-only hosts and insecure remote u
   assert.equal((await (await host.request('vault-unlock', {}, undefined, {})).json()).error?.message, insecure)
   assert.equal((await (await host.request('vault-unlock', {}, undefined, { origin: 'null', host: 'fixture.example.test' })).json()).error?.message, insecure)
   assert.notEqual((await (await host.request('vault-unlock', {}, undefined, { host: '127.0.0.1:38535' })).json()).error?.message, insecure)
-  // Q10: HTTPS from another host (Pocket, remote) is refused as well.
+  // Q10: HTTPS from another host (remote) is refused as well.
   assert.equal((await (await host.request('vault-unlock', {}, 'https://fixture.example.test')).json()).error?.message, insecure)
   host.rt.readOnly = () => 'fixture read-only'
   for (const endpoint of routes) {

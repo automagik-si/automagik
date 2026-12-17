@@ -10,7 +10,6 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { format } from 'node:util'
 import { createRuntime } from '../index.js'
-import { modelChoiceOf } from '../src/host/pocket-settings.js'
 import {
   OWN_TOOLS_CREATE_TEXT, OWN_TOOLS_DENY_TEXT, OWN_TOOLS_MODEL_TEXT,
 } from '../src/shared/own-tools.js'
@@ -594,59 +593,6 @@ test('update_bot by a Bot on itself or by a Main Bot on a peer gets the same ref
   assert.match(String(peer), /runs its own tools anyway/)
   assert.deepEqual(pair(h.rt.botOf('a')), [SOL, ['acp_tool']])
   assert.deepEqual(pair(h.stored().bots.a), [SOL, ['acp_tool']])
-})
-
-// ---- Pocket (A-7, B-2, B-5) ----
-
-test('Pocket leaves a model that runs its own tools out for a Bot that denies acp_tool', async (t) => {
-  const { open } = workspace(t, team({
-    d: record('d', SOL, { denyTools: ['acp_tool'] }),
-    k: record('k', KEPT, { denyTools: ['acp_tool'] }),
-    o: record('o', SOL),
-  }))
-  const h = await open()
-  const entry = ref => ({ ref, provider: ref.split('/')[0] })
-  assert.equal(modelChoiceOf(h.rt, h.rt.botOf('d'), entry(KEPT)), false)
-  assert.equal(modelChoiceOf(h.rt, h.rt.botOf('d'), entry(LUNA)), true)
-  assert.equal(modelChoiceOf(h.rt, h.rt.botOf('o'), entry(KEPT)), true)
-  // The Bot's own current model stays listed.
-  assert.equal(modelChoiceOf(h.rt, h.rt.botOf('k'), entry(KEPT)), true)
-})
-
-const pocket = async (h, botId, model) => {
-  const { pocketSettingsOf, settingsRevOf } = await import('../src/host/pocket-settings.js')
-  await h.rt.catalog()
-  return pocketSettingsOf(h.rt).run('model', {
-    botId, terminal: 'phone', rev: settingsRevOf(botId, h.rt.botOf(botId)), model, allowed: () => undefined,
-  })
-}
-
-test('B-5 a model found to run its own tools after admission answers model-not-allowed', async (t) => {
-  const { open } = workspace(t, team({ a: record('a', SOL, { denyTools: ['acp_tool'] }) }))
-  const h = await open({ kept: new Set() })
-  const applyModel = h.rt.applyModel
-  h.rt.applyModel = (...args) => { h.kept.add(KEPT); return applyModel(...args) }
-  const result = await pocket(h, 'a', KEPT)
-  assert.equal(result.ok, false, JSON.stringify(result))
-  assert.equal(result.reason, 'model-not-allowed')
-  assert.deepEqual(h.selects, [])
-  assert.deepEqual(pair(h.rt.botOf('a')), [SOL, ['acp_tool']])
-  assert.deepEqual(pair(h.stored().bots.a), [SOL, ['acp_tool']])
-})
-
-test('B-2 acp_tool cannot be added while Pocket selects a model', async (t) => {
-  const { open } = workspace(t, team({ a: record('a', KEPT) }))
-  const h = await open()
-  const gate = Promise.withResolvers()
-  const reached = Promise.withResolvers()
-  h.ctx.sessionController.selectModel = async (selection) => { h.selects.push(selection); reached.resolve(); await gate.promise }
-  const picking = pocket(h, 'a', SOL)
-  await reached.promise
-  refusedWith(await h.call('update-bot', { id: 'a', denyTools: ['acp_tool'] }), busyText('Bot a'))
-  gate.resolve()
-  const result = await picking
-  assert.equal(result.ok, true, JSON.stringify(result))
-  assert.deepEqual(pair(h.rt.botOf('a')), [SOL, undefined])
 })
 
 // ---- Automatic moves stay allowed (A-3) ----

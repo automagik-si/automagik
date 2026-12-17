@@ -449,7 +449,7 @@ try {
         assert.ok(now.inert && now.ariaHidden === 'true' && now.expanded === 'true' && now.scroll === 'hidden' && now.focus === 'drawer', `The page behind is out of reach and the focus is in the drawer: ${about} ${JSON.stringify(now)}`)
         // What assistive technology is offered: the drawer's own things and nothing of the page.
         const phone = width <= 860
-        const names = ['Automagik', 'Desktop', 'Mobile', ...(phone ? ['Workit', 'usagemeter', 'Cloud', 'Get the app', 'Privacy', 'Terms'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
+        const names = ['Automagik', 'Desktop', ...(phone ? ['Workit', 'usagemeter', 'Cloud', 'Get the app', 'Privacy', 'Terms'] : []), 'Arca', 'Omni', 'Genie', 'Mykes', 'Support', 'Close']
         // (The tree lists them in its own order, with a label's capitals as they are drawn.)
         const offered = (await cdp.send('Accessibility.getFullAXTree')).nodes.filter(node => !node.ignored && ['link', 'button'].includes(node.role?.value)).map(node => (node.name?.value ?? '').toLowerCase())
         const unmatched = [...offered]
@@ -471,7 +471,7 @@ try {
             rows: [...drawer.querySelectorAll('.fam-list > li')].map(row => row.innerText.trim()), here: drawer.querySelector('[data-family-here] .fam-item').textContent.trim(), hereCurrent: drawer.querySelector('[data-family-here] .fam-item').getAttribute('aria-current'),
             links: [...drawer.querySelectorAll('[data-family-links] a')].filter(link => link.getClientRects().length).map(link => link.getAttribute('href')),
             // The host is Automagik: what stands in the top block, in order; whether the Automagik
-            // row is there; where Desktop and Mobile stand against the block's link; and where
+            // row is there; where Desktop stand against the block's link; and where
             // the label, Arca's line and Omni's line begin.
             block: [...drawer.querySelector('[data-family-here]').children].map(node => node.className), row: drawer.querySelectorAll('.fam-top, .fam-home').length,
             chips: (() => { const link = drawer.querySelector('[data-family-here] .fam-item').getBoundingClientRect(), first = drawer.querySelector('[data-family-here] .fam-apps .fam-chip').getBoundingClientRect(), mark = shown[0].getBoundingClientRect(); return { side: first.left - mark.left, under: first.top - link.bottom, hrefs: [...drawer.querySelectorAll('[data-family-here] .fam-apps .fam-chip')].map(chip => chip.getAttribute('href')) } })(),
@@ -489,10 +489,10 @@ try {
         assert.equal(seen.row, 0, `Automagik has no row under its own block: ${about}`)
         assert.ok(Math.abs(seen.heights[0] - seen.lock) <= 0.5, `The lockup is drawn at its row's height: ${about} ${seen.heights}`)
         assert.ok(Math.abs(seen.heights[1] - seen.lock) <= 0.5 && Math.abs(seen.heights[2] - seen.lock) <= 0.5 && Math.abs(seen.heights[3] - seen.lock * 257 / 264) <= 0.5, `The three words are one letter size: ${about} ${seen.heights}`)
-        // Desktop and Mobile stand in the top block, right under the link, in the block's side room.
+        // Desktop stand in the top block, right under the link, in the block's side room.
         assert.deepEqual(seen.block, ['fam-item is-here', 'fam-apps', 'fam-links'], `The top block holds the link, the two app buttons, then the pages: ${about}`)
-        assert.deepEqual(seen.chips.hrefs, ['/desktop/', '/mobile/'], about)
-        assert.ok(Math.abs(seen.chips.side) <= 0.5 && Math.abs(seen.chips.under - 8) <= 0.5, `Desktop and Mobile stand in the block's side room, under the link: ${about} ${JSON.stringify(seen.chips)}`)
+        assert.deepEqual(seen.chips.hrefs, ['/desktop/'], about)
+        assert.ok(Math.abs(seen.chips.side) <= 0.5 && Math.abs(seen.chips.under - 8) <= 0.5, `Desktop stand in the block's side room, under the link: ${about} ${JSON.stringify(seen.chips)}`)
         // Arca is the first product, by its own logo in the text colour, and its line stands in
         // the names' column with the label and the other lines.
         assert.deepEqual(seen.ark && [seen.ark.name, seen.ark.href, seen.ark.ink === seen.ark.text], ['arca', '/arca/', true], `Arca is the first of the products, by its logo: ${about} ${JSON.stringify(seen.ark)}`)

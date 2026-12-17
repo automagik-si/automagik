@@ -850,7 +850,7 @@ copy paths beside the group's OCR text. Other Bot relays never get upload copies
 
 History, retries, handoffs and replay confer no fresh upload authority. Offloaded images keep
 DSH's omission text and gain no copy. Native DSH routes keep DSH's own readable store path.
-Existing group OCR, remote tools and Pocket text-only input are unchanged.
+Existing group OCR and remote tools are unchanged.
 
 **Chat image tools.** On Linux and macOS, a Codex Bot at Read only or Workspace now prefers the
 app-owned `automagik-read-<hex>` or `automagik-workspace-<hex>` permission profile in its

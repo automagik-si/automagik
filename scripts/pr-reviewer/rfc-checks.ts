@@ -8,7 +8,7 @@ const longestFirst = (a: string, b: string) => b.length - a.length;
 const STATUS_VALUES = [
   'Proposed', 'Queued', 'Accepted', 'In delivery', 'Delivered', 'Proposal-only', 'Parked', 'Superseded',
 ].sort(longestFirst);
-const RELEASE_LANES = ['full', 'plugins', 'herdr', 'pocket', 'am', 'meter'] as const;
+const RELEASE_LANES = ['full', 'plugins', 'herdr', 'am', 'meter'] as const;
 
 type LaneKind = typeof RELEASE_LANES[number];
 

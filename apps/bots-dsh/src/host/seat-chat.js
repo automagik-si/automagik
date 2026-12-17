@@ -6,8 +6,7 @@
 //
 // - Only a confirmed local attach-ledger binding can open a seat. Remote picks can be listed,
 //   but wait for RFC 0022's scoped link before they can be opened.
-// - Read what exists. The rows come from the one live-chat engine (`live-chat/`, a byte-equal
-//   copy of the pack's) over the terminal's own transcript, else its screen; the status and the
+// - Read what exists. The rows come from the one live-chat engine (`live-chat/`) over the terminal's own transcript, else its screen; the status and the
 //   waiting card come from herdr-core's report and the dialog reader. No row starts, stops or
 //   restarts anything ((i), "Read, never run").
 // - Kept in memory only. Watches live while a window watches and 10 minutes after (the engine's
@@ -18,12 +17,12 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { fromWindow } from './desktop-window.js'
 import { windowEndpoint } from './extend.js'
-import { teamHomeOf } from './folders.js'
+import { automagikHomeOf, teamHomeOf } from './folders.js'
 import { createEngine } from './live-chat/engine.js'
 import { addressParts } from './live-chat/hc.js'
 import { agentOf } from './live-chat/find.js'
 import { statusOf as terminalStatusOf } from './live-chat/status.js'
-import { homeRegistryPathOf } from './shown.js'
+import { HOME_PATH } from '../shared/registry.js'
 import { heldIn } from '../shared/attach-record.js'
 import { appHomeOf, confirmPanes, readAttachLedger, readBarRegistry, seatProjectKey } from './bar-registry.js'
 import { connectCore } from './code-core.js'
@@ -355,7 +354,7 @@ function engineFor(rt) {
  * too (`read: true`).
  */
 export function install(rt, { engine: injected } = {}) {
-  const path = rt.registryPath ?? homeRegistryPathOf()
+  const path = rt.registryPath ?? join(automagikHomeOf(process.env.AUTOMAGIK_HOME), HOME_PATH)
   const options = {
     registryPath: path, teamHome: rt.home, warn: (...args) => rt.warn?.(...args),
     teamFolder: () => rt.teamFolder?.() ?? rt.defaultTeamFolder?.(),

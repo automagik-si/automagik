@@ -62,10 +62,6 @@ export async function approvalTeam(t, { provider = AGY, level = 'workspace-write
     version: 1, mainBotIds: [botId], revision: 1, rooms: {}, exchanges: [], exchangeTurns: {}, questions: {},
     bots: { [botId]: { id: botId, sessionId: id, name: 'Fixture Bot', role: '', instructions: '', createdAt: 1, model, appliedModel: model } },
   }))
-  // Let the Pocket module construct its real approval source, while occupying the socket path
-  // with a fixture-only file so the plugin starts no Pocket server.
-  mkdirSync(join(home, 'pocket'))
-  writeFileSync(join(home, 'pocket', 'chat.sock'), '')
   const presets = {
     current: () => level,
     resolve: name => ({ sandbox: name === 'auto' ? 'danger-full-access' : 'workspace-write', approval: 'ask' }),
@@ -129,20 +125,15 @@ export async function approvalTeam(t, { provider = AGY, level = 'workspace-write
       if (index !== -1) registered.splice(index, 1)
     }
   }
-  const pocketReady = Promise.withResolvers()
   t.after(async () => {
     await ctx.dispose()
     rmSync(home, { recursive: true, force: true })
   })
   applyBots(ctx, { home })
   const rt = ctx.provided.get('omniTeam')
-  rt.warn = message => {
-    if (String(message).includes('Pocket chat is off')) pocketReady.resolve()
-  }
   await rt.load()
   assert.equal(rt.chatOf(botId), id)
   assert.equal(rt.chatOwners.get(id), botId)
-  await pocketReady.promise
   rt.backgroundModel = async () => 'deepseek/fixture'
   rt.cachedBackground = () => 'deepseek/fixture'
   if (botAuto) {

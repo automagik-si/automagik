@@ -12,20 +12,17 @@
 #   scripts/release-gates.sh am-key          AM_LANE_KEY signs against am/am-keys.json (or warns)
 #   scripts/release-gates.sh meter           the meter crate's fmt, clippy and tests
 #   scripts/release-gates.sh meter-key       METER_LANE_KEY is a key meter-keys.json lists
-#   scripts/release-gates.sh pocket          Pocket's unit tests and lint
-#   scripts/release-gates.sh pocket-key      Pocket's two signing secrets are present
 #   scripts/release-gates.sh addons <dir>    the add-ons the lane carries, into <dir>
 #   scripts/release-gates.sh lane [<file>]   the "Which lane" decision: key=value into <file>
 #                                            (default: $GITHUB_OUTPUT), the human line to stdout
-#   scripts/release-gates.sh all <kind> <herdr> <pocket> <meter>
+#   scripts/release-gates.sh all <kind> <herdr> <meter>
 #                                            every gate that lane needs, in the order the workflow
 #                                            ran them, the signing-key checks included
 #
 # Every gate is a function, and `all` calls the same functions the single-gate dispatch does, so a
 # case label can never run as a command. The signing-key checks read the tree (the key lists), so a
 # re-cut runs them again on the new tip: a key-list change between attempts stops the new tip
-# before its tag. Each gate needs what its workflow step sets up (the herdr-app libraries, Rust, the
-# Android SDK); the step that runs it is still responsible for that.
+# before its tag. Each gate needs what its workflow step sets up (the herdr-app libraries or Rust).
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -54,18 +51,6 @@ uploaded_lane_asset() {
     <<< "${lane_release}" >/dev/null 2>&1
 }
 
-read_pocket_manifest() {
-  timeout --kill-after=5s 20s gh release download pocket-lane --repo "${GITHUB_REPOSITORY}" \
-    -p latest.json -O - 2>/dev/null |
-    jq -rse --arg repo "${GITHUB_REPOSITORY}" '
-      select(length == 1) | .[0] | .versionName as $version |
-      select($version | test("^3\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\z")) |
-      ($version | split(".") | map(tonumber)) as [$major, $minor, $patch] |
-      select(.versionCode == ($major * 1000000 + $minor * 1000 + $patch) and
-        .url == "https://github.com/\($repo)/releases/download/v\($version)/automagik-pocket-\($version).apk" and
-        (.sha256 | test("^[0-9a-f]{64}\\z"))) | $version' 2>/dev/null
-}
-
 # A complete download with a bad signature needs the poster's explicit replacement override.
 read_meter_version() (
   local dir
@@ -84,7 +69,7 @@ read_meter_version() (
 # it on the new tip after a merge.
 lane() {
   local out="${1:-${GITHUB_OUTPUT:?GITHUB_OUTPUT is not set}}"
-  local full last kind herdr lane_version pocket_since pocket meter_version prerelease_tags meter_since meter ships
+  local full last kind herdr meter_version prerelease_tags meter_since meter ships
   local lane_release probe_status meter_read_status=0
   local -a prereleases
   full=$(git tag --list 'v3.*.0' --sort=-v:refname | grep -E '^v3\.(0|[1-9][0-9]{0,3})\.0$' | head -1 || true)
@@ -92,23 +77,6 @@ lane() {
   kind=$(bun scripts/lane.ts kind "${full}" "${last}")
   # The herdr pack is rebuilt when herdr/ shipped something since the last release, any kind.
   herdr=$(bun scripts/lane.ts herdr "${last}")
-  # Pocket's app is rebuilt when apps/pocket/ shipped something since the build phones have: the
-  # version pocket-lane names (a prerelease never moves it, so a Pocket change in one comes
-  # again), or the last release when there is no lane yet (scripts/lane.ts pocket-since).
-  if ! lane_version=$(read_pocket_manifest) ||
-    ! git rev-parse --verify --quiet "refs/tags/v${lane_version}^{commit}" >/dev/null; then
-    lane_version=''
-  fi
-  pocket_since=$(bun scripts/lane.ts pocket-since "${last}" "${lane_version}")
-  if [[ -z "${lane_version}" ]]; then
-    probe_status=0
-    probe_lane pocket-lane >/dev/null || probe_status=$?
-    if (( probe_status != 1 )); then
-      pocket_since=''
-      echo "::notice::pocket-lane has no readable latest.json; this release rebuilds Pocket to restore it"
-    fi
-  fi
-  pocket=$(bun scripts/lane.ts pocket "${pocket_since}")
   # The meter is built when meter/usagemeter/ shipped something since the build machines have:
   # the version meter-lane names, else the newest stable release (a prerelease never moves the
   # lane and is never the base: its meter is built again by the next stable release), or every
@@ -140,14 +108,12 @@ lane() {
   {
     echo "kind=${kind}"
     echo "herdr=${herdr}"
-    echo "pocket=${pocket}"
-    echo "pocket_since=${pocket_since}"
     echo "meter=${meter}"
     echo "meter_since=${meter_since}"
     echo "ships=${ships}"
     echo "base=${full#v}"
   } >> "${out}"
-  echo "since ${full:-the start}: ${kind} release; since ${last:-the start}, the herdr pack: ${herdr}; since ${pocket_since:-the start}, Pocket: ${pocket}; since ${meter_since:-the start}, the meter: ${meter}"
+  echo "since ${full:-the start}: ${kind} release; since ${last:-the start}, the herdr pack: ${herdr}; since ${meter_since:-the start}, the meter: ${meter}"
 }
 
 # The repository's checks and the plugins' client bundles (release.yml's "The gates the release
@@ -238,36 +204,6 @@ gate_meter_key() {
   bun scripts/meter-lane.ts check-key
 }
 
-# Both Pocket flavors' unit tests and lint (release-verify.yml's Pocket gate).
-gate_pocket() (
-  cd apps/pocket/android
-  local args=(--stacktrace :app:testGithubDebugUnitTest :app:lintGithubDebug
-    :app:testPlayDebugUnitTest :app:lintPlayDebug)
-  local first status=0
-  first=$(mktemp)
-  trap 'rm -f "$first"' EXIT
-
-  ./gradlew "${args[@]}" 2>&1 | tee "$first" || status=$?
-  if [ "$status" -eq 0 ]; then
-    return 0
-  fi
-  # Match the Pocket CI retry conditions (#1675).
-  if ! grep -Eq 'Plugin .* was not found|Could not resolve|Could not GET' "$first"; then
-    return "$status"
-  fi
-  echo "resolution failed, retrying once"
-  ./gradlew "${args[@]}"
-)
-
-# Both Pocket signing secrets must be present (release.yml's "Pocket's signing key is in the
-# secrets"): names only, the values are never read here.
-gate_pocket_key() {
-  if [[ "${HAS_KEYSTORE:-}" != "true" || "${HAS_PASSWORD:-}" != "true" ]]; then
-    echo "::error::POCKET_SIGNING_KEYSTORE and POCKET_SIGNING_PASSWORD must be in this repository's secrets: a Pocket release is signed with the release key"
-    exit 1
-  fi
-}
-
 # The add-ons the lane carries, packed into <dir> (release.yml's "Pack the add-ons the lane carries").
 gate_addons() {
   bun scripts/lane.ts pack-addons "${1:-release}"
@@ -279,8 +215,7 @@ gate_addons() {
 all() {
   local kind="${1:?the lane kind}"
   local herdr="${2:?herdr yes or no}"
-  local pocket="${3:?pocket yes or no}"
-  local meter="${4:?meter yes or no}"
+  local meter="${3:?meter yes or no}"
   gate_base
   if [[ "${herdr}" == yes ]]; then
     gate_herdr
@@ -294,12 +229,8 @@ all() {
     gate_meter
     gate_meter_key
   fi
-  if [[ "${pocket}" == yes ]]; then
-    gate_pocket_key
-    gate_pocket
-  fi
   case "${kind}" in
-    herdr | pocket | am | meter) ;;
+    herdr | am | meter) ;;
     *) gate_addons release ;;
   esac
 }
@@ -315,13 +246,11 @@ case "${1:-}" in
   am-key) gate_am_key ;;
   meter) gate_meter ;;
   meter-key) gate_meter_key ;;
-  pocket) gate_pocket ;;
-  pocket-key) gate_pocket_key ;;
   addons) gate_addons "${2:-release}" ;;
   lane) lane "${2:-}" ;;
   all) all "${2:-}" "${3:-}" "${4:-}" "${5:-}" ;;
   *)
-    echo "usage: scripts/release-gates.sh base|herdr|herdr-static|herdr-imports|herdr-app|herdr-key|am|am-key|meter|meter-key|pocket|pocket-key|addons|lane|all ..." >&2
+    echo "usage: scripts/release-gates.sh base|herdr|herdr-static|herdr-imports|herdr-app|herdr-key|am|am-key|meter|meter-key|addons|lane|all ..." >&2
     exit 2
     ;;
 esac

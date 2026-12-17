@@ -1,18 +1,18 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-11-28T11:19:32.036Z",
+  "generatedAt": "2026-12-17T19:39:43.787Z",
   "modCount": 11,
-  "repositoryCount": 4,
+  "repositoryCount": 3,
   "source": "automagik-herdr",
   "mods": [
     {
-      "owner": "automagik-si",
+      "owner": "automagik-dev",
       "repo": "automagik",
-      "fullName": "automagik-si/automagik",
-      "url": "https://github.com/automagik-si/automagik",
+      "fullName": "automagik-dev/automagik",
+      "url": "https://github.com/automagik-dev/automagik",
       "defaultBranch": "dev",
       "stars": 0,
-      "pushedAt": "2026-11-28T09:15:18Z",
+      "pushedAt": "2026-12-15T22:15:59Z",
       "headCommit": "",
       "path": "herdr",
       "name": "Automagik Herdr",
@@ -136,20 +136,6 @@
           "blurb": ""
         }
       ]
-    },
-    {
-      "owner": "automagik-dev",
-      "repo": "automagik-pocket",
-      "fullName": "automagik-dev/automagik-pocket",
-      "url": "https://github.com/automagik-dev/automagik-pocket",
-      "defaultBranch": "dev",
-      "stars": 0,
-      "pushedAt": "",
-      "name": "Pocket Link",
-      "blurb": "Pair a phone with this computer so Herdr Pocket reaches its agents from anywhere. The mod, its LaunchAgent and its pairing state live in automagik-pocket and are installed by that repo, never by this pack.",
-      "license": "Apache-2.0",
-      "modNames": [],
-      "external": true
     }
   ]
 }

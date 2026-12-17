@@ -75,7 +75,7 @@ All of it in English (the rest of the pack is; there is no locale mechanism to s
 - **Origin**: installs come from the **GitHub topic search** (`herdr-mod`) — that is where a source
   is chosen. The catalog (`catalog/index.json`) only labels a mod's origin and drift; it is not an
   install source, and an entry that is a link to someone else's installer (`"external": true`,
-  e.g. Pocket Link) carries no `modNames`, no path and no install action.
+  for example, a retired mod) carries no `modNames`, no path and no install action.
 - **Drift** (`d`): shallow clone at the catalog's commit, SHA-256 both sides, skipping the files
   Herdr writes into every mod folder (`gpui-kit.d.ts`, `jsconfig.json`). Reports changed / new /
   removed counts — "differs from upstream", which is edited *or* behind.
@@ -94,9 +94,7 @@ All of it in English (the rest of the pack is; there is no locale mechanism to s
   install, update and rollback.
 - **Bulk update** (`U`) is a queue of reviews, one package at a time: nothing is applied that a
   person has not seen, because a plan can add a risk or clash with a name.
-- **Pocket Link is read-only**: the mod, its LaunchAgent and its pairing key belong to
-  `automagik-dev/automagik-pocket`. Its row refuses install, update and remove and `o` opens that
-  repo's installer; the manager never touches `mods/pocket-link`.
+- The retired bridge folder stays read-only to preserve existing pairing data.
 - **Marketplace search**: `gh api search/repositories` for the topic, else the same URL through
   `fetch` anonymously. The risk scan reads aliased imports too (`import { exec as sh }`,
   `const { exec: sh } = …`), so renaming a call does not hide it.

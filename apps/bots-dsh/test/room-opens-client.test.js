@@ -8,7 +8,6 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { build } from 'esbuild'
 import { browserFixture, mountSettings, source } from './onboarding-gate.test.js'
 import { makeColdRoom, makeHome, mountHost, settleTurn, tornAdmission, waitFor } from './room-opens.test.js'
-import { GroupSource, roomTerminalOf } from '../src/host/pocket-groups.js'
 
 const plugin = fileURLToPath(new URL('..', import.meta.url))
 const { outputFiles: [botClient] } = await build({
@@ -420,24 +419,6 @@ test('the live and cold chat keep the provider of each AUTH failure after a mode
   assert.doesNotMatch(cold.stage.textContent, /echoed the wrong key/)
 })
 
-async function groupWatch(host, room) {
-  const messages = []
-  const lines = []
-  const listeners = new Set()
-  host.rt.roomLineAdded = (owner, line) => {
-    if (owner.id === room.id) lines.push(line)
-    for (const listener of listeners) listener(owner, line)
-  }
-  const source = new GroupSource({
-    rt: host.rt, reader: { places: () => new Map(), shown: () => true, registryIdOf: () => null }, lines: listeners,
-  })
-  source.start()
-  const watch = await source.watch(roomTerminalOf(room.id), event => { messages.push(event); return true })
-  assert.equal(watch.ok, true, JSON.stringify(watch))
-  watch.started()
-  return { source, messages, lines }
-}
-
 function assertReceipt(host, id, text, other) {
   const room = host.rt.roomOf(id)
   const records = host.rt.ledger.range(`group-${id}`, 1, room.seq)
@@ -477,11 +458,8 @@ test('T5/T7 joined flow sends from real New Chat and real sidebar/composer once 
   assert.equal(ui.settings.step(), undefined)
 
   const later = await host.createRoom('Sidebar room')
-  const watch = await groupWatch(host, later)
-  tst.after(() => watch.source.close())
-  const blankSnapshot = watch.messages.find(event => event.type === 'snapshot')
-  assert.deepEqual(blankSnapshot.rows, [])
-  assert.deepEqual(watch.lines, [])
+  const lines = []
+  host.rt.roomLineAdded = (room, line) => { if (room.id === later.id) lines.push(line) }
   await ui.sync(typed.id)
   await ui.tick()
   const row = ui.selectRoom(later.id)
@@ -517,11 +495,9 @@ test('T5/T7 joined flow sends from real New Chat and real sidebar/composer once 
     assert.deepEqual(roomTurns(await host.raw(room.id)), [1, 2], 'each first real post uses its own room’s turn 2')
     assertReceipt(host, room.id, text, other)
   }
-  assert.equal(watch.lines.filter(line => line.text === 'later composer post').length, 1)
-  assert.equal(watch.messages.flatMap(event => event.rows ?? []).filter(row => row.text === 'later composer post').length, 1)
+  assert.equal(lines.filter(line => line.text === 'later composer post').length, 1)
   assert.deepEqual(host.errors, [])
   assert.ok(!ui.firstNav() || !visible(ui.firstNav(), ui.window), 'one real turn exposes no rail')
-  watch.source.close()
   await host.stop()
   const cold = await mountHost(tst, home)
   const reopened = fixture(tst, cold)

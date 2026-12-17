@@ -26,7 +26,6 @@ import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { WorkingDirectoryService } from '@deepseek-ai/dsh-working-directory'
 import { WorkspaceRegistry } from '@deepseek-ai/dsh-workspace'
 import { createRuntime } from '../index.js'
-import { DshChatSource, terminalOf } from '../src/host/pocket-chat.js'
 import { fakeContext } from './fake-ctx.js'
 import { immediate, until } from './until.js'
 
@@ -158,7 +157,6 @@ export async function bench(t, options = {}) {
   })
 
   let route
-  let racePocket
   let person = PERSON
   if (options.pinnedConnection) {
     const pinned = await pinnedConnection(ctx, home)
@@ -174,8 +172,6 @@ export async function bench(t, options = {}) {
       fetch: { register(spec) {
         if (spec.path.endsWith('/omni-ui')) {
           route = spec
-          // Channel installs between the team card and grants, where Pocket joins the race.
-          if (racePocket) ctx.on('approval/request', racePocket, { prepend: true })
         }
         return () => {}
       } },
@@ -239,31 +235,6 @@ export async function bench(t, options = {}) {
     if (request.signal?.aborted) resolve('cancelled')
     else request.signal?.addEventListener('abort', () => resolve('cancelled'), { once: true })
   }))
-  let pocket
-  if (options.pocket) {
-    const source = new DshChatSource({
-      adapter: {
-        async *follow(_id, signal) {
-          yield { type: 'snapshot', cursor: 0, records: [] }
-          if (!signal.aborted) {
-            await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }))
-          }
-        },
-        state: async () => ({ running: false }),
-        prompt() {},
-        cancel() {},
-      },
-      bots: async () => [{ id: 'a', sessionId: 'a' }],
-      writable: true,
-    })
-    racePocket = (request, next) => source.raceApproval(request,
-      options.pocketGate ? () => options.pocketGate(request, next) : next)
-    const events = []
-    const watch = await source.watch(terminalOf('a'), event => events.push(event))
-    assert.equal(watch.ok, true)
-    t.after(() => watch.close())
-    pocket = { events, answer: watch.answer }
-  }
   ctx.on('session/event', (session, event) => {
     if (event.type.startsWith('approval/') || event.type === 'tool/call') {
       ledger.push({ sessionId: session.id, ...event })
@@ -386,5 +357,5 @@ export async function bench(t, options = {}) {
   }
   return { ctx, rt, approval, presets, wd, agents, opened, home, folder, otherFolder, open, turn,
     routeTo, ledger, records, steps, request, state, cardOf, start, ask, pipeline, held, allow,
-    once, grant, replay, person, resolving, close, pocket }
+    once, grant, replay, person, resolving, close }
 }

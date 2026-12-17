@@ -44,12 +44,6 @@
     "pip-delegates-phone-dark.png": "682c6052b2726bb15a752e48da68e1f252b4af0cfcd85870a44e50fe65de4f7a",
     "pip-delegates-phone.png": "162337a80f22365fcaa9d2177f534cd0cf029eae4ffebf587b6e408926567275",
     "pip-delegates.png": "98d3934b826ce68268b99c707410cb0d00f39d3fe552503180316100785b4834",
-    "pocket-chat-dark.png": "9096b6d12a70ca15c8b72bc7430aa1e5c711fec224c41aa058881b55ec937018",
-    "pocket-chat-light.png": "ccd724df384a25b23640332348e77459ffd38cd82a6f2d7c2b55024f0ce083d1",
-    "pocket-code-dark.png": "dce71f2736091472f4c8cb0e9250c05992fb58accc40bb262caf5fd728f71fbe",
-    "pocket-code-light.png": "17c8a45d5fc58995d1073987c21223f6e84e5af4628a2d485dbb795116fe9ebb",
-    "pocket-home-dark.png": "cf260edc9a33295d7a7dafeecd3437484bce7a5a9e927c7221ebc0a3a3172eca",
-    "pocket-home-light.png": "b5d05caf8f99ce368e991195eb13caa01246f4a83f934e351f2908432e4d2bba",
     "team-step-dark.png": "f3e87a69da039ce70cd5da1e1e3f272bfe16879dd549d8e1841e597eb49cfd5e",
     "team-step.png": "5b3bad41d5489bd63a479fe0f1dabbecbe323b13d81bff075256e6877a9d4bd6",
     "wish-checks-dark.png": "da29c3eccc672abaa5b1fdc7129270370eb61d00e9b891498970972bac6fa9af",
@@ -125,32 +119,5 @@
       }
     ],
     "captureScriptSha256": "4b2fcad7eaa7b2dfd7e6bcb9223fb9f8e19d0291335ad851f8deab1403ee8f47"
-  },
-  "pocketCapture": {
-    "capturedBy": "apps/landing/capture/pocket/PocketDemoShotsTest.kt (Robolectric, steps in assets/CAPTURES.md)",
-    "checkout": "565fc59d2dd2332f23dae1682fa6db7aa94488c6",
-    "scratchOnly": "local.properties with the SDK path; pocket.updateUrl set to a closed loopback address so the updater made no request",
-    "app": {
-      "path": "apps/pocket/android",
-      "applicationId": "ai.namastex.automagik",
-      "version": "3.135.0"
-    },
-    "renderer": {
-      "robolectric": "4.14.1",
-      "graphicsMode": "NATIVE",
-      "pixelCopyRenderMode": "hardware",
-      "sdk": 35,
-      "qualifiers": "w393dp-h852dp-xxhdpi, +notnight / +night"
-    },
-    "scenario": "The real MainActivity in the app’s own interface preview (PocketViewModel.enterDemo): made-up sample machines, projects and Bots, labelled in the app as Interface preview · sample data. No machine, network or account is reached. Home, Code and the sample Bot chat, each in light and dark. Unchanged PixelCopy of the window; Robolectric draws no Android status bar.",
-    "images": [
-      "pocket-chat-dark.png",
-      "pocket-chat-light.png",
-      "pocket-code-dark.png",
-      "pocket-code-light.png",
-      "pocket-home-dark.png",
-      "pocket-home-light.png"
-    ],
-    "checkoutNote": "The same checkout as the app captures above. The Genie pet is the sheet in apps/bots-dsh/src/host/pets/genie-clay at this checkout, which the app's build bundles."
   }
 }

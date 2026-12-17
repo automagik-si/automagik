@@ -14,7 +14,6 @@ import { format } from 'node:util'
 import { runInNewContext } from 'node:vm'
 import { build } from 'esbuild'
 import { createRuntime } from '../index.js'
-import * as pocket from '../src/host/pocket-chat.js'
 import { fakeContext } from './fake-ctx.js'
 
 const record = (id, extra = {}) => ({ id, sessionId: 'chat-' + id, name: 'Bot ' + id, model: 'deepseek/chat', createdAt: 1, capabilities: [], ...extra })
@@ -444,16 +443,4 @@ test('K-G3 / PD4C-5 persists one OFF line for the D1.5 Solver and never rewrites
   assert.equal(desktop.props['data-review-guard-notice'], notice.kind)
   assert.equal(desktop.children.length, 1)
   assert.equal(desktop.children[0], text)
-  assert.equal(pocket.pocketGuardOffOf(reopened.rt, 'solver', 'group-reviewer'), undefined)
-  const source = new pocket.DshChatSource({
-    guardOffOf: (botId, sessionId) => pocket.pocketGuardOffOf(reopened.rt, botId, sessionId),
-  })
-  const entry = { botId: 'solver', sessionId: notice.sessionId, rows: [], floorSeq: 0, cursor: -1 }
-  const { rows } = await source.snapshotFor(entry)
-  assert.deepEqual(rows, [{
-    id: 'dsh:chat-solver:0#review-guard-off', at: notice.at, turn: 0,
-    source: 'session', kind: 'status', state: 'idle', msg: text,
-  }])
-  const resumed = await source.snapshotFor(entry, rows[0].id)
-  assert.deepEqual(resumed.rows, rows)
 })
