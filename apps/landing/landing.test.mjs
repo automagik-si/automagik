@@ -1014,7 +1014,7 @@ test('the family drawer, the host is Automagik: its lockup once, Desktop in the 
     const block = menu.match(/<div class="fam-here-block" data-family-here>\n([\s\S]*?)\n  <\/div>/)[1].split('\n').map(line => line.trim())
     assert.equal(block.length, 3, route)
     assert.ok(block[0].startsWith('<a class="fam-item is-here" href="/" data-family-product="Automagik"') && block[0].includes(`<span class="fam-logo">${lockup.replaceAll('alt=""', 'alt="Automagik"')}</span><span>${familyHost.line}</span>`.replace(/__FAM_LOCKUP_(CREAM|INK)_(48|64)__/g, (slot, tone, size) => `/assets/family/automagik-lockup-three-colours-${tone.toLowerCase()}-${size}.png`)) && block[0].endsWith('<span class="fam-here">You are here</span></a>'), `${route}: the top block's link`)
-    assert.equal(block[1], mark, `${route}: Desktop stand in the top block, right under the link`)
+    assert.equal(block[1], mark, `${route}: Desktop stands in the top block, right under the link`)
     assert.ok(block[2].startsWith('<ul class="fam-links" data-family-links aria-label="Sections">'), `${route}: the page list comes after them`)
     // PRODUCTS: Arca first, by its own logo (the package's file, inline, in the text colour)
     // and its own line; then the three words.
@@ -1114,7 +1114,7 @@ test('navigation: menus, footer sitemap, breadcrumb and previous/next on every p
     const drawer = family(route), footer = html.slice(html.indexOf('<footer'), html.indexOf('</footer>'))
     const group = (source, label, end) => source.slice(source.indexOf(`>${label}</`), end ? source.indexOf(`>${end}</`) : undefined)
     // Products: the full family, in one order, in the menu and the footer.
-    assert.deepEqual(hrefs(panel('products')).slice(0, productOrder.length), productOrder, route)
+    assert.deepEqual(hrefs(panel('products')), [...productOrder, '/#blocks'], route)
     assert.deepEqual(hrefs(group(footer, 'Products', 'Resources')), productOrder, route)
     // Resources and Company: the same links in the menu and the footer.
     const resources = hrefs(panel('resources')), company = hrefs(panel('company').split('</ul>')[0])

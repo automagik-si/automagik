@@ -334,7 +334,8 @@ try {
       assert.ok(state.open && state.shown, `Click opens Products: ${label}`)
       assert.equal(await expanded(cdp, 'Products'), true, `Products is announced expanded: ${label}`)
       assert.ok(state.box.left >= 0 && state.box.right <= 1440 && Math.abs(state.box.top - (header.y + header.height)) <= 2 && state.overflow === 0, `Products panel sits under the header: ${label} ${JSON.stringify(state.box)}`)
-      assert.equal(await page.locator('#menu-products .menu-item').count(), 10)
+      const products = await page.locator('#menu-products .menu-item').evaluateAll(links => links.map(link => link.getAttribute('href')))
+      assert.deepEqual(products, ['/alexandria/', '/desktop/', '/workit/', '/usagemeter/', '/omni/', '/genie/', '/cloud/', '/arca/', '/mykes/'], `Products links in order: ${label}`)
       await page.screenshot({ path: join(evidence, `menu-products-${slug}-${colorScheme}.png`) })
       await button('products').click()
       assert.ok(!(await panelState(page, 'menu-products')).open && await expanded(cdp, 'Products') === false, `A second click closes Products: ${label}`)
@@ -468,10 +469,11 @@ try {
             // Which pictures have their address: only the ones shown on this ground.
             given: [...document.querySelectorAll('.fam img[src], .fam source[srcset], .fam-world img[src]')].map(node => (node.getAttribute('src') ?? node.getAttribute('srcset')).split('/').pop()),
             waiting: document.querySelectorAll('.fam img[data-src], .fam source[data-srcset], .fam-world img[data-src]').length,
+            products: [...drawer.querySelectorAll('.fam-list .fam-item')].map(link => link.getAttribute('href')),
             rows: [...drawer.querySelectorAll('.fam-list > li')].map(row => row.innerText.trim()), here: drawer.querySelector('[data-family-here] .fam-item').textContent.trim(), hereCurrent: drawer.querySelector('[data-family-here] .fam-item').getAttribute('aria-current'),
             links: [...drawer.querySelectorAll('[data-family-links] a')].filter(link => link.getClientRects().length).map(link => link.getAttribute('href')),
             // The host is Automagik: what stands in the top block, in order; whether the Automagik
-            // row is there; where Desktop stand against the block's link; and where
+            // row is there; where Desktop stands against the block's link; and where
             // the label, Arca's line and Omni's line begin.
             block: [...drawer.querySelector('[data-family-here]').children].map(node => node.className), row: drawer.querySelectorAll('.fam-top, .fam-home').length,
             chips: (() => { const link = drawer.querySelector('[data-family-here] .fam-item').getBoundingClientRect(), first = drawer.querySelector('[data-family-here] .fam-apps .fam-chip').getBoundingClientRect(), mark = shown[0].getBoundingClientRect(); return { side: first.left - mark.left, under: first.top - link.bottom, hrefs: [...drawer.querySelectorAll('[data-family-here] .fam-apps .fam-chip')].map(chip => chip.getAttribute('href')) } })(),
@@ -489,10 +491,11 @@ try {
         assert.equal(seen.row, 0, `Automagik has no row under its own block: ${about}`)
         assert.ok(Math.abs(seen.heights[0] - seen.lock) <= 0.5, `The lockup is drawn at its row's height: ${about} ${seen.heights}`)
         assert.ok(Math.abs(seen.heights[1] - seen.lock) <= 0.5 && Math.abs(seen.heights[2] - seen.lock) <= 0.5 && Math.abs(seen.heights[3] - seen.lock * 257 / 264) <= 0.5, `The three words are one letter size: ${about} ${seen.heights}`)
-        // Desktop stand in the top block, right under the link, in the block's side room.
-        assert.deepEqual(seen.block, ['fam-item is-here', 'fam-apps', 'fam-links'], `The top block holds the link, the two app buttons, then the pages: ${about}`)
+        // Desktop stands in the top block, right under the link, in the block's side room.
+        assert.deepEqual(seen.block, ['fam-item is-here', 'fam-apps', 'fam-links'], `The top block holds the link, the Desktop button, then the pages: ${about}`)
         assert.deepEqual(seen.chips.hrefs, ['/desktop/'], about)
-        assert.ok(Math.abs(seen.chips.side) <= 0.5 && Math.abs(seen.chips.under - 8) <= 0.5, `Desktop stand in the block's side room, under the link: ${about} ${JSON.stringify(seen.chips)}`)
+        assert.deepEqual(seen.products, ['/arca/', '/omni/', '/genie/', '/mykes/'], about)
+        assert.ok(Math.abs(seen.chips.side) <= 0.5 && Math.abs(seen.chips.under - 8) <= 0.5, `Desktop stands in the block's side room, under the link: ${about} ${JSON.stringify(seen.chips)}`)
         // Arca is the first product, by its own logo in the text colour, and its line stands in
         // the names' column with the label and the other lines.
         assert.deepEqual(seen.ark && [seen.ark.name, seen.ark.href, seen.ark.ink === seen.ark.text], ['arca', '/arca/', true], `Arca is the first of the products, by its logo: ${about} ${JSON.stringify(seen.ark)}`)
