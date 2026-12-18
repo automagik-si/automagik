@@ -13,7 +13,8 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { apply, SERVICE } from '../index.js'
-import { AGENTS, isolatedSignInHintOf, launchOf, NO_BUS_ADDRESS } from '../src/host/agents.js'
+import { AGENTS, isolatedSignInHintOf, isSignInUrl, launchOf, NO_BUS_ADDRESS } from '../src/host/agents.js'
+import { isAgyOnboardingUrl } from '../src/host/agy-onboarding.js'
 import { assertGeneration } from '../src/host/cli-generations.js'
 import { CliHomes, HOME_ENV, stopRuns, trackRun } from '../src/host/cli-homes.js'
 import { CliLogins } from '../src/host/login.js'
@@ -639,7 +640,11 @@ const LOCAL_GOOGLE = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a
 const STAND_IN = drop => `#!/bin/sh
 # Automagik: hands agy's sign-in link to the app. It opens nothing and reads nothing else.
 [ "$#" -eq 1 ] || exit 0
-case "$1" in https://*) ;; *) exit 0 ;; esac
+case "$1" in
+  https://*) ;;
+  'http://127.0.0.1:'*'/onboarding?login=true&acpOnboarding=1') ;;
+  *) exit 0 ;;
+esac
 umask 077
 printf '%s\\n' "$1" >> '${drop}/links'
 exit 0
@@ -707,7 +712,8 @@ test('I10: the stand-in hands over only an https link, and the read never follow
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const script = join(dir, 'xdg-open')
   writeFileSync(script, STAND_IN(dir), { mode: 0o700 })
-  for (const args of [['http://example.com/x'], ['file:///etc/passwd'], [LOCAL_GOOGLE, 'extra'], []]) {
+  for (const args of [['http://example.com/x'], ['file:///etc/passwd'], [LOCAL_GOOGLE, 'extra'], [],
+    ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&x=1'], ['http://localhost:40997/onboarding?login=true&acpOnboarding=1']]) {
     assert.equal(spawnSync(script, args).status, 0)
   }
   assert.equal(existsSync(join(dir, 'links')), false)
@@ -722,6 +728,13 @@ test('I10: the stand-in hands over only an https link, and the read never follow
   assert.deepEqual(readSignInLinks(join(dir, 'linked')), [])
   if (spawnSync('mkfifo', [join(dir, 'fifo')]).status === 0) assert.deepEqual(readSignInLinks(join(dir, 'fifo')), [])
   assert.deepEqual(readSignInLinks(join(dir, 'missing')), [])
+  // agy 1.5.31's own local sign-in page is handed over too, exactly as agy names it.
+  const page = 'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1'
+  const pageDir = join(dir, 'page')
+  mkdirSync(pageDir)
+  writeFileSync(join(pageDir, 'xdg-open'), STAND_IN(pageDir), { mode: 0o700 })
+  assert.equal(spawnSync(join(pageDir, 'xdg-open'), [page]).status, 0)
+  assert.deepEqual(readSignInLinks(join(pageDir, 'links')), [page])
 })
 
 test('I11: on Linux, no acceptable link soon after authenticate ends the attempt as no-browser', unixOnly, async (t) => {
@@ -1273,4 +1286,61 @@ ${original}`)
     windows: [{ used: 75, label: 'Flash', window: '5h', resetAt: null }],
   })
   assert.doesNotMatch(JSON.stringify([await w.row(), w.logs, w.events]), /a@example.test|private-output|remaining_fraction/)
+})
+
+// ---- agy 1.5.31: its own local sign-in page first (2026-12-15) ---------------------------------
+// Asked to sign in over ACP, agy 1.5.31 hands its opener its own local page
+// (`http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1`, test/fixtures/agy-1.5.31-onboarding.html),
+// not Google's link; Google's link comes only once that page's "Continue with Google" calls
+// agy's Login RPC. The app presses it itself, shows only Google's link, and never the page.
+
+test('I27: agy 1.5.31 hands over its own sign-in page: the app presses Continue with Google and shows Google\'s link', unixOnly, async (t) => {
+  plant(t)
+  const w = world(t, { agentEnv: { FAKE_ACP_AUTH_LISTEN: '1', FAKE_ACP_AUTH_ONBOARDING: '1' } })
+  await w.service.refresh()
+  await w.service.signInNative(ID)
+  const row = await linked(w)
+  assert.equal(new URL(row.signInUrl).hostname, 'accounts.google.com')
+  assert.ok(isSignInUrl(SPEC, row.signInUrl))
+  assert.deepEqual(w.traces().filter(entry => entry.event === 'onboarding-login').map(entry => entry.right), [true])
+  // The local page is never shown or logged.
+  assert.doesNotMatch(JSON.stringify([await w.row(), w.logs, w.events]), /acpOnboarding|\/onboarding\?/)
+  // The paste-back still signs in.
+  await w.service.signInCallback(ID, row.signInAttempt, pasteFor(row))
+  const done = await w.signedIn()
+  assert.equal(done.signedIn, true)
+  assert.equal(done.signInError, undefined)
+  noSecret(w, JSON.stringify(done))
+})
+
+test('I28: only agy\'s exact local page is pressed; any other link handed over is neither pressed nor shown', () => {
+  for (const ok of ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1', 'http://127.0.0.1:1024/onboarding?login=true&acpOnboarding=1',
+    'http://127.0.0.1:65535/onboarding?login=true&acpOnboarding=1']) assert.equal(isAgyOnboardingUrl(ok), true, ok)
+  for (const bad of [
+    'http://localhost:40997/onboarding?login=true&acpOnboarding=1',
+    'http://[::1]:40997/onboarding?login=true&acpOnboarding=1',
+    'https://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1',
+    'http://evil.example:40997/onboarding?login=true&acpOnboarding=1',
+    'http://127.0.0.1/onboarding?login=true&acpOnboarding=1',
+    'http://127.0.0.1:80/onboarding?login=true&acpOnboarding=1',
+    'http://127.0.0.1:99999/onboarding?login=true&acpOnboarding=1',
+    'http://user@127.0.0.1:40997/onboarding?login=true&acpOnboarding=1',
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&x=1',
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1#x',
+    'http://127.0.0.1:40997/other?login=true&acpOnboarding=1',
+    'http://127.0.0.1.evil.example:40997/onboarding?login=true&acpOnboarding=1',
+    undefined, 42,
+  ]) assert.equal(isAgyOnboardingUrl(bad), false, String(bad))
+  // The page itself is never a sign-in link to show.
+  assert.equal(isSignInUrl(SPEC, 'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1'), false)
+})
+
+test('I29: no sign-in link in time writes the host log line the README promises', unixOnly, async (t) => {
+  plant(t)
+  const w = world(t, { agentEnv: { FAKE_ACP_AUTH_HOLD: '1' }, deps: { nativeSignInLinkMs: 300 } })
+  await w.service.refresh()
+  await w.service.signInNative(ID)
+  const row = await w.signedIn()
+  assert.equal(row.signInError, 'no-browser', w.logs.join('\n'))
+  assert.ok(w.logs.some(line => /^acp-dsh: sign-in to Antigravity failed: no sign-in link in time \(starting(?:, [^;]+)?; CLI (?:\S+|version unknown)\)$/.test(line)), w.logs.join('\n'))
 })

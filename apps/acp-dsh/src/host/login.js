@@ -136,7 +136,7 @@ const FAILURE_CAUSES = new Map([
  * given); `exit` is how the CLI ended when it had (`exit 1`, `SIGTERM`). Fixed words and a
  * number only.
  */
-function exitOf(exited) {
+export function exitOf(exited) {
   const code = Number.isInteger(exited?.code) ? `exit ${exited.code}` : undefined
   const signal = typeof exited?.signal === 'string' && /^SIG[A-Z0-9]{2,12}$/.test(exited.signal) ? exited.signal : undefined
   return code ?? signal

@@ -410,8 +410,9 @@ export const SIGN_IN_OPENERS = Object.freeze({ linux: 'xdg-open', darwin: 'open'
 /**
  * The stand-in for agy's browser opener during an in-app sign-in (#2048): it opens nothing and
  * only appends the one https link it is given to `<drop>/links`, for the app to read, check and
- * open itself. Shell built-ins only, so it execs nothing. Undefined when `drop` is not an
- * absolute path the single quotes can carry.
+ * open itself, or agy's own local sign-in page (agy 1.5.31, agy-onboarding.js), which the app
+ * checks again (isAgyOnboardingUrl) and never shows. Shell built-ins only, so it execs nothing.
+ * Undefined when `drop` is not an absolute path the single quotes can carry.
  * @param {string} drop the attempt's own folder
  */
 export function signInOpenerScript(drop) {
@@ -420,7 +421,11 @@ export function signInOpenerScript(drop) {
   return `#!/bin/sh
 # Automagik: hands agy's sign-in link to the app. It opens nothing and reads nothing else.
 [ "$#" -eq 1 ] || exit 0
-case "$1" in https://*) ;; *) exit 0 ;; esac
+case "$1" in
+  https://*) ;;
+  'http://127.0.0.1:'*'/onboarding?login=true&acpOnboarding=1') ;;
+  *) exit 0 ;;
+esac
 umask 077
 printf '%s\\n' "$1" >> '${drop}/links'
 exit 0

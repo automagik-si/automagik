@@ -82,6 +82,13 @@
 // the right state and one code answers 200 and signs in; any other answers 400 and it keeps
 // waiting (FAKE_ACP_AUTH_ANSWER=400 answers 400 to every GET). Each GET is traced as `callback`
 // with whether it was right, never its code. The listener closes when `authenticate` ends.
+// FAKE_ACP_AUTH_ONBOARDING=1 (with FAKE_ACP_AUTH_LISTEN=1) stands for agy 1.5.31: it first serves
+// its own local sign-in page on 127.0.0.1 (another free port) and hands the opener
+// `http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1` (test/fixtures/agy-1.5.31-onboarding.html,
+// with a fresh CSRF token, given only to a GET with no `Sec-Fetch-Mode: cors`, as agy's); only a POST of its Login RPC carrying that token in
+// `x-codeium-csrf-token` (the page's "Continue with Google") then hands the opener Google's link.
+// Each such POST is traced as `onboarding-login` with whether its token was right; the call stays
+// open until `authenticate` ends, as agy's does.
 // FAKE_ACP_AUTH_WINDOW_MS=<n> rejects `authenticate` after n ms (agy ending its own wait), and
 // FAKE_ACP_AUTH_EXIT=1 exits with 1 right after printing FAKE_ACP_AUTH_STDERR.
 // As agy (#1564, native tools off): FAKE_ACP_AGENT_VERSION answers that `agentInfo.version` at
@@ -91,7 +98,7 @@
 // `{ late: { ms, lines } }` appends more that long after the answer; no `lines` writes none;
 // `old`, `stampDaysBack`, `link` and `fifo` are described where it writes (agyLog).
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { appendFileSync, closeSync, existsSync, mkdirSync, readFileSync, readdirSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, join } from 'node:path'
@@ -542,13 +549,46 @@ const implementation = {
       const port = await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
       trace({ event: 'listen', port })
       const redirect = encodeURIComponent(`http://localhost:${port}/auth/callback`)
-      open(`https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a.apps.googleusercontent.com&redirect_uri=${redirect}`
-        + `&response_type=code&state=${state}`)
+      const google = `https://accounts.google.com/o/oauth2/v2/auth?client_id=1-a.apps.googleusercontent.com&redirect_uri=${redirect}`
+        + `&response_type=code&state=${state}`
+      // agy 1.5.31: its own local sign-in page first, Google's link only from its Login RPC.
+      let onboarding
+      if (process.env.FAKE_ACP_AUTH_ONBOARDING === '1') {
+        const csrf = randomUUID()
+        const page = readFileSync(join(import.meta.dirname, '..', 'test', 'fixtures', 'agy-1.5.31-onboarding.html'), 'utf8')
+          .replace('CSRF-TOKEN-PLACEHOLDER', csrf)
+        let opened = false
+        onboarding = createServer((req, res) => {
+          const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+          if (req.method === 'GET' && url.pathname === '/onboarding') {
+            // As agy: a script's request (`Sec-Fetch-Mode: cors`, fetch()'s) gets no token.
+            res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+            res.end(req.headers['sec-fetch-mode'] === 'cors' ? page.replace(csrf, '') : page)
+            return
+          }
+          if (req.method === 'POST' && url.pathname === '/exa.language_server_pb.LanguageServerService/Login') {
+            const right = req.headers['x-codeium-csrf-token'] === csrf
+            trace({ event: 'onboarding-login', right })
+            if (!right) { res.writeHead(403); res.end(); return }
+            if (!opened) { opened = true; open(google) }
+            // Held open, as agy's: it answers when the sign-in ends.
+            return
+          }
+          res.writeHead(404)
+          res.end()
+        })
+        const pagePort = await new Promise((resolve) => onboarding.listen(0, '127.0.0.1', () => resolve(onboarding.address().port)))
+        open(`http://127.0.0.1:${pagePort}/onboarding?login=true&acpOnboarding=1`)
+      } else {
+        open(google)
+      }
       try {
         await (ownEnd === undefined ? signedIn : Promise.race([signedIn, ownEnd]))
       } finally {
         server.closeAllConnections?.()
         server.close()
+        onboarding?.closeAllConnections?.()
+        onboarding?.close()
       }
     } else if (ownEnd !== undefined) await ownEnd
     if (process.env.FAKE_ACP_AUTH_HOLD === '1') await new Promise(() => {})

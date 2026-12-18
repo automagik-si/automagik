@@ -40,7 +40,7 @@ import { installationCliHome, installationIdentity } from './src/host/installati
 import { createIdentityReaders, IDENTITY_PROVIDERS } from './src/host/identity.js'
 import { drawImage, imageRefusal, imageSupport, MAX_IMAGE_BYTES, SIGNED_OUT, UNAVAILABLE, unsupported } from './src/host/image.js'
 import { sweepImageLeftovers } from './src/host/image-leftovers.js'
-import { CliLogins } from './src/host/login.js'
+import { CliLogins, exitOf } from './src/host/login.js'
 import { grokAccount, grokLaunch, grokSignedIn } from './src/host/grok-account.js'
 import { CREDENTIAL_ENV, URL_ENV } from './src/host/names.js'
 import { writeOmpOverlay } from './src/host/omp-overlay.js'
@@ -50,6 +50,7 @@ import { PermissionDiagnostics } from './src/host/permission-diagnostics.js'
 import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
 import { makeSignInOpener, readSignInLinks, removeSignInOpener, sweepSignInOpeners } from './src/host/sign-in-opener.js'
+import { isAgyOnboardingUrl, pressAgyOnboarding } from './src/host/agy-onboarding.js'
 import { enginesFor, PRESSURE_METHOD, pressureGuard } from './src/host/pressure.js'
 import { agyAccount, claudeQuota, compareVersions, QuotaProbes, unsupportedQuota } from './src/host/quota.js'
 import { redactorFor } from './src/host/redact.js'
@@ -1174,6 +1175,12 @@ export function apply(ctx, config = {}, {
   // number at work is announced too (`acp-dsh/login-active`): the welcome adds it to the busy
   // file, so the app's own restarts wait for an attempt to end.
   const attemptVersions = new Map()
+  // The host log line of a failed sign-in (#970), a terminal one (loginStart) or one in the app
+  // (signInNative): a fixed class, where the attempt stood, the CLI's exit and its version.
+  const failedSignInNote = (id, version, { cause, phase, exit }) => {
+    const cli = typeof version === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,32}$/.test(version) ? `CLI ${version}` : 'CLI version unknown'
+    signInNote(ctx, `sign-in to ${AGENTS[id]?.defaultName ?? id} failed: ${cause} (${phase}${exit === undefined ? '' : `, ${exit}`}; ${cli})`)
+  }
   const logins = new CliLogins({
     // The command a terminal-only sign-in names: a copy Automagik installed by its path. An
     // agent with its own home names none (null): it signs in in the app only (#2048).
@@ -1182,9 +1189,7 @@ export function apply(ctx, config = {}, {
     // the CLI's exit and its version. Never what the CLI printed, a link, a code or an account.
     onFail({ id, cause, phase, exit }) {
       // The version of the CLI the attempt started, as it was read then (`resolve` below).
-      const version = attemptVersions.get(id)
-      const cli = typeof version === 'string' && /^\d+\.\d+\.\d+[\w.+-]{0,32}$/.test(version) ? `CLI ${version}` : 'CLI version unknown'
-      signInNote(ctx, `sign-in to ${AGENTS[id]?.defaultName ?? id} failed: ${cause} (${phase}${exit === undefined ? '' : `, ${exit}`}; ${cli})`)
+      failedSignInNote(id, attemptVersions.get(id), { cause, phase, exit })
     },
     // A Switch account's start and end (#2064), for the app log: fixed words only, never an
     // account, a link or a code.
@@ -1732,9 +1737,26 @@ export function apply(ctx, config = {}, {
             // pass are not told apart: the attempt ends instead (a same-user writer, R10).
             poll = setInterval(() => {
               if (!current()) return
-              const links = new Set(readSignInLinks(opener.links).filter(line => isSignInUrl(spec, line)))
+              const handed = readSignInLinks(opener.links)
+              const links = new Set(handed.filter(line => isSignInUrl(spec, line)))
               if (links.size > 1) noBrowser('more than one sign-in link')
               else if (links.size === 1) found([...links][0])
+              else if (id === 'acp-antigravity' && attempt.onboarding === undefined) {
+                // agy 1.5.31 hands over its own local sign-in page first, and Google's link only
+                // once that page's Continue with Google is pressed (agy-onboarding.js): pressed
+                // here, once per attempt. The page is never shown, kept or logged.
+                const page = handed.find(isAgyOnboardingUrl)
+                if (page !== undefined) {
+                  attempt.onboarding = 'pressing'
+                  pressAgyOnboarding(page, { signal: controller.signal }).then(() => {
+                    if (current()) attempt.onboarding = 'pressed'
+                  }, (error) => {
+                    if (!current()) return
+                    attempt.onboarding = 'failed'
+                    warn(ctx, `agy's own sign-in page did not start Google's sign-in (${error?.word ?? 'failed'})`)
+                  })
+                }
+              }
             }, 200)
             poll.unref?.()
           } else if (platform === 'linux') {
@@ -1755,7 +1777,7 @@ export function apply(ctx, config = {}, {
           publish()
           if (platform !== 'linux') return
           linkTimer = setTimeout(() => {
-            if (attempt.url === undefined) noBrowser('agy handed no sign-in link')
+            if (attempt.url === undefined) noBrowser(attempt.onboarding === undefined ? 'agy handed no sign-in link' : 'agy handed only its own sign-in page')
           }, nativeSignInLinkMs)
           linkTimer.unref?.()
         }
@@ -1786,9 +1808,16 @@ export function apply(ctx, config = {}, {
           info(ctx, `${spec.defaultName} offers sign-in methods: ${ids.length > 0 ? ids.join(', ') : 'none'}; `
             + `sign-out over ACP: ${logout}`)
         }
+        // How the CLI ended, kept for the log line before dispose forgets it.
+        attempt.exit = exitOf(run?.exited)
         try { run?.dispose() } catch {}
         if (opener !== undefined) removeSignInOpener(opener.dir)
       }
+      // A failed attempt's host log line, as loginStart's (#970): fixed words only.
+      const failedNote = cause => failedSignInNote(id, cliDetails.get(id)?.version, {
+        cause, phase: attempt.delivered ? 'answering' : attempt.url !== undefined ? 'waiting' : 'starting',
+        ...(attempt.exit === undefined ? {} : { exit: attempt.exit }),
+      })
       // How the attempt ended, for a Bot chat that reads it by its id (loginStatus).
       const ended = (status, cause) => {
         if (disposed) return
@@ -1799,6 +1828,7 @@ export function apply(ctx, config = {}, {
         if (!disposed && attempt.noBrowser !== undefined) {
           nativeSignInErrors.set(id, 'no-browser')
           ended('failed', 'no sign-in link in time')
+          failedNote('no sign-in link in time')
           logTerminalHint(spec, id, `the browser did not open (${attempt.noBrowser})`)
           return
         }
@@ -1813,6 +1843,7 @@ export function apply(ctx, config = {}, {
           nativeSignInErrors.set(id, 'failed')
           signInEnds.set(id, attempt.end)
           ended('failed')
+          failedNote('the CLI did not confirm the sign-in')
           warn(ctx, `the sign-in to ${spec.defaultName} was not finished by agy after the address was delivered`)
           return
         }
@@ -1824,6 +1855,7 @@ export function apply(ctx, config = {}, {
           nativeSignInErrors.set(id, word)
           signInEnds.set(id, attempt.end)
           ended('failed', attempt.end === 'agent-exit' ? 'the CLI exited' : undefined)
+          failedNote(attempt.end === 'agent-exit' ? 'the CLI exited' : 'unknown')
           logTerminalHint(spec, id, `the sign-in ended (${word})`)
           return
         }
@@ -1834,6 +1866,7 @@ export function apply(ctx, config = {}, {
         await agents.get(id)?.catalog?.refresh?.()
         if (!disposed) await probe(id, { fresh: true }).catch(() => {})
         ended(signIns.get(id) === true ? 'ready' : 'failed')
+        if (!disposed && signIns.get(id) !== true) failedNote('the CLI did not confirm the sign-in')
         if (!disposed && signIns.get(id) === true) {
           // As a terminal sign-in: the Bot team applies the model the person chose.
           try {
