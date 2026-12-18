@@ -1508,6 +1508,40 @@ export function remoteControlArgs(agentKey, bot = null, run = []) {
   return ["--remote-control", String(bot.name || bot.id || "bot")];
 }
 
+// A resumed Claude session is one Remote Control session. A restart starts the new pane before
+// it ends the old one, so for a moment both run it: the new one takes it over and the old one
+// stands down. An old one ended before it stood down ends or archives the session the new one
+// now holds (Claude Code 2.1.352: "Remote Control disconnected — this session was ended or
+// archived from another device or app (code 4090)"), so the restart waits for the old pane to say
+// it stood down before ending it. These are the status lines Claude Code prints for it.
+const REMOTE_CONTROL_LINE = /\/remote-control is active|Remote Control disconnected/i;
+const REMOTE_CONTROL_RELEASED = /Remote Control disconnected/i;
+
+/**
+ * The last Remote Control status a pane's screen shows: "active", "released" (disconnected:
+ * another connection took it over, or it was ended) or null when the screen shows none.
+ */
+export function remoteControlStatus(text) {
+  const lines = typeof text === "string" ? text.split("\n") : [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!REMOTE_CONTROL_LINE.test(lines[i])) continue;
+    return REMOTE_CONTROL_RELEASED.test(lines[i]) ? "released" : "active";
+  }
+  return null;
+}
+
+/**
+ * Whether a restart must wait for the old pane to hand Remote Control over before ending it: a
+ * Claude launch that resumes the old pane's session with --remote-control, while the old pane runs
+ * Remote Control too (one of its command lines, `oldArgvs`, names it, or its screen's last status
+ * says it is active).
+ */
+export function remoteHandoverDue({ agent, mode, argv, oldArgvs = [], oldScreen = null } = {}) {
+  if (agent !== "claude" || mode !== "resume" || remoteControlFrom(argv ?? []) === null) return false;
+  const named = oldArgvs.some((words) => Array.isArray(words) && remoteControlFrom(words) !== null);
+  return named || remoteControlStatus(oldScreen) === "active";
+}
+
 // Claude Code 2.1.327's person-at-the-keyboard features (#1558): a suggested next prompt after
 // every turn, a recap when a person returns, and progress summaries of running subagents. On a
 // bot seat nobody reads them, and each call carries the seat's whole context. The launch turns

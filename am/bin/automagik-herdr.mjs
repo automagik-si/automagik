@@ -40,7 +40,7 @@ import { isHcTerminalId } from "../hcProxy.mjs";
 import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../agentPath.mjs";
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
-import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, remoteControlFrom, remoteControlProblem, resolveAgent, resumeAfterTurn, resumesById,
+import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, remoteControlFrom, remoteControlProblem, remoteControlStatus, remoteHandoverDue, resolveAgent, resumeAfterTurn, resumesById,
   AGY_DENY_PROFILE_DEFAULT, agyDenyProfileOf, agyDenyProfileProblem, agyDenySeatProblem, agyDropDenyProblem, mayRelaxAgyDeny, storedAgyPermissions,
   AGY_BRIEFINGS_DIR, promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgyBriefingTrust, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
@@ -8709,6 +8709,25 @@ async function closeUnusedLinkedSpace(spare, machine, returnTo, running) {
 /** How long Restart gives the replacement to prove itself before it gives up on it. */
 const RESTART_WAIT_MS = Number(process.env.AUTOMAGIK_HERDR_RESTART_WAIT_MS) || 30_000;
 /**
+ * How long a restart gives an old Claude pane to hand its Remote Control session to the new one
+ * (models.js remoteHandoverDue) before it ends the old pane anyway, and how often it looks.
+ */
+const RC_HANDOVER_WAIT_MS = Number(process.env.AUTOMAGIK_HERDR_RC_HANDOVER_WAIT_MS) || 45_000;
+const RC_HANDOVER_POLL_MS = Math.max(10, Math.min(1000, Math.floor(RC_HANDOVER_WAIT_MS / 10)));
+
+/**
+ * Wait until `terminal`'s screen shows its Remote Control session released (it stood down for
+ * the new pane), at most RC_HANDOVER_WAIT_MS. True once it shows that, false when it never did.
+ */
+async function waitRemoteRelease(terminal) {
+  const until = Date.now() + RC_HANDOVER_WAIT_MS;
+  for (;;) {
+    if (remoteControlStatus(await readScreenText(terminal)) === "released") return true;
+    if (Date.now() >= until) return false;
+    await sleep(RC_HANDOVER_POLL_MS);
+  }
+}
+/**
  * How long the replacement's agent must stay in front, every check, before the old pane ends:
  * an agent is in front at once and only then reads its arguments (claude --resume with a stale
  * id, --continue with no conversation, a swap to an agent that fails at startup exit in 1-3s).
@@ -12795,6 +12814,17 @@ async function restartResolved(opts, project, bot, wanted, swap, target, recover
       const ended = (await endReplacement())?.code === 0;
       throw new CliError(`${seat.terminal} didn't keep an agent in front within ${RESTART_WAIT_MS / 1000}s${ended ? ", so it was ended" : ` and couldn't be ended (hc kill ${seat.terminal})`}; `
           + `${old.address} still runs ${bot.name}, untouched.`);
+    }
+    // Remote Control (models.js remoteHandoverDue): the new pane resumed the old one's session
+    // with --remote-control, so both run one remote session until the old one stands down. Ending
+    // it before then ends or archives that session under the new pane (code 4090), so it waits
+    // for the old pane to say it stood down, bounded, and outside every lock.
+    if (remoteHandoverDue({ agent: plan.agent, mode: plan.mode, argv: plan.argv,
+      oldArgvs: [old.argv, old.foreground?.argv, oldLaunch?.argv], oldScreen: screen })) {
+      if (!await waitRemoteRelease(old.address)) {
+        say(`${old.address} didn't show it handed ${bot.name}'s Remote Control to ${seat.terminal} within ${Math.round(RC_HANDOVER_WAIT_MS / 1000)}s, `
+          + `so it is ended anyway. If ${seat.terminal} says Remote Control disconnected (code 4090), run /remote-control there.`);
+      }
     }
     // Up: the ledger moves the bot to the new terminal, under its lock.
     const created = Number.isSafeInteger(up.get?.created_ms) ? up.get.created_ms : seat.created_ms;

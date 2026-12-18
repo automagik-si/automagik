@@ -2017,6 +2017,18 @@ moves a bot off Claude Code clears it and says so. A hand-written value that isn
 `true` on another agent, is dropped with a warning when the file is read (and refused by
 `check`). `am restart <bot>` applies an edit.
 
+A resumed conversation is one Remote Control session. A restart starts the new pane before it
+ends the old one, so for a moment both run it: the new one takes it over and the old one stands
+down ("Remote Control disconnected — another connection took over this session"). An old one
+ended before it stood down ends or archives the session the new one now holds, and the new pane
+says "Remote Control disconnected — this session was ended or archived from another device or app
+(code 4090)". So when the new launch resumes the session with `--remote-control` and the old pane
+runs Remote Control (its command line names it, or its screen says it is active), the restart
+reads the old pane's screen until it says it stood down, and only then ends it. The wait is
+outside every lock and bounded (45s, `AUTOMAGIK_HERDR_RC_HANDOVER_WAIT_MS`); past it the old pane
+is ended anyway and the restart says to run `/remote-control` in the new pane if it lost the
+session. A `--fresh` restart is a new session and waits for nothing.
+
 `am show <bot>` prints `remote ctl on as <name> (<source>)` or `remote ctl off (<source>)`, and
 `show --json` carries `remoteControl`, `remoteControlSource`, `remoteControlName` and
 `pinnedRemoteControl` (what the record holds). The sources follow the permission mode's:

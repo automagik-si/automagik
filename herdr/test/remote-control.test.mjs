@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { AGENTS, launchRun, remoteControlArgs, remoteControlFrom, remoteControlProblem } from "../mods/am-sidebar/models.js";
+import { AGENTS, launchRun, remoteControlArgs, remoteControlFrom, remoteControlProblem, remoteControlStatus, remoteHandoverDue } from "../mods/am-sidebar/models.js";
 import { applyBotEdit, checkBots, parseBots } from "../mods/am-sidebar/model.js";
 import { helperPlan, restartPlan } from "../mods/am-sidebar/restart.js";
 import { workerPlan } from "../mods/am-sidebar/workers.js";
@@ -86,4 +86,31 @@ test("remote control: a hand-written bad value is dropped on read and refused by
   assert.equal(off.remoteControl, undefined, "off is the default, so it is not stored");
   const moved = applyBotEdit(raw, { ...stored, agent: "codex" }).bots[0];
   assert.equal(moved.remoteControl, undefined, "another agent has no Remote Control");
+});
+
+test("remote control: the last status line on a pane's screen says whether it still holds the session", () => {
+  const active = "  /remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_x";
+  const tookOver = "∷ Remote Control disconnected — another connection took over this session — this device is standing down (code 4090)";
+  const archived = "∷ Remote Control disconnected — this session was ended or archived from another device or app (code 4090)";
+  assert.equal(remoteControlStatus(`${active}\n❯ `), "active");
+  assert.equal(remoteControlStatus(`${active}\n${tookOver}\n❯ `), "released");
+  assert.equal(remoteControlStatus(`${tookOver}\n${archived}\n❯ `), "released");
+  // A resumed conversation shows its older stand-downs first; the last line is what holds now.
+  assert.equal(remoteControlStatus(`${tookOver}\n${archived}\n${active}\n❯ `), "active");
+  assert.equal(remoteControlStatus("❯ "), null);
+  assert.equal(remoteControlStatus(null), null);
+});
+
+test("remote control: a restart waits for a handover only when the new launch resumes the session with it and the old pane runs it", () => {
+  const argv = ["claude", "--remote-control", "Genie", "--resume", "x"];
+  const old = ["claude", "--remote-control", "Genie"];
+  assert.equal(remoteHandoverDue({ agent: "claude", mode: "resume", argv, oldArgvs: [old] }), true);
+  assert.equal(remoteHandoverDue({ agent: "claude", mode: "resume", argv, oldArgvs: [["claude"]], oldScreen: "  /remote-control is active\n❯ " }), true,
+    "one turned on with /remote-control shows it on its screen");
+  assert.equal(remoteHandoverDue({ agent: "claude", mode: "resume", argv, oldArgvs: [["claude"], null], oldScreen: "❯ " }), false,
+    "an old pane without Remote Control hands nothing over");
+  assert.equal(remoteHandoverDue({ agent: "claude", mode: "fresh", argv, oldArgvs: [old] }), false, "a new conversation is another session");
+  assert.equal(remoteHandoverDue({ agent: "claude", mode: "resume", argv: ["claude", "--resume", "x"], oldArgvs: [old] }), false,
+    "a launch without Remote Control takes nothing over");
+  assert.equal(remoteHandoverDue({ agent: "codex", mode: "resume", argv, oldArgvs: [old] }), false);
 });
