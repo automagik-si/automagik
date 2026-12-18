@@ -1,6 +1,4 @@
-// The chat engine: one per process, behind the one API both clients call (RFC 0015 delivery 3).
-// Ours. Pocket Link's chat route (delivery 4) and the Automagik window (RFC 0014 delivery 9) use
-// it; its methods mirror the route's `chat.*`.
+// The chat engine: one per process, used by the Automagik window (RFC 0015 delivery 3).
 //
 // - One projection per watched terminal (projection.js), shared by every client watching it; kept
 //   10 minutes after the last client leaves, then dropped (nothing is on disk).

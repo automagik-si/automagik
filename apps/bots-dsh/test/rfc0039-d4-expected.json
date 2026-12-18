@@ -328,10 +328,6 @@
     "tag": "P"
   },
   {
-    "name": "rfc0039 D4 R2p Pocket and the window decide the same request once [P]",
-    "tag": "P"
-  },
-  {
     "name": "rfc0039 D4 A20p folder grants stay held until the switch settles [P]",
     "tag": "P"
   },
@@ -345,10 +341,6 @@
   },
   {
     "name": "rfc0039 D4 A22i dispatch requires the frozen arguments by identity [P]",
-    "tag": "P"
-  },
-  {
-    "name": "rfc0039 D4 R2o Pocket wins after the public window claim [P]",
     "tag": "P"
   },
   {

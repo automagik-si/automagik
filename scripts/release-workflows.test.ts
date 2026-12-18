@@ -429,12 +429,6 @@ describe('the cut choosing how to publish its release', () => {
     expect(flags({ PRERELEASE: 'true', KIND: 'herdr' })).toEqual(['--prerelease', '--latest=false']);
   });
 
-  test('a pocket patch is not Latest, and a prerelease one stays a prerelease', () => {
-    expect(flags({ PRERELEASE: 'false', KIND: 'pocket' })).toEqual(['--latest=false']);
-    expect(flags({ PRERELEASE: '', KIND: 'pocket' })).toEqual(['--latest=false']);
-    expect(flags({ PRERELEASE: 'true', KIND: 'pocket' })).toEqual(['--prerelease', '--latest=false']);
-  });
-
   test('an am patch is not Latest, and a prerelease one stays a prerelease', () => {
     expect(flags({ PRERELEASE: 'false', KIND: 'am' })).toEqual(['--latest=false']);
     expect(flags({ PRERELEASE: '', KIND: 'am' })).toEqual(['--latest=false']);
@@ -672,7 +666,7 @@ describe('every release carries am (RFC 0012)', () => {
     const text = lines.join('\n');
     for (const name of ['Pack the add-ons the lane carries', 'Pack the plugins', 'Sign and post the plugin lane']) expect(ifOf(name)).toContain("steps.lane.outputs.kind != 'am'");
     expect(text).toContain("needs.cut.outputs.lane != 'am'");
-    expect(text).toContain("if: env.LANE != 'herdr' && env.LANE != 'pocket' && env.LANE != 'am'");
+    expect(text).toContain("if: env.LANE != 'herdr' && env.LANE != 'am'");
     // Wherever a herdr patch is told apart, an am patch is too.
     const herdrOnly = lines.filter(line => /kind != 'herdr'|lane != 'herdr'|LANE != 'herdr'/.test(line));
     for (const line of herdrOnly) expect(line).toMatch(/!= 'am'/);
@@ -881,13 +875,13 @@ describe('the meter lane (RFC 0017 delivery 4)', () => {
     const ifOf = (name: string) => lines[at(name) + 1]?.trim() ?? '';
     for (const name of ['Pack the add-ons the lane carries', 'Pack the plugins', 'Sign and post the plugin lane']) expect(ifOf(name)).toContain("steps.lane.outputs.kind != 'meter'");
     expect(text).toContain("needs.cut.outputs.lane != 'meter'");
-    expect(text).toContain("if: env.LANE != 'herdr' && env.LANE != 'pocket' && env.LANE != 'am' && env.LANE != 'meter'");
+    expect(text).toContain("if: env.LANE != 'herdr' && env.LANE != 'am' && env.LANE != 'meter'");
     // Wherever a herdr patch is told apart, a meter patch is too.
     const herdrOnly = lines.filter(line => /kind != 'herdr'|lane != 'herdr'|LANE != 'herdr'/.test(line));
     for (const line of herdrOnly) expect(line).toMatch(/!= 'meter'/);
     // And it is a patch: 3.N.P on the newest 3.N (release-cut.sh, where the cut decides).
     const cut = script('release-cut.sh').join('\n');
-    expect(cut).toContain('" plugins " | " herdr " | " pocket " | " am " | " meter ") bun scripts/lane.ts next-patch');
+    expect(cut).toContain('" plugins " | " herdr " | " am " | " meter ") bun scripts/lane.ts next-patch');
     expect(cut).toContain('*) bun scripts/version.ts next');
   });
 
@@ -1033,8 +1027,7 @@ printf '%s\\n' "$ships"
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  const pocket = 'apps/pocket/android/app/src/main/java/ai/namastex/automagik/PocketViewModel.kt';
-  const pocketTest = 'apps/pocket/android/app/src/test/java/ai/namastex/automagik/PocketViewModelChatTest.kt';
+  const chatTest = 'apps/bots-dsh/test/agents.test.js';
   const shipped = 'apps/bots-dsh/src/host/agents.js';
 
   test('is found as the step writes it, with the ships decision before the subjects', () => {
@@ -1046,9 +1039,9 @@ printf '%s\\n' "$ships"
     expect(script.indexOf('ships=$(bun scripts/lane.ts ships')).toBeLessThan(script.indexOf('git log --no-merges'));
   });
 
-  test('the #759 shape: a test(pocket) or a docs(...) subject whose diff ships Pocket source releases', () => {
-    for (const subject of ['test(pocket): unit-test the view-model chat wiring (#754) (#759)', 'docs(pocket): describe the view-model chat wiring']) {
-      const run = cut([{ subject, files: { [pocket]: 'package ai.namastex.automagik\n' } }]);
+  test('the #759 shape: a test(bots) or a docs(...) subject whose diff ships plugin source releases', () => {
+    for (const subject of ['test(bots): unit-test the view-model chat wiring (#754) (#759)', 'docs(bots): describe the view-model chat wiring']) {
+      const run = cut([{ subject, files: { [shipped]: 'export default {}\n' } }]);
       expect(run.status).toBe(0);
       expect(run.calls).toEqual(['scripts/lane.ts ships v3.0.0']);
       expect(run.output).toBe('release=true\n');
@@ -1058,8 +1051,8 @@ printf '%s\\n' "$ships"
 
   test('a docs-only or a test-only diff under a never-shipped path is skipped', () => {
     const cases = [
-      { subject: 'docs(pocket): explain the wiring', files: { 'docs/pocket/wiring.md': '# wiring\n' } },
-      { subject: 'test(pocket): cover the wiring', files: { [pocketTest]: 'class PocketViewModelChatTest\n' } },
+      { subject: 'docs(bots): explain the wiring', files: { 'docs/bots/wiring.md': '# wiring\n' } },
+      { subject: 'test(bots): cover the wiring', files: { [chatTest]: 'class ChatTest\n' } },
     ];
     for (const commit of cases) {
       const run = cut([commit]);
@@ -1108,7 +1101,7 @@ printf '%s\\n' "$ships"
   });
 
   test('a failed ships call stops the run instead of reading as nothing to release', () => {
-    const run = cut([{ subject: 'test(pocket): cover the wiring', files: { [pocketTest]: 'class T\n' } }], { bun: '#!/usr/bin/env bash\nexit 3\n' });
+    const run = cut([{ subject: 'test(bots): cover the wiring', files: { [chatTest]: 'class T\n' } }], { bun: '#!/usr/bin/env bash\nexit 3\n' });
     expect(run.status).toBe(3);
     expect(run.output).toBe('');
     expect(run.out).toBe('');
@@ -1450,7 +1443,7 @@ describe('the cut publishing a signed role catalog', () => {
 printf '%s\\n' "$@" > gh.log`);
       const env = {
         PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`, BUN_BIN: process.execPath,
-        VERSION: '9.9.9', SHA: sha, KIND: 'plugins', PRERELEASE: 'true', HERDR: 'no', POCKET: 'no', METER: 'no',
+        VERSION: '9.9.9', SHA: sha, KIND: 'plugins', PRERELEASE: 'true', HERDR: 'no', METER: 'no',
         GITHUB_REPOSITORY: 'owner/repo', GITHUB_OUTPUT: join(dir, 'output'),
       };
       const run = (step: string, overrides: Record<string, string> = {}) => bash(step, [], { ...env, ...overrides }, dir);
@@ -1481,7 +1474,7 @@ printf '%s\\n' "$@" > gh.log`);
   test('a patch without plugins has no role catalog in its release notes', () => {
     const gh = fakeGh();
     try {
-      const run = gh.run(runOf(lines, publish), { KIND: 'am', HERDR: 'no', POCKET: 'no', METER: 'no' });
+      const run = gh.run(runOf(lines, publish), { KIND: 'am', HERDR: 'no', METER: 'no' });
       expect(run.status).toBe(0);
       expect(gh.calls()).toHaveLength(1);
       expect(gh.calls()[0]).not.toContain(notes);

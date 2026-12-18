@@ -39,8 +39,7 @@ export const METER_KEY = "am.sidebar.meter-started";
  * default beside it. ~/.local/bin goes on PATH, after what is there and only when it is missing,
  * so usagemeter finds hc (hc exec and Herdr started from the Dock may run it without that folder). After, never before: an hc the person's PATH names first
  * stays first, the same order the CLI's realHcPath uses, so the sidebar's sync and `meter install`
- * reach the same hc. Pocket Link's bridge puts ~/.local/bin first because a LaunchAgent starts it
- * with a bare PATH, where nothing else would name hc.
+ * reach the same hc.
  */
 export const SYNC = `case ":$PATH:" in
 *":$HOME/.local/bin:"*) ;;

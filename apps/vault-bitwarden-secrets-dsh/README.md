@@ -18,7 +18,7 @@ an active Secrets Manager connection or a mapping to identify the saved item.
 Setting a fresh token for the same connection replaces its saved server and token. The
 adapter confirms the saved record before activating the replacement. With two DSH processes
 on one profile, a Clear in one does not end the other's in-memory session. That session
-ends at an explicit lock, a refused token, turning the plugin off, or quit. Remote and Pocket clients cannot change
+ends at an explicit lock, a refused token, turning the plugin off, or quit. Remote clients cannot change
 or unlock the credential. Cloud support is deferred.
 
 With `bws` 2.1.0, HTTP 401 and HTTP 400 with an `invalid_client` or `invalid_grant`

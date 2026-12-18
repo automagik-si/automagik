@@ -21,7 +21,7 @@ name: Release
 #
 #   automagik-herdr-pack-<version>.tgz    the herdr pack, when herdr/ shipped something since the
 #   automagik-herdr-pack-<version>.tgz.sha256  last release: every PACK_MODS folder of the tag's
-#                                         herdr/mods/ (never pocket-link) plus
+#                                         herdr/mods/ plus
 #                                         herdr-layout/layouts/automagik.json as layouts/automagik.json,
 #                                         and its sha256 (docs/rfcs/0011-monorepo-parts-and-releases.md)
 #
@@ -34,11 +34,6 @@ name: Release
 #   usagemeter-linux-aarch64             four binaries meter/usagemeter/part.json names, built on CI
 #   usagemeter.SHA256SUMS                from the tag (the meter jobs), and their sha256s
 #   meter.json, meter.json.sig           that build's signed pointer (scripts/meter-lane.ts)
-#
-#   automagik-pocket-<version>.apk       Pocket's phone app, when apps/pocket/ shipped something since
-#   latest.json                           the last release: the APK signed with the release key
-#                                         (POCKET_SIGNING_KEYSTORE / POCKET_SIGNING_PASSWORD) and what
-#                                         the app reads to update (versionCode, versionName, url, sha256)
 #
 # and, when it packed the herdr pack, it signs pack.json (the newest pack: its release, tarball URL
 # and sha256; ed25519, the HERDR_PACK_KEY secret, the pack's own key; the public keys are
@@ -64,9 +59,6 @@ name: Release
 # (scripts/lane.ts meterHeld). Once open, a METER_LANE_KEY that is unset or none of the listed keys
 # stops the release before the tag (scripts/meter-lane.ts check-key).
 #
-# and, when it built Pocket on a release that is not a prerelease, it replaces latest.json on the
-# rolling `pocket-lane` release, which holds nothing else and is never Latest: installed phones read
-# only that (apps/pocket/android/app/build.gradle.kts) and take the APK from its vX.Y.Z release.
 #
 # Every stable release carrying plugins.json also dispatches server-image.yml on its tag with
 # content=v<version>. The workflow token's release event starts no workflow, but workflow_dispatch
@@ -104,8 +96,7 @@ name: Release
 # plugins' alone (or moves only the pins of the add-ons the lane carries), the release is a patch,
 # v3.N.P, with the plugin tarballs and no desktop build. When everything since the last release
 # (any tag) is under herdr/, it is a herdr patch, v3.N.P with the pack alone: no plugin tarballs, no
-# new lane, no desktop build, no market listing (the plugins did not move). When it is all under
-# apps/pocket/ (or apps/pocket/ and the herdr part), it is a pocket patch the same way, with the APK.
+# new lane, no desktop build, no market listing (the plugins did not move).
 # When it is all am's (am/), it is an am patch: am alone. When it is all the meter's (meter/usagemeter/,
 # with or without am/), it is a meter patch: the meter's binaries (and am). am/ and the meter never
 # make a release more than it is otherwise (scripts/lane.ts kind).
@@ -241,8 +232,6 @@ jobs:
       sha: ${{ steps.cut.outputs.sha }}
       lane: ${{ steps.lane.outputs.kind }}
       herdr: ${{ steps.lane.outputs.herdr }}
-      pocket: ${{ steps.cut.outputs.pocket }}
-      pocket_since: ${{ steps.lane.outputs.pocket_since }}
       am_sign: ${{ steps.amkey.outputs.sign }}
       meter: ${{ steps.cut.outputs.meter }}
       meter_sign: ${{ steps.meterkey.outputs.sign }}
@@ -294,14 +283,12 @@ jobs:
         if: steps.new.outputs.release == 'true'
         env:
           VERIFIED_HERDR: ${{ needs.preflight.outputs.herdr }}
-          VERIFIED_POCKET: ${{ needs.preflight.outputs.pocket }}
           VERIFIED_METER: ${{ needs.preflight.outputs.meter }}
           HERDR: ${{ steps.lane.outputs.herdr }}
-          POCKET: ${{ steps.lane.outputs.pocket }}
           METER: ${{ steps.lane.outputs.meter }}
         run: |
           set -euo pipefail
-          for part in HERDR POCKET METER; do
+          for part in HERDR METER; do
             previous="VERIFIED_${part}"
             if [[ "${!part}" == yes && "${!previous}" != yes ]]; then
               echo "::error::The lane now requires ${part}. Rerun verification before publishing."
@@ -343,18 +330,9 @@ jobs:
           METER_LANE_KEY: ${{ vars.METER_LANE_SIGNER == 'METER_LANE_KEY_NEXT' && secrets.METER_LANE_KEY_NEXT || vars.METER_LANE_SIGNER != 'METER_LANE_KEY_NEXT' && secrets.METER_LANE_KEY || '' }}
         run: bash scripts/release-gates.sh meter-key
 
-      # Before the cut, so a release that rebuilds Pocket never goes out with an app that fails its
-      # tests or lint, nor without the key that signs it (names only: the values are never read here).
-      - name: Pocket's signing key is in the secrets
-        if: steps.new.outputs.release == 'true' && steps.lane.outputs.pocket == 'yes'
-        env:
-          HAS_KEYSTORE: ${{ secrets.POCKET_SIGNING_KEYSTORE != '' }}
-          HAS_PASSWORD: ${{ secrets.POCKET_SIGNING_PASSWORD != '' }}
-        run: bash scripts/release-gates.sh pocket-key
-
       # Before the cut, so an add-on that cannot ride the lane stops the run before any tag.
       - name: Pack the add-ons the lane carries
-        if: steps.new.outputs.release == 'true' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.new.outputs.release == 'true' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         run: bash scripts/release-gates.sh addons release
 
       - name: Version, commit and tag
@@ -366,8 +344,6 @@ jobs:
           RELEASE_CUT_DEADLINE: ${{ steps.clock.outputs.deadline }}
           KIND: ${{ steps.lane.outputs.kind }}
           HERDR: ${{ steps.lane.outputs.herdr }}
-          POCKET: ${{ steps.lane.outputs.pocket }}
-          POCKET_SINCE: ${{ steps.lane.outputs.pocket_since }}
           METER: ${{ steps.lane.outputs.meter }}
           METER_SINCE: ${{ steps.lane.outputs.meter_since }}
         run: bash scripts/release-cut.sh
@@ -398,8 +374,7 @@ jobs:
         run: |
           set -euo pipefail
           # From the tag, not the working tree, by the tag's own herdr/scripts/pack.mjs (the step am
-          # runs on a checkout too, RFC 0012): the tag's PACK_MODS (every folder of herdr/mods/ but
-          # pocket-link must be in it), layouts/automagik.json, and the layout part's part.json inside
+          # runs on a checkout too, RFC 0012): the tag's PACK_MODS and layouts/automagik.json, with the layout part’s part.json inside
           # the sidebar's folder; it checks the archive's top level is exactly PACK_MODS plus layouts.
           mkdir -p release
           tgz="automagik-herdr-pack-${VERSION}.tgz"
@@ -409,7 +384,7 @@ jobs:
           cat "release/${tgz}.sha256"
 
       - name: Pack the plugins
-        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         env:
           VERSION: ${{ steps.cut.outputs.version }}
           SHA: ${{ steps.cut.outputs.sha }}
@@ -443,7 +418,7 @@ jobs:
           (cd release && sha256sum -- * > PLUGINS.SHA256SUMS)
 
       - name: Pack the roles
-        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         env:
           VERSION: ${{ steps.cut.outputs.version }}
           SHA: ${{ steps.cut.outputs.sha }}
@@ -511,7 +486,7 @@ jobs:
           fi
 
       - name: Write the role catalog
-        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         env:
           VERSION: ${{ steps.cut.outputs.version }}
           SHA: ${{ steps.cut.outputs.sha }}
@@ -521,14 +496,14 @@ jobs:
           bun scripts/lane.ts roles-manifest "${VERSION}" "${ISSUED}" release > release/roles.json
 
       - name: Sign the role catalog
-        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         env:
           PLUGIN_LANE_KEY: ${{ secrets.PLUGIN_LANE_KEY }}
         run: |
           bun scripts/lane.ts sign release/roles.json > release/roles.json.sig
 
       - name: Check the role catalog
-        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         env:
           VERSION: ${{ steps.cut.outputs.version }}
         run: |
@@ -542,32 +517,27 @@ jobs:
           SHA: ${{ steps.cut.outputs.sha }}
           KIND: ${{ steps.lane.outputs.kind }}
           HERDR: ${{ steps.lane.outputs.herdr }}
-          POCKET: ${{ steps.cut.outputs.pocket }}
           METER: ${{ steps.cut.outputs.meter }}
         run: |
           set -euo pipefail
           notes="\`@automagik/acp-dsh\`, \`@automagik/bots-dsh\`, \`@automagik/locale-pt-br-dsh\`, \`@automagik/vault-dsh\`, \`@automagik/welcome-dsh\` for DeepSeek Harness, and the Automagik desktop app. Install the plugins from the [Automagik market](https://github.com/automagik-si/dsh-marketplace) or from an Omni's own market; \`plugins.json\` lists each tarball's integrity. \`@automagik/multiuser-dsh\` is the server image's multiuser adapter (RFC 0038) and is available as a release tarball. Bitwarden and Bitwarden Secrets Manager are available in Settings > Plugins once Vault is on. The desktop builds follow when they are done."
           [[ "${KIND}" == "herdr" ]] && notes="The Automagik Herdr pack alone (no plugins, no desktop build)."
-          [[ "${KIND}" == "pocket" ]] && notes="Automagik Pocket (no plugins, no desktop build)."
           [[ "${KIND}" == "am" ]] && notes="am, the Automagik command, alone (no plugins, no desktop build)."
           [[ "${KIND}" == "meter" ]] && notes="usagemeter, the Automagik token meter, alone (no plugins, no desktop build)."
           [[ -f release/plugins.json ]] && [[ -f release/roles.json ]] && notes="${notes} \`roles.json\` (signed, \`roles.json.sig\`) lists the official role packages."
           [[ "${HERDR}" == "yes" ]] && notes="${notes} Automagik Herdr: \`automagik-herdr-pack-${VERSION}.tgz\` (its sha256 in \`.sha256\`); install with \`curl -fsSL https://raw.githubusercontent.com/automagik-si/automagik/main/herdr/install.sh | bash\`, or run \`automagik-herdr update\`."
           notes="${notes} am: \`automagik-am-${VERSION}.tgz\` (its sha256 in \`.sha256\`); \`am update\` takes it from the signed am-lane."
           [[ "${METER}" == "yes" ]] && notes="${notes} usagemeter: \`usagemeter-darwin-arm64\`, \`usagemeter-darwin-x86_64\`, \`usagemeter-linux-x86_64\` and \`usagemeter-linux-aarch64\` follow (the meter jobs) with \`usagemeter.SHA256SUMS\` and their signed pointer, \`meter.json\` and \`meter.json.sig\`."
-          [[ "${POCKET}" == "yes" ]] && notes="${notes} Automagik Pocket: \`automagik-pocket-${VERSION}.apk\` follows (the Pocket job) with \`latest.json\`; installed phones update on their own."
           # Flags add up: a dispatched prerelease stays a prerelease whatever its kind, and only a
-          # full stable release is Latest. A plugin, herdr, pocket, am or meter patch is not Latest: the
+          # full stable release is Latest. A plugin, herdr, am or meter patch is not Latest: the
           # desktop app's builds stay on the full one.
           flags=()
           [[ "${PRERELEASE}" == "true" ]] && flags+=(--prerelease)
-          if [[ "${PRERELEASE}" == "true" || "${KIND}" == "plugins" || "${KIND}" == "herdr" || "${KIND}" == "pocket" || "${KIND}" == "am" || "${KIND}" == "meter" ]]; then
+          if [[ "${PRERELEASE}" == "true" || "${KIND}" == "plugins" || "${KIND}" == "herdr" || "${KIND}" == "am" || "${KIND}" == "meter" ]]; then
             flags+=(--latest=false)
           else
             flags+=(--latest)
           fi
-          # A pocket patch with no herdr/ change packs nothing here (its APK follows in the Pocket
-          # job): the release then starts with no file, never with a literal "release/*".
           shopt -s nullglob
           files=(release/*)
           gh release create "v${VERSION}" "${files[@]}" "${flags[@]}" \
@@ -617,9 +587,9 @@ jobs:
           # signature that do not match, or neither: both fail closed (refused, or no update yet).
           gh release upload herdr-lane herdr-lane/pack.json.sig herdr-lane/pack.json --clobber --repo "${GITHUB_REPOSITORY}"
 
-      # A herdr, pocket, am or meter patch packs no plugins: the lane stays on the release that last did.
+      # A herdr, am or meter patch packs no plugins: the lane stays on the release that last did.
       - name: Sign and post the plugin lane
-        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'pocket' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
+        if: steps.cut.outputs.version != '' && steps.lane.outputs.kind != 'herdr' && steps.lane.outputs.kind != 'am' && steps.lane.outputs.kind != 'meter'
         id: plugin_feed
         env:
           VERSION: ${{ steps.cut.outputs.version }}
@@ -753,175 +723,10 @@ jobs:
             echo "::warning::Could not dispatch server-image.yml for v${VERSION}; retry with content=v${VERSION}"
           fi
 
-  pocket:
-    name: Pocket
-    needs: cut
-    if: needs.cut.outputs.version != '' && needs.cut.outputs.pocket == 'yes'
-    runs-on: >-
-      ${{
-        (
-          vars.CI_RELEASE_LINUX_RUNNER != '' && (
-            github.event_name == 'push' ||
-            github.event_name == 'merge_group' ||
-            github.event_name == 'workflow_dispatch' ||
-            github.event_name == 'schedule' ||
-            github.event_name == 'release' ||
-            (
-              github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              !github.event.pull_request.head.repo.fork &&
-              github.event.pull_request.user.type != 'Bot' &&
-              !endsWith(github.actor, '[bot]')
-            )
-          )
-        ) && (
-          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
-          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
-          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
-        ) || 'ubuntu-24.04'
-      }}
-    timeout-minutes: 30
-    # No concurrency group: every release that rebuilt Pocket gets its APK and latest.json, never
-    # dropped for a newer run. Only the small pocket-lane job below takes turns. On vX.Y.Z this job
-    # adds only its own two files, which desktop-build.yml keeps (its asset sweep spares them).
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.cut.outputs.version }}
-      SINCE: ${{ needs.cut.outputs.pocket_since }}
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          ref: v${{ needs.cut.outputs.version }}
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: 'platforms;android-36 build-tools;35.0.0'
-
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        with:
-          bun-version: 1.4.4
-
-      # The keystore is written to the runner's temp folder for this one build and removed after it.
-      - name: Build the release APK
-        working-directory: apps/pocket/android
-        env:
-          KEYSTORE: ${{ secrets.POCKET_SIGNING_KEYSTORE }}
-          POCKET_SIGNING_PASSWORD: ${{ secrets.POCKET_SIGNING_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [ -z "$KEYSTORE" ] || [ -z "$POCKET_SIGNING_PASSWORD" ]; then
-            echo "::error::No release key in this repository's secrets: a Pocket release must be signed with it."; exit 1
-          fi
-          export POCKET_SIGNING_STORE="$RUNNER_TEMP/pocket.jks"
-          trap 'rm -f "$POCKET_SIGNING_STORE"' EXIT
-          echo "$KEYSTORE" | base64 -d > "$POCKET_SIGNING_STORE"
-          ./gradlew --stacktrace :app:assembleGithubRelease
-
-      - name: The APK and its latest.json
-        run: |
-          set -euo pipefail
-          meta=apps/pocket/android/app/build/outputs/apk/github/release/output-metadata.json
-          code=$(jq -r '.elements[0].versionCode' "$meta")
-          name=$(jq -r '.elements[0].versionName' "$meta")
-          want=$(bun scripts/version.ts code "${VERSION}")
-          [ "$name" = "$VERSION" ] || { echo "::error::the APK says ${name}, the tag says ${VERSION}"; exit 1; }
-          [ "$code" = "$want" ] || { echo "::error::the APK's versionCode is ${code}, ${VERSION} gives ${want}"; exit 1; }
-          mkdir -p pocket
-          apk="automagik-pocket-${VERSION}.apk"
-          cp apps/pocket/android/app/build/outputs/apk/github/release/app-github-release.apk "pocket/${apk}"
-          sha=$(sha256sum "pocket/${apk}" | cut -d' ' -f1)
-          # What changed in the app: the subjects that touched apps/pocket/ since the build phones have.
-          summary=$(git log --no-merges --format='%s' "${SINCE:+${SINCE}..}v${VERSION}" -- apps/pocket | grep -vE '^chore\(release\)' | head -5 | paste -sd ';' - | head -c 400 || true)
-          jq -n --argjson code "$code" --arg name "$name" --arg sha "$sha" --arg notes "$summary" \
-            --arg url "https://github.com/${GITHUB_REPOSITORY}/releases/download/v${VERSION}/${apk}" \
-            '{versionCode: $code, versionName: $name, url: $url, sha256: $sha, notes: $notes}' > pocket/latest.json
-          cat pocket/latest.json
-
-      # The APK first, latest.json after it: a reader never finds a latest.json whose APK is missing.
-      - name: Attach them to v${{ needs.cut.outputs.version }}
-        run: |
-          set -euo pipefail
-          gh release upload "v${VERSION}" "pocket/automagik-pocket-${VERSION}.apk" --repo "${GITHUB_REPOSITORY}"
-          gh release upload "v${VERSION}" pocket/latest.json --repo "${GITHUB_REPOSITORY}"
-
-  pocket-lane:
-    name: Pocket lane
-    needs: [cut, pocket]
-    # Installed phones read only this (docs/rfcs/0011-monorepo-parts-and-releases.md, "Pocket"). A
-    # prerelease run never moves it, so it never enters the group. Its tag is not v*, so no updater or
-    # tag lookup that keys on v3.N.P takes it, and it is created as a prerelease and never edited, so
-    # it is never Latest. One at a time across runs: GitHub keeps at most one job waiting in the group
-    # and drops an older waiting one for a newer, which is only ever a later release whose APK built,
-    # so the lane still ends on the newest build. It never moves to a lower versionCode either.
-    # herdr-lane (the cut job) and plugin-lane are other releases with other files.
-    if: needs.cut.outputs.version != '' && needs.cut.outputs.pocket == 'yes' && inputs.prerelease != true
-    runs-on: >-
-      ${{
-        (
-          vars.CI_RELEASE_LINUX_RUNNER != '' && (
-            github.event_name == 'push' ||
-            github.event_name == 'merge_group' ||
-            github.event_name == 'workflow_dispatch' ||
-            github.event_name == 'schedule' ||
-            github.event_name == 'release' ||
-            (
-              github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              !github.event.pull_request.head.repo.fork &&
-              github.event.pull_request.user.type != 'Bot' &&
-              !endsWith(github.actor, '[bot]')
-            )
-          )
-        ) && (
-          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
-          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
-          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
-        ) || 'ubuntu-24.04'
-      }}
-    timeout-minutes: 10
-    concurrency:
-      group: pocket-lane
-      cancel-in-progress: false
-    permissions:
-      contents: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      VERSION: ${{ needs.cut.outputs.version }}
-    steps:
-      - name: Post latest.json on pocket-lane
-        run: |
-          set -euo pipefail
-          mkdir -p pocket
-          gh release download "v${VERSION}" --repo "${GITHUB_REPOSITORY}" -p latest.json -D pocket
-          if ! gh release view pocket-lane --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
-            gh release create pocket-lane --repo "${GITHUB_REPOSITORY}" --target dev --prerelease --latest=false \
-              --title "Automagik Pocket lane" \
-              --notes "latest.json names the newest Automagik Pocket build (its APK stays on its own versioned release, with its sha256 here); installed phones read only this file. See docs/rfcs/0011-monorepo-parts-and-releases.md."
-          fi
-          current=$(gh release download pocket-lane --repo "${GITHUB_REPOSITORY}" -p latest.json -O - 2>/dev/null | jq -r '.versionCode // 0' 2>/dev/null || echo 0)
-          code=$(jq -r '.versionCode' pocket/latest.json)
-          if (( code <= ${current:-0} )); then
-            echo "pocket-lane already names versionCode ${current}, not below ${code}: left as it is"
-            exit 0
-          fi
-          gh release upload pocket-lane pocket/latest.json --clobber --repo "${GITHUB_REPOSITORY}"
-
   am-lane:
     # Every release that has am's key (check-key said sign=yes), in a job of its own: a refusal here
     # (an unreadable or unverifiable posted pointer, a lower sequence: it fails closed, as the herdr
-    # lane) fails this job alone, so the plugin lane, the app, Pocket and the listing still go out.
+    # lane) fails this job alone, so the plugin lane, the app and the listing still go out.
     # It signs the tarball the release published, checked against its .sha256 first. A posted
     # pointer that does not verify is replaced only when the run was dispatched with
     # replace_unverified_am_pointer.
@@ -1205,7 +1010,7 @@ jobs:
     # The signed pointer meter-attach put on vX.Y.Z, posted on the rolling meter-lane release by a job
     # of its own that holds no key: a refusal here (an unreadable or unverifiable posted pointer, a
     # lower sequence: it fails closed, as the am lane) fails this job alone, so the plugin lane, the
-    # app, Pocket, am-lane and the listing still go out. A prerelease never moves it, and is never
+    # app, am-lane and the listing still go out. A prerelease never moves it, and is never
     # meter-since's base, so its meter is built again by the next stable release. It posts the
     # pointer only after checking it against meter-keys.json and the binaries the release holds. A
     # posted pointer that does not verify is replaced only when the run was dispatched with
@@ -1290,8 +1095,8 @@ jobs:
   desktop:
     name: Desktop
     needs: cut
-    # A push carries no inputs, and a missing input compares equal to false. A plugin, herdr, pocket, am or meter patch has no app.
-    if: needs.cut.outputs.version != '' && needs.cut.outputs.lane != 'plugins' && needs.cut.outputs.lane != 'herdr' && needs.cut.outputs.lane != 'pocket' && needs.cut.outputs.lane != 'am' && needs.cut.outputs.lane != 'meter' && (github.event_name == 'push' || inputs.desktop != false)
+    # A push carries no inputs, and a missing input compares equal to false. A plugin, herdr, am or meter patch has no app.
+    if: needs.cut.outputs.version != '' && needs.cut.outputs.lane != 'plugins' && needs.cut.outputs.lane != 'herdr' && needs.cut.outputs.lane != 'am' && needs.cut.outputs.lane != 'meter' && (github.event_name == 'push' || inputs.desktop != false)
     uses: ./.github/workflows/desktop-build.yml
     permissions:
       contents: write
@@ -1409,9 +1214,9 @@ jobs:
         with:
           bun-version: 1.4.4
 
-      # A herdr, pocket, am or meter patch moved no plugin: the index stays on the release that last packed them.
+      # A herdr, am or meter patch moved no plugin: the index stays on the release that last packed them.
       - name: Pin the index to the release
-        if: env.LANE != 'herdr' && env.LANE != 'pocket' && env.LANE != 'am' && env.LANE != 'meter'
+        if: env.LANE != 'herdr' && env.LANE != 'am' && env.LANE != 'meter'
         run: |
           set -euo pipefail
           bun install --frozen-lockfile --ignore-scripts

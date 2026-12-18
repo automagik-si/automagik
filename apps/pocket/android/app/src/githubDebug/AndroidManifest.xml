@@ -1,4 +1,0 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Debug builds only: a build pointed at a local update server (pocket.updateUrl=http://10.0.2.2:…) may reach it. -->
-    <application android:networkSecurityConfig="@xml/network_security_config" />
-</manifest>

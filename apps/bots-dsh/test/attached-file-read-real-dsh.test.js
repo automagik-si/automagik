@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { prepareUpload } from '../../acp-dsh/src/host/upload-content.js'
 import { install } from '../src/host/shared-uploads.js'
-import { realAdmission } from './support/pocket-upload-admission.js'
+import { realAdmission } from './support/attachment-admission.js'
 
 test('a real DSH prompt receipt lets its Bot read the ACP copy and guarded store object', { timeout: 20_000 }, async t => {
   const home = await mkdtemp(join(tmpdir(), 'attached-file-read-'))

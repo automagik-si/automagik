@@ -20,7 +20,6 @@ import { install, skillPart, skillTool } from '../src/host/skill-library-call.js
 import { registerTeamTool } from '../src/host/services.js'
 import { AGY_OFF_SKILLS_NOTICE, SKILL_NOTICE } from '../src/host/skill-message.js'
 import { callerItems } from '../src/host/caller-view.js'
-import { rowsOf } from '../src/host/pocket-chat.js'
 
 const script = new URL('../../acp-dsh/dev/fake-agent.mjs', import.meta.url).pathname
 const bridgeScript = new URL('../../acp-dsh/src/host/bridge.js', import.meta.url).pathname
@@ -514,8 +513,6 @@ test('confirmed Skills deliveries reach chat activity without changing provider 
   function checkChat(session, expected) {
     const events = session.snapshotEvents()
     const records = activities(session)
-    const scope = { sessionId: session.id, turn: 0, calls: new Map() }
-    const pocket = events.flatMap(event => rowsOf(event, scope)).filter(row => row.tool === 'Skill')
     const shared = callerItems(session.id, events, undefined, {}).filter(row => row.kind === 'skill-activity')
     const hidden = callerItems(session.id, events, undefined, { [session.id]: [1, 2] })
     assert.equal(hidden.some(row => row.kind === 'skill-activity' && row.turn !== undefined), false)
@@ -523,7 +520,6 @@ test('confirmed Skills deliveries reach chat activity without changing provider 
     assert.equal(JSON.stringify(records).includes('CHECKED-ACP-BODY'), false)
     assert.equal(JSON.stringify(records).includes('Write exactly MINT-OK.'), false)
     observed.push({ records: records.map(event => event.data.name),
-      pocket: pocket.map(({ summary, input, output }) => [summary, input, output]),
       shared: shared.map(row => row.name), expected })
   }
 
@@ -616,7 +612,6 @@ test('confirmed Skills deliveries reach chat activity without changing provider 
   checkChat(session, [manual.name, skill.name])
 
   assert.deepEqual(observed, observed.map(({ expected }) => ({ expected, records: expected, shared: expected,
-    pocket: expected.map(name => [name, '', '']),
   })))
 })
 

@@ -164,10 +164,7 @@ test("the sidebar wires it: Herdr's exec and home(), 30 s after load, and nothin
   // fleet record, RFC 0026 (e)), which imports nothing.
   assert.deepEqual(readFileSync(join(ROOT, "mods", "am-sidebar", "meter.js"), "utf8").match(/^import .*$/gm).map((l) => l.replace(/^.* from /, "")), ['"./meterFleet.js";']);
   assert.doesNotMatch(readFileSync(join(ROOT, "mods", "am-sidebar", "meterFleet.js"), "utf8"), /^import /m);
-  // The pack's mods: Pocket Link (mods/pocket-link, Pocket's, never in the pack) runs its own bridge
-  // LaunchAgent, which the pack never writes. Nothing Herdr loads names launchd either; the revive
-  // login service (#939) writes its agent from the CLI, in modules main.js never imports.
-  for (const dir of readdirSync(join(ROOT, "mods")).filter((d) => d !== "pocket-link")) {
+  for (const dir of readdirSync(join(ROOT, "mods"))) {
     for (const name of closure(join(ROOT, "mods", dir), ["main.js"])) {
       assert.doesNotMatch(readFileSync(join(ROOT, "mods", dir, name), "utf8"), /Library\/LaunchAgents|launchctl/, `${dir}/${name}`);
     }

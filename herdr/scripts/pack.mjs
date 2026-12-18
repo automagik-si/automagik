@@ -7,7 +7,7 @@
 // --ref (default HEAD): the committed tree, as git archive makes it (release.yml packs the tag).
 // --worktree: the same tracked files, read from disk (a checkout's uncommitted edits included).
 // The tarball's top level is exactly the ref's PACK_MODS (mods/am-sidebar/release.js), each folder of
-// herdr/mods/ (every one but pocket-link must be listed), plus layouts/automagik.json (from
+// herdr/mods/ (every one must be listed), plus layouts/automagik.json (from
 // herdr-layout/layouts/, the layout's own top-level entry, at the same path inside it). The layout
 // part's part.json rides inside the sidebar's folder, as am-sidebar/layout/part.json: every
 // installed updater (update.mjs unsafeEntries and stagePack, back to v0.15.0) refuses any other new
@@ -21,7 +21,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 /** herdr-layout/<file> → its path in the tarball (unchanged: old updaters refuse any other). */
 export const LAYOUT_FILES = Object.freeze({ "layouts/automagik.json": "layouts/automagik.json", "part.json": "am-sidebar/layout/part.json" });
-const POCKET_LINK = "pocket-link";
 
 const git = (repo, args, opts = {}) => execFileSync("git", ["-C", repo, ...args], { encoding: "utf8", maxBuffer: 64 << 20, ...opts });
 
@@ -32,7 +31,7 @@ async function packMods(repo, ref, tmp) {
   else copyFileSync(join(repo, "herdr", "mods", "am-sidebar", "release.js"), release);
   const { PACK_MODS } = await import(pathToFileURL(release).href);
   const listed = ref ? git(repo, ["ls-tree", "--name-only", `${ref}:herdr/mods`]) : git(repo, ["ls-files", "--", "herdr/mods"]).split("\n").map((p) => p.split("/")[2] ?? "").join("\n");
-  const folders = [...new Set(listed.split("\n").filter((n) => n && n !== POCKET_LINK))].sort();
+  const folders = [...new Set(listed.split("\n").filter((n) => n))].sort();
   if (folders.join(",") !== [...PACK_MODS].sort().join(",")) {
     throw new Error(`herdr/mods/${ref ? ` at ${ref}` : ""} (${folders.join(" ")}) is not PACK_MODS (${PACK_MODS.join(" ")})`);
   }

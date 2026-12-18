@@ -144,7 +144,7 @@ change with a resync. No route is changed elsewhere.
 
 Readers of `foreground.argv` (the process in front, after `env` has exec'd the agent) see no
 prefix and are unaffected: `agentInForeground`, `unwrapKeep` on foreground, `briefing.mjs`, and
-Pocket Link's `chat/find.js`. The build's tests feed every parser above both prefix forms.
+`apps/bots-dsh/src/host/live-chat/find.js`. The build's tests feed every parser above both prefix forms.
 
 Out of scope, by design:
 
@@ -208,7 +208,7 @@ applies to `.claude.json`" (code.claude.com, "Explore the .claude directory").
 
 | Item | Why shared |
 |---|---|
-| `projects/` | Transcripts and per-folder memory, kept by folder on this Mac, not by account. Resume needs it: `--resume <id>` searches the active folder's projects. So does the chat projection: `transcriptFolder.mjs` and Pocket Link's `chat/folder-rule.js` accept only a real path inside `~/.claude/projects`, and B's transcripts resolve there through the link. |
+| `projects/` | Transcripts and per-folder memory, kept by folder on this Mac, not by account. Resume needs it: `--resume <id>` searches the active folder's projects. So does the chat projection: `transcriptFolder.mjs` and `apps/bots-dsh/src/host/live-chat/folder-rule.js` accept only a real path inside `~/.claude/projects`, and B's transcripts resolve there through the link. |
 | `file-history/` | File checkpoints, kept by session id. They go with `projects/`, so a resumed session keeps its rewind points. |
 | `settings.json` | The person's own settings on this Mac (hooks, status line, permissions). No account sync is documented. Section 5 checks it for anything that would override the switch. |
 | `CLAUDE.md` | The person's own instructions on this Mac. No account sync is documented. |

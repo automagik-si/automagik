@@ -358,8 +358,7 @@ export function install(rt) {
     // Aside answers of each Bot's current part, newest first. Not part of the
     // model-visible history; earlier parts send their cards on their own pages.
     btwCards: rt.btwView?.() ?? {},
-    // Browser holds (handoffs and takeovers) per Bot, so the phone can show
-    // the same cards the desktop toolbar shows.
+    // Browser holds (handoffs and takeovers) per Bot for the desktop toolbar.
     browserHolds: rt.browserChannel?.holdSnapshot?.() ?? {},
     // Each Bot's side chats, in creation order. The answers never join the
     // model-visible history; the side panel reads them here.
@@ -1967,8 +1966,7 @@ export function install(rt) {
             body.requestId === undefined ? undefined : { requestId: body.requestId },
           ))
         }
-        // A photo for the next `send`, one per call: a phone's link carries a few MB per
-        // message, so photos travel one by one and the message names them.
+        // Stage one photo per call, then send the message with its image IDs.
         case 'stage-image': {
           const mediaType = String(body.mediaType ?? '')
           const data = typeof body.data === 'string' ? body.data : ''
@@ -2784,7 +2782,7 @@ export function install(rt) {
             const host = request.headers.get('host')
             page = origin && origin !== 'null' ? new URL(origin) : host ? new URL(`http://${host}`) : undefined
           } catch { page = undefined }
-          // RFC 0034 Q10: Pocket and remote may approve but never unlock, so HTTPS from another host is
+          // RFC 0034 Q10: Remote users may approve but never unlock, so HTTPS from another host is
           // refused too; only the desktop's own window or a page on this computer unlocks.
           // The server gate rewrites its upstream Origin and Host to loopback.
           if (request.headers.has('x-automagik-principal') || (confirmingVaultSource && !desktopWindow)

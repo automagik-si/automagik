@@ -97,7 +97,7 @@ for (const worktree of [true, false]) {
       assert.ok(!readdirSync(join(TOP, "herdr-layout")).includes("automagik.json"));
       assert.equal(existsSync(join(ROOT, "layouts")), false);
       assert.equal(existsSync(join(ROOT, "mods", "am-sidebar", "layouts")), false);
-      assert.deepEqual(readdirSync(join(ROOT, "mods")).filter((m) => m !== "pocket-link").sort(), [...PACK_MODS].sort());
+      assert.deepEqual(readdirSync(join(ROOT, "mods")).sort(), [...PACK_MODS].sort());
     }
   });
 }

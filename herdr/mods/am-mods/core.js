@@ -3,9 +3,7 @@
 
 export const MARKET_TOPIC = "herdr-mod";
 
-// Pocket Link belongs to automagik-pocket (its mod, LaunchAgent and pairing state). This manager
-// reads its row and links to that repo's installer; it never installs, updates or removes it —
-// a delete here would destroy the pairing key in .state/.
+// A delete here would destroy the pairing key in .state/.
 export const POCKET_LINK = "pocket-link";
 /** Pocket Link under any spelling: macOS's disk is case-insensitive, so `Pocket-Link` is its folder too. */
 export const isPocketLink = (name) => String(name ?? "").toLowerCase() === POCKET_LINK;
@@ -15,7 +13,7 @@ export const MOD_NAME = /^[a-z0-9][a-z0-9-]*$/;
 const LAYOUT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/;
 const lower = (names) => new Set([...names].map((n) => String(n).toLowerCase()));
 export const POCKET_LINK_REFUSAL =
-  "Pocket Link belongs to automagik-dev/automagik-pocket: install or remove it with that installer. This row is read-only.";
+  "This retired mod is read-only to preserve existing pairing data.";
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, "-");
 const backupDir = (appHome) => `${appHome}/automagik-herdr/backup`;

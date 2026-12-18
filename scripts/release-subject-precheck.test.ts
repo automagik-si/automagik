@@ -136,8 +136,8 @@ function runStep(commits: Commit[], options: { tags?: boolean; bun?: string } = 
 const INERT_SHIPPING = [
   {
     kind: 'test(...)',
-    subject: 'test(pocket): unit-test the view-model chat wiring (#754)',
-    path: 'apps/pocket/android/app/src/main/java/ai/namastex/automagik/PocketViewModel.kt',
+    subject: 'test(bots): unit-test the chat wiring',
+    path: 'apps/bots-dsh/src/host/turns.js',
   },
   {
     kind: 'docs(...)',
@@ -161,8 +161,8 @@ const INERT_SHIPPING = [
 const INERT_ONLY = [
   {
     kind: 'test(...)',
-    subject: 'test(pocket): cover the view-model chat wiring',
-    path: 'scripts/pocket-view-model.test.ts',
+    subject: 'test(bots): cover the view-model chat wiring',
+    path: 'scripts/bot-turns.test.ts',
   },
   {
     kind: 'docs(...)',

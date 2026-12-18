@@ -488,13 +488,15 @@ async function main() {
   check(dshMounts.length === 1, 'gate must mount the DSH volume exactly once')
   check(dshMounts[0].Destination === GATE_VIEW_MOUNT && !dshMounts[0].RW,
     'gate DSH view must be mounted read-only at /dsh-view')
-  // The rest of the DSH volume stays out of the gate's reach: Pocket's chat socket exists in
-  // DSH, and the gate (the same uid 1000) can neither see nor connect to it, nor read the key.
-  await docker(['exec', name, '/bin/bash', '-c', 'test -S /data/bots/pocket/chat.sock'])
+  // Both volumes can contain an image-seeded bots directory. Only the disposable DSH
+  // volume has this marker, which must stay invisible to the gate even with the same uid.
+  await docker(['exec', name, '/nodejs/bin/node', '--input-type=module', '-e', `
+    import fs from 'node:fs'
+    fs.writeFileSync('/data/bots/.smoke-dsh-only', 'DSH', { flag: 'wx', mode: 0o600 })
+  `])
   await docker(['exec', gateName, '/nodejs/bin/node', '--input-type=module', '-e', String.raw`
     import assert from 'node:assert/strict'
     import fs from 'node:fs'
-    import net from 'node:net'
     assert.throws(() => fs.lstatSync('/dsh/dsh'), { code: 'ENOENT' })
     if (fs.existsSync('/dsh')) assert.deepEqual(fs.readdirSync('/dsh'), [])
     // DSH's health check rewrites profile-state.json through a temp file and a rename, so one
@@ -513,14 +515,7 @@ async function main() {
     }
     for (const root of ['/dsh', '/dsh/dsh', '${GATE_VIEW_MOUNT}', '/data', '/data/dsh']) {
       assert.throws(() => fs.readFileSync(root + '/.credentials.yaml'), { code: 'ENOENT' })
-      await new Promise((resolve, reject) => {
-        const socket = net.connect(root + '/bots/pocket/chat.sock')
-        socket.on('connect', () => {
-          socket.destroy()
-          reject(new Error('gate reached the Pocket chat socket'))
-        })
-        socket.on('error', error => error.code === 'ENOENT' ? resolve() : reject(error))
-      })
+      assert.throws(() => fs.lstatSync(root + '/bots/.smoke-dsh-only'), { code: 'ENOENT' })
     }
   `])
   check(gateConfig.Mounts.some(m => m.Name === gateVolume && m.Destination === '/data' && m.RW), 'gate has no separate writable store')

@@ -11,18 +11,18 @@
 # The release workflow sets RELEASE_CUT_ATTEMPTS=1. Its successor gates the new tip outside
 # the publication lock. Direct callers can still use the bounded in-process retry below.
 #
-# A merge can also change the lane (a herdr or Pocket change during a plugins cut, say). This run
+# A merge can also change the lane (a herdr change during a plugins cut, say). This run
 # gated and would publish the old lane, so a re-decided lane that differs steps aside as before: the
 # queued run for that merge builds the part this one did not. The notice says so either way, and
 # after the bounded attempts -- a dev that keeps moving -- the run steps aside cleanly with the last
 # attempt's version and no tag.
 #
-# Environment (the lane's decision): KIND, HERDR, POCKET, POCKET_SINCE, METER, METER_SINCE.
+# Environment (the lane's decision): KIND, HERDR, METER, METER_SINCE.
 # GITHUB_OUTPUT receives the version, SHA and effective build flags after a successful push.
 #   RELEASE_CUT_ATTEMPTS  whole attempts, default 3 (1 turns the retry off)
 #   RELEASE_CUT_STARTED   first attempt's start in epoch seconds, default script start
 #   RELEASE_CUT_DEADLINE  optional retry deadline in epoch seconds
-#   RELEASE_CUT_POINTER_WAIT  seconds to wait for the Pocket and meter posts across all attempts, default 300
+#   RELEASE_CUT_POINTER_WAIT  seconds to wait for the meter post across all attempts, default 300
 #   RELEASE_CUT_POINTER_POLL  seconds between pointer reads, default 15
 #   RELEASE_GATES         the gates command, default "bash scripts/release-gates.sh" (a test's own)
 set -euo pipefail
@@ -35,7 +35,7 @@ fi
 attempt_started=$((10#${attempt_started}))
 
 deadline=''
-if [[ -v RELEASE_CUT_DEADLINE ]]; then
+if [[ -n "${RELEASE_CUT_DEADLINE+x}" ]]; then
   if [[ ! "${RELEASE_CUT_DEADLINE}" =~ ^[0-9]+$ ]]; then
     echo "::error::RELEASE_CUT_DEADLINE must be an epoch timestamp in seconds" >&2
     exit 1
@@ -59,7 +59,7 @@ pointer_poll=$((10#${pointer_poll}))
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 cd "${root}"
 
-: "${KIND:?the lane kind}" "${HERDR:?}" "${POCKET:?}" "${METER:?}" "${GITHUB_OUTPUT:?}"
+: "${KIND:?the lane kind}" "${HERDR:?}" "${METER:?}" "${GITHUB_OUTPUT:?}"
 
 attempts="${RELEASE_CUT_ATTEMPTS:-3}"
 read -r -a gates_cmd <<< "${RELEASE_GATES:-bash scripts/release-gates.sh}"
@@ -67,9 +67,9 @@ read -r -a gates_cmd <<< "${RELEASE_GATES:-bash scripts/release-gates.sh}"
 # The version this run cuts, from the tags as they are now. A retry deletes the tag its last attempt
 # made (the push that would have sent it was refused), so the same version is computed again.
 next_version() {
-  # A plugin, herdr, Pocket, am or meter patch is 3.N.P; only a full release is 3.N.0.
+  # A plugin, herdr, am or meter patch is 3.N.P; only a full release is 3.N.0.
   case " ${KIND} " in
-    " plugins " | " herdr " | " pocket " | " am " | " meter ") bun scripts/lane.ts next-patch ;;
+    " plugins " | " herdr " | " am " | " meter ") bun scripts/lane.ts next-patch ;;
     *) bun scripts/version.ts next ;;
   esac
 }
@@ -80,7 +80,6 @@ lane_value() {
 
 baseline_pattern='^v3\.(0|[1-9][0-9]{0,3})\.(0|[1-9][0-9]{0,3})$'
 # Allow five minutes beyond the build, attach and post jobs' timeouts.
-pocket_post_window=2700
 meter_post_window=3300
 scratch=$(mktemp -d)
 trap 'rm -rf "${scratch}"' EXIT
@@ -103,28 +102,13 @@ read_release() {
   return 1
 }
 
-read_lane_pointer() {
-  local part="$1" asset="$2" field="$3" end="${4:-}"
+read_meter_pointer() {
+  local end="${1:-}"
   local version_pattern='^"3\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})"$'
-  read_release "${end}" release download "${part}-lane" --repo "${GITHUB_REPOSITORY}" -p "${asset}" -O - || return 1
+  read_release "${end}" release download meter-lane --repo "${GITHUB_REPOSITORY}" -p meter.json -O - || return 1
   # Keep the JSON quotes so command substitution cannot strip newlines from the version.
-  pointer_version=$(jq -cse --arg field "${field}" --arg part "${part}" --arg repo "${GITHUB_REPOSITORY}" '
-    select(length == 1) | .[0] | .[$field] as $version |
-    if $part == "pocket" then
-      select($version | test("^3\\.(0|[1-9][0-9]{0,2})\\.(0|[1-9][0-9]{0,2})\\z")) |
-      ($version | split(".") | map(tonumber)) as [$major, $minor, $patch] |
-      select(.versionCode == ($major * 1000000 + $minor * 1000 + $patch) and
-        .url == "https://github.com/\($repo)/releases/download/v\($version)/automagik-pocket-\($version).apk" and
-        (.sha256 | test("^[0-9a-f]{64}\\z")))
-    else . end | $version' <<< "${gh_response}" 2>/dev/null) || return 1
+  pointer_version=$(jq -cse 'select(length == 1) | .[0].version' <<< "${gh_response}" 2>/dev/null) || return 1
   [[ "${pointer_version}" =~ ${version_pattern} ]]
-}
-
-read_part_pointer() {
-  case "$1" in
-    meter) read_lane_pointer meter meter.json version "${2:-}" ;;
-    pocket) read_lane_pointer pocket latest.json versionName "${2:-}" ;;
-  esac
 }
 
 read_meter_pair() {
@@ -151,52 +135,23 @@ after_baseline() {
 
 # A pointer must name a local tag and a published stable release whose build covers this checkout.
 coverage_checks() {
-  local part="$1" since="$2" tag="$3" end="${4:-}" ships
+  local since="$1" tag="$2" end="${3:-}" ships
   after_baseline "${tag}" "${since}" || return 1
   git rev-parse --verify --quiet "refs/tags/${tag}^{commit}" >/dev/null || return 1
   read_release "${end}" api "repos/${GITHUB_REPOSITORY}/releases/tags/${tag}" || return 1
   jq -se --arg tag "${tag}" 'length == 1 and (.[0] |
     .tag_name == $tag and .draft == false and .prerelease == false and
     (.published_at | fromdateiso8601 | type == "number"))' <<< "${gh_response}" >/dev/null 2>&1 || return 1
-  ships=$(bun scripts/lane.ts "${part}" "${tag}") && [[ "${ships}" == no ]]
-}
-
-# Both parts share the same release lookups, including failures.
-candidate_view() {
-  local tag="$1"
-  if [[ ! -v 'views[$tag]' ]]; then
-    views[${tag}]=''
-    if read_release "${wait_end}" release view "${tag}" --repo "${GITHUB_REPOSITORY}" \
-        --json tagName,isDraft,isPrerelease,publishedAt,assets; then
-      views[${tag}]=${gh_response}
-    fi
-  fi
-  [[ -n "${views[${tag}]}" ]]
-}
-
-candidate_body() {
-  local tag="$1" note="$2"
-  if [[ ! -v 'bodies[$tag]' ]]; then
-    bodies[${tag}]=''
-    if read_release "${wait_end}" release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json body; then
-      bodies[${tag}]=${gh_response}
-    fi
-  fi
-  [[ -n "${bodies[${tag}]}" ]] &&
-    jq -se --arg note "${note}" 'length == 1 and (.[0].body | contains($note))' \
-      <<< "${bodies[${tag}]}" >/dev/null 2>&1
+  ships=$(bun scripts/lane.ts meter "${tag}") && [[ "${ships}" == no ]]
 }
 
 find_pending_post() {
-  local part="$1" old="$2" since="$3" label="$4"
-  local tag published window asset manifest note now end reason ships
-  case "${part}" in
-    meter) window=${meter_post_window}; asset=meter.json; manifest=meter.json.sig ;;
-    pocket) window=${pocket_post_window}; manifest=latest.json ;;
-  esac
-  for tag in "${recent_tags[@]}"; do
-    if ! { tag_after "${tag}" "${old}" && after_baseline "${tag}" "${since}"; }; then break; fi
-    candidate_view "${tag}" || break
+  local tag published now end reason ships window=${meter_post_window}
+  local note="usagemeter: \`usagemeter-darwin-arm64\`"
+  while IFS= read -r tag; do
+    if ! { tag_after "${tag}" "${observed}" && after_baseline "${tag}" "${meter_since}"; }; then break; fi
+    read_release "${wait_end}" release view "${tag}" --repo "${GITHUB_REPOSITORY}" \
+      --json tagName,isDraft,isPrerelease,publishedAt,assets || break
     # A valid draft, prerelease or unpublished release can be passed over. A bad view ends the search.
     published=$(jq -rse --arg tag "${tag}" '
       select(length == 1) | .[0] |
@@ -204,31 +159,28 @@ find_pending_post() {
         (.isPrerelease | type == "boolean") and has("publishedAt") and
         (.assets | type == "array") and all(.assets[]; type == "object")) |
       if .isDraft or .isPrerelease or .publishedAt == null then "unpublished"
-      else .publishedAt | fromdateiso8601 end' <<< "${views[${tag}]}" 2>/dev/null) || break
+      else .publishedAt | fromdateiso8601 end' <<< "${gh_response}" 2>/dev/null) || break
     [[ "${published}" != unpublished ]] || continue
-    if [[ "${part}" == pocket ]]; then asset="automagik-pocket-${tag#v}.apk"; fi
     end=${wait_end}
-    reason="carries its ${label} build"
-    if ! jq -e --arg asset "${asset}" --arg manifest "${manifest}" '
+    reason="carries its meter build"
+    if ! jq -e '
       def uploaded($name): any(.assets[]; .name == $name and .state == "uploaded" and
         (.size | type == "number" and . > 0));
-      uploaded($asset) and uploaded($manifest)' <<< "${views[${tag}]}" >/dev/null 2>&1; then
+      uploaded("meter.json") and uploaded("meter.json.sig")' <<< "${gh_response}" >/dev/null 2>&1; then
       now=$(date +%s)
       (( now >= published && now - published < window )) || break
-      case "${part}" in
-        meter) note="usagemeter: \`usagemeter-darwin-arm64\`" ;;
-        pocket) note="\`${asset}\` follows" ;;
-      esac
-      candidate_body "${tag}" "${note}" || break
+      read_release "${wait_end}" release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json body || break
+      jq -se --arg note "${note}" 'length == 1 and (.[0].body | contains($note))' \
+        <<< "${gh_response}" >/dev/null 2>&1 || break
       if (( published + window < end )); then end=$((published + window)); fi
-      reason="is still building its ${label} build"
+      reason="is still building its meter build"
     fi
-    if ! { ships=$(bun scripts/lane.ts "${part}" "${tag}") && [[ "${ships}" == no ]]; }; then break; fi
-    candidates[${part}]=${tag}
-    post_ends[${part}]=${end}
-    post_reasons[${part}]=${reason}
+    if ! { ships=$(bun scripts/lane.ts meter "${tag}") && [[ "${ships}" == no ]]; }; then break; fi
+    candidate=${tag}
+    post_end=${end}
+    post_reason=${reason}
     break
-  done
+  done < <(git tag --list 'v3.*' --sort=-v:refname | grep -E "${baseline_pattern}" | sed -n '1,3p')
 }
 
 poll_delay() {
@@ -241,56 +193,28 @@ poll_delay() {
   sleep "${delay}"
 }
 
-poll_pending_posts() {
-  local part old tag now next_end end
-  local -A started=()
-  now=$(date +%s)
-  for part in meter pocket; do
-    end=${post_ends[${part}]:-0}
-    has_wait_time "${end}" || continue
-    started[${part}]=${now}
-    echo "::notice::${candidates[${part}]} ${post_reasons[${part}]} but ${part}-lane still names ${observed[${part}]};" \
-      "waiting up to $((end - now))s for its post"
-  done
+poll_pending_post() {
+  local old="${observed}" started
+  has_wait_time "${post_end}" || return 0
+  started=$(date +%s)
+  echo "::notice::${candidate} ${post_reason} but meter-lane still names ${old};" \
+    "waiting up to $((post_end - started))s for its post"
 
-  while [[ "${rate_limited}" == no ]]; do
-    now=$(date +%s)
-    next_end=0
-    for part in meter pocket; do
-      end=${post_ends[${part}]:-0}
-      if ! { [[ -v 'started[$part]' ]] && (( end - now >= 26 )); }; then continue; fi
-      if (( next_end == 0 || end < next_end )); then next_end=${end}; fi
-    done
-    if ! { (( next_end > 0 )) && poll_delay "${next_end}"; }; then break; fi
-
-    for part in meter pocket; do
-      end=${post_ends[${part}]:-0}
-      if ! { [[ -v 'started[$part]' ]] && has_wait_time "${end}"; }; then continue; fi
-      polled[${part}]=yes
-      if [[ "${part}" == meter ]]; then
-        read_meter_pair "${end}" || continue
-        tag=${pair_tag}
-      else
-        read_part_pointer pocket "${end}" || continue
-        tag="v${pointer_version:1:-1}"
-      fi
-      old=${observed[${part}]}
-      tag_after "${tag}" "${old}" || continue
-      observed[${part}]=${tag}
-      if ! tag_after "${candidates[${part}]}" "${tag}" ||
-        coverage_checks "${part}" "${baselines[${part}]}" "${tag}" "${end}"; then
-        echo "::notice::${part}-lane now names ${tag}"
-        post_ends[${part}]=0
-      fi
-    done
+  while poll_delay "${post_end}"; do
+    has_wait_time "${post_end}" || break
+    polled=yes
+    read_meter_pair "${post_end}" || continue
+    tag_after "${pair_tag}" "${observed}" || continue
+    observed=${pair_tag}
+    if ! tag_after "${candidate}" "${observed}" ||
+      coverage_checks "${meter_since}" "${observed}" "${post_end}"; then
+      echo "::notice::meter-lane now names ${observed}"
+      break
+    fi
   done
-
-  now=$(date +%s)
-  for part in meter pocket; do
-    [[ -v 'started[$part]' && "${observed[${part}]}" == "${old_tags[${part}]}" ]] || continue
-    echo "::notice::${part}-lane still names ${old_tags[${part}]} after $((now - started[$part]))s;" \
-      "keeping the ${labels[${part}]} build"
-  done
+  if [[ "${observed}" == "${old}" ]]; then
+    echo "::notice::meter-lane still names ${old} after $(( $(date +%s) - started ))s; keeping the meter build"
+  fi
 }
 
 account_wait() {
@@ -305,7 +229,7 @@ retry_meter_pair() {
   started=$(date +%s)
   while poll_delay "${wait_end}"; do
     if read_meter_pair "${wait_end}"; then
-      if [[ "${pair_tag}" == "${tag}" ]] || coverage_checks meter "${since}" "${pair_tag}" "${wait_end}"; then
+      if [[ "${pair_tag}" == "${tag}" ]] || coverage_checks "${since}" "${pair_tag}" "${wait_end}"; then
         status=0
       fi
       break
@@ -316,50 +240,37 @@ retry_meter_pair() {
 }
 
 build_is_covered() {
-  local part="$1" since="$2" tag="$3" started status
-  coverage_checks "${part}" "${since}" "${tag}" || return 1
-  if (( pointer_wait_elapsed > 0 )) && [[ ! -v 'polled[$part]' ]]; then
+  local since="$1" tag="$2" started status
+  coverage_checks "${since}" "${tag}" || return 1
+  if (( pointer_wait_elapsed > 0 )) && [[ "${polled}" == no ]]; then
     # Check again before skipping a build whose pointer was read before the wait.
     started=$(date +%s)
     status=1
-    if read_part_pointer "${part}" "${wait_end}"; then
-      tag="v${pointer_version:1:-1}"
-      if coverage_checks "${part}" "${since}" "${tag}" "${wait_end}"; then status=0; fi
+    if read_meter_pointer "${wait_end}"; then
+      tag="v${pointer_version:1:${#pointer_version}-2}"
+      if coverage_checks "${since}" "${tag}" "${wait_end}"; then status=0; fi
     fi
     account_wait "${started}"
     (( status == 0 )) || return 1
   fi
-  if [[ "${part}" == meter ]]; then
-    # The verified pair can come from a newer post than the observation that led us here.
-    if read_meter_pair; then
-      [[ "${pair_tag}" == "${tag}" ]] || coverage_checks meter "${since}" "${pair_tag}" || return 1
-    else
-      retry_meter_pair "${since}" "${tag}" || return 1
-    fi
-    tag=${pair_tag}
+  # The verified pair can come from a newer post than the observation that led us here.
+  if read_meter_pair; then
+    [[ "${pair_tag}" == "${tag}" ]] || coverage_checks "${since}" "${pair_tag}" || return 1
+  else
+    retry_meter_pair "${since}" "${tag}" || return 1
   fi
-  echo "::notice::${part}-lane advanced to ${tag} and covers this checkout; skipping the ${part} build for this attempt"
+  echo "::notice::meter-lane advanced to ${pair_tag} and covers this checkout; skipping the meter build for this attempt"
 }
 
 # A post can outlast the wait. A stable tag without build evidence can hide an older post, and
-# more than three intervening drafts or prereleases exhaust discovery. A stale meter that did
-# not trigger a wait can still post while Pocket is polling.
-recheck_builds() {
-  local part remaining cap wait_end=0 started rate_limited=no
-  local gh_response pointer_version pair_tag
-  local -a recent_tags
-  local -A old_tags=() observed=() views=() bodies=() polled=()
-  local -A candidates=() post_ends=() post_reasons=()
-  local -A labels=([meter]=meter [pocket]=Pocket)
-  local -A baselines=([meter]="${meter_since}" [pocket]="${pocket_since}")
-  [[ -n "${GITHUB_REPOSITORY:-}" ]] || return 0
-  for part in meter pocket; do
-    if ! { [[ "${!part}" == yes ]] && read_part_pointer "${part}" && [[ "${KIND}" != "${part}" ]]; }; then
-      continue
-    fi
-    observed[${part}]="v${pointer_version:1:-1}"
-    old_tags[${part}]=${observed[${part}]}
-  done
+# more than three intervening drafts or prereleases exhaust discovery.
+recheck_meter() {
+  local remaining cap wait_end=0 started rate_limited=no
+  local gh_response pointer_version pair_tag observed candidate post_reason post_end=0 polled=no
+  [[ -n "${GITHUB_REPOSITORY:-}" && "${meter}" == yes ]] || return 0
+  read_meter_pointer || return 0
+  [[ "${KIND}" != meter ]] || return 0
+  observed="v${pointer_version:1:${#pointer_version}-2}"
 
   started=$(date +%s)
   cap=${pointer_wait}
@@ -369,27 +280,17 @@ recheck_builds() {
     if (( remaining < cap )); then cap=${remaining}; fi
   fi
   if [[ "${PRERELEASE:-}" != true && "${rate_limited}" == no ]] &&
-    (( ${#observed[@]} > 0 && cap >= pointer_poll && cap >= 26 )); then
+    (( cap >= pointer_poll && cap >= 26 )); then
     wait_end=$((started + cap))
-    mapfile -t recent_tags < <(git tag --list 'v3.*' --sort=-v:refname |
-      grep -E "${baseline_pattern}" | sed -n '1,3p')
-    for part in meter pocket; do
-      [[ -v 'observed[$part]' ]] || continue
-      find_pending_post "${part}" "${observed[${part}]}" "${baselines[${part}]}" "${labels[${part}]}"
-    done
-    poll_pending_posts
+    find_pending_post
+    poll_pending_post
     account_wait "${started}"
   fi
-
-  for part in meter pocket; do
-    [[ "${rate_limited}" == no && -v 'observed[$part]' ]] || continue
-    if build_is_covered "${part}" "${baselines[${part}]}" "${observed[${part}]}"; then
-      printf -v "${part}" '%s' no
-    fi
-  done
+  if [[ "${rate_limited}" == no ]] && build_is_covered "${meter_since}" "${observed}"; then
+    meter=no
+  fi
 }
 
-pocket_since="${POCKET_SINCE-unknown}"
 meter_since="${METER_SINCE-unknown}"
 version=''
 longest_duration=0
@@ -417,13 +318,11 @@ for (( attempt = 1; attempt <= attempts; attempt++ )); do
     fi
     if [[ "$(lane_value kind "${lane_file}")" != "${KIND}" ||
       "$(lane_value herdr "${lane_file}")" != "${HERDR}" ||
-      "$(lane_value pocket "${lane_file}")" != "${POCKET}" ||
       "$(lane_value meter "${lane_file}")" != "${METER}" ]]; then
       rm -f "${lane_file}"
       echo "::notice::dev moved on while this run cut v${previous} and changed the lane, so the run for the newer merge releases these changes too"
       exit 0
     fi
-    pocket_since=$(lane_value pocket_since "${lane_file}")
     meter_since=$(lane_value meter_since "${lane_file}")
     rm -f "${lane_file}"
     echo "::notice::dev moved on while this run cut v${previous}; re-cutting on the new tip (attempt ${attempt} of ${attempts})"
@@ -433,15 +332,14 @@ for (( attempt = 1; attempt <= attempts; attempt++ )); do
     (
       recheck_output=$(mktemp)
       trap 'rm -f "${recheck_output}"' EXIT
-      GITHUB_OUTPUT="${recheck_output}" "${gates_cmd[@]}" all "${KIND}" "${HERDR}" "${POCKET}" "${METER}"
+      GITHUB_OUTPUT="${recheck_output}" "${gates_cmd[@]}" all "${KIND}" "${HERDR}" "${METER}"
     )
   fi
 
   # Start each attempt with its gate inputs. A rejected push discards this checkout's decision.
-  pocket="${POCKET}"
   meter="${METER}"
   pointer_wait_elapsed=0
-  recheck_builds
+  recheck_meter
 
   version=$(next_version)
   bun scripts/version.ts set "${version}"
@@ -470,7 +368,6 @@ for (( attempt = 1; attempt <= attempts; attempt++ )); do
     {
       echo "version=${version}"
       echo "sha=$(git rev-parse HEAD)"
-      echo "pocket=${pocket}"
       echo "meter=${meter}"
     } >> "${GITHUB_OUTPUT}"
     exit 0

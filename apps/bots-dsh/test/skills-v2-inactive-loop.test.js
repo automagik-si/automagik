@@ -11,7 +11,6 @@ import { AcpAdapter } from '../../acp-dsh/src/host/adapter.js'
 import { Backchannel } from '../../acp-dsh/src/host/backchannel.js'
 import { createRuntime } from '../index.js'
 import { install as installParts } from '../src/host/parts.js'
-import { rowsOf } from '../src/host/pocket-chat.js'
 import { install, skillTool } from '../src/host/skill-library-call.js'
 import { chatPersonParts, SKILL_NOTICE } from '../src/host/skill-message.js'
 import { install as installClock } from '../src/host/time-context.js'
@@ -110,8 +109,8 @@ async function fixture(t, provider, { clock = false } = {}) {
     return target.session.snapshotEvents().slice(from)
   }
   const turn = (...inputs) => turnFor(agent, ...inputs)
-  const visibleNotices = records => records.flatMap(event => rowsOf(event, { sessionId: agent.id, calls: new Map() }))
-    .filter(row => row.state === 'notice')
+  const visibleNotices = records => records.filter(event => event.type === 'user/message' && event.data.source?.kind === SKILL_NOTICE)
+    .map(event => ({ msg: event.data.content[0].text }))
   return { active, agent, adapter, approvals, executions, requests, events, turn, turnFor, visibleNotices, attachment, filePath,
     rt, secondAgent: () => harness.create('bot-b', { provider, model: 'default' }, { cwd: dir }),
   }

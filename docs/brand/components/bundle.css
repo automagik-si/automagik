@@ -205,11 +205,6 @@ html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip){interactivity:in
 .constellation .arc{fill:none;stroke:color-mix(in srgb,var(--ring) 45%,transparent);stroke-width:2;stroke-dasharray:4 7}
 .window{position:relative;border-radius:18px;overflow:hidden;background:var(--paper);border:1px solid var(--line-2);box-shadow:var(--shadow-window)}
 .window img{width:100%}
-/* A plain phone frame around the unchanged capture; --pw (its width) scales bezel and corners. */
-.phone{--pw:300px;position:relative;flex:none;width:var(--pw);padding:calc(var(--pw)*.1) calc(var(--pw)*.03) calc(var(--pw)*.03);border-radius:calc(var(--pw)*.153);background:#141118;box-shadow:inset 0 0 0 1.5px #3b3442,0 2px 0 rgba(0,0,0,.25),0 40px 70px -30px rgba(40,24,52,.65)}
-.phone::before{content:"";position:absolute;top:calc(var(--pw)*.037);left:50%;width:calc(var(--pw)*.21);height:calc(var(--pw)*.033);margin-left:calc(var(--pw)*-.105);border-radius:999px;background:#2b2531;box-shadow:inset 0 0 0 1px #3b3442}
-.phone img{width:100%;border-radius:calc(var(--pw)*.033) calc(var(--pw)*.033) calc(var(--pw)*.123) calc(var(--pw)*.123)}
-.faces{width:min(100%,504px)}
 @keyframes float{0%,100%{transform:translateY(0) rotate(var(--tilt,0deg))}50%{transform:translateY(-10px) rotate(var(--tilt,0deg))}}
 
 /* Home hero: the stage, the headline, the team on the real app */
@@ -241,15 +236,12 @@ html:has(.sheet:popover-open) :is(.top,main,.site-footer,.skip){interactivity:in
 .tile-copy{position:relative;z-index:2;padding:clamp(24px,2.6vw,36px)}
 .product-card .tile-tag{font:var(--weight-title) .72rem/1.5 var(--head);letter-spacing:.16em;text-transform:uppercase;color:var(--ring);margin:0 0 10px;max-width:none}
 .tile-art{position:relative;min-width:0}
-[data-block="desktop"]{grid-column:span 4;display:flex;flex-direction:column;background:linear-gradient(160deg,var(--paper) 40%,color-mix(in srgb,var(--st-lilac) 55%,var(--paper)))}
+[data-block="desktop"]{grid-column:span 6;display:flex;flex-direction:column;background:linear-gradient(160deg,var(--paper) 40%,color-mix(in srgb,var(--st-lilac) 55%,var(--paper)))}
 [data-block="desktop"] .tile-copy{padding-bottom:8px}
 [data-block="desktop"] .tile-copy p{max-width:52ch}
 [data-block="desktop"] .tile-art{flex:1;min-height:380px;margin:20px -1px -1px clamp(24px,2.6vw,36px);border-radius:16px 0 var(--radius) 0;border-right:0;border-bottom:0;box-shadow:-20px 20px 60px -30px rgba(60,48,73,.45)}
 [data-block="desktop"] .tile-art picture{display:contents}
 [data-block="desktop"] .tile-art img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:left top}
-[data-block="mobile"]{grid-column:span 2;display:flex;flex-direction:column;background:var(--tile-lilac)}
-[data-block="mobile"] .tile-art{flex:1;display:flex;justify-content:center;align-items:flex-end;padding:0 24px}
-.tile-phone.phone{--pw:216px;margin-bottom:clamp(24px,2.6vw,36px)}
 [data-block="omni"]{grid-column:span 3;display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);align-items:center;background:var(--tile-cyan)}
 h1 .product-logo{display:block;width:auto;height:min(128px,10.4vw);object-fit:contain;object-position:left}
 .center h1 .product-logo{margin-inline:auto;object-position:center}
@@ -338,8 +330,6 @@ h1 .product-logo{display:block;width:auto;height:min(128px,10.4vw);object-fit:co
 .stage-frame::before{content:"";position:absolute;inset:clamp(40px,6vw,90px) var(--gutter) -1px;border-radius:36px 36px 0 0;background:var(--st-stage);z-index:-2}
 .stage-frame .constellation{inset:clamp(40px,6vw,90px) auto auto var(--gutter);width:calc(100% - 2 * var(--gutter));height:calc(100% - clamp(40px,6vw,90px));border-radius:36px 36px 0 0}
 .wide-window{margin-inline:auto;max-width:1040px;width:calc(100% - 2 * clamp(12px,4vw,56px))}
-.hero-phone.phone{--pw:300px;margin-bottom:-120px;align-self:center}
-.mobile-hero .hero-visual{justify-content:flex-end;padding-bottom:0}
 .omni-visual{background:radial-gradient(90% 80% at 50% 40%,color-mix(in srgb,var(--st-cyan) 55%,var(--paper)),var(--tile-cyan) 70%)}
 .hero-omni{width:clamp(170px,22vw,260px);filter:drop-shadow(0 24px 30px rgba(20,60,80,.32));animation:float 8s ease-in-out infinite}
 .genie-visual{background:radial-gradient(90% 80% at 55% 35%,var(--plum-2),var(--plum) 70%)}
@@ -374,17 +364,6 @@ h1 .product-logo{display:block;width:auto;height:min(128px,10.4vw);object-fit:co
 .steps{counter-reset:step;display:grid;gap:14px}
 .steps li{counter-increment:step;position:relative;min-height:32px;padding:4px 0 0 46px;color:color-mix(in srgb,var(--text) 86%,transparent)}
 .steps li::before{content:counter(step);position:absolute;left:0;top:0;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;background:var(--st-lilac);color:var(--st-lilac-ink);font:var(--weight-title) .9rem/1 var(--head);box-shadow:var(--st-clay)}
-
-/* Mobile: the phone screens, then pairing */
-.close{display:grid;grid-template-columns:minmax(0,.86fr) minmax(0,1.14fr);gap:clamp(28px,5vw,72px);align-items:center;padding-block:clamp(48px,6vw,96px) clamp(20px,3vw,40px)}
-.close-phones{position:relative;display:flex;justify-content:center;align-items:flex-start;gap:clamp(14px,2.6vw,32px);padding:clamp(28px,4vw,48px) clamp(12px,3vw,32px) clamp(28px,4vw,48px);border-radius:36px;background:var(--tile-lilac)}
-.close-phone.phone{--pw:clamp(150px,19vw,236px)}
-.close-phone+.close-phone{margin-top:clamp(28px,4.4vw,64px)}
-.pair{padding-top:clamp(20px,3vw,40px)}
-.pair-card{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,.9fr);gap:clamp(24px,5vw,72px);align-items:center;padding:clamp(24px,4vw,56px);border-radius:var(--radius);background:var(--raised);border:1px solid var(--line)}
-.pair-card h2{font-size:clamp(1.5rem,1.1rem + 1.2vw,2.1rem);margin-bottom:24px}
-.pair-notes{padding-left:clamp(0px,4vw,48px);border-left:1px solid var(--line)}
-.pair-free{font:var(--weight-strong) 1.1rem/1.4 var(--head);letter-spacing:-.01em}
 
 /* Omni */
 .omni-story{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.8fr);gap:clamp(28px,5vw,72px);align-items:center}
@@ -499,9 +478,6 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .menu-list{grid-template-columns:repeat(3,minmax(0,1fr))}
   [data-block="cloud"] .tile-copy{grid-template-columns:minmax(0,1fr)}
   [data-block="cloud"] .detail-link{grid-column:1;grid-row:auto;justify-self:start;margin-top:18px}
-  [data-block="desktop"]{grid-column:span 6}
-  [data-block="mobile"]{grid-column:span 6;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,.8fr);min-height:340px}
-  [data-block="mobile"] .tile-art{align-items:flex-end}
   [data-block="omni"],[data-block="genie"]{grid-column:span 3;grid-template-columns:1fr}
   [data-block="omni"] .tile-art,[data-block="genie"] .tile-art{padding-bottom:24px}
 }
@@ -514,8 +490,7 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .footer-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .footer-brand{grid-column:1/-1}
   [data-block="cloud"],[data-block="arca"]{grid-column:span 6}
-  .split,.pair-card,.close,.omni-story,.made,.kit,.form-section{grid-template-columns:minmax(0,1fr)}
-  .pair-notes{padding:24px 0 0;border-left:0;border-top:1px solid var(--line)}
+  .split,.omni-story,.made,.kit,.form-section{grid-template-columns:minmax(0,1fr)}
   .form-intro{position:static}
   .film-still{justify-self:start}
   .install-grid,.principles{grid-template-columns:minmax(0,1fr)}
@@ -540,11 +515,9 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .bubble::after{bottom:14px;width:12px;height:12px}
   .bento{gap:14px}
   .product-card,[data-block]{grid-column:1/-1 !important}
-  [data-block="desktop"],[data-block="mobile"],[data-block="omni"],[data-block="genie"],[data-block="cloud"]{display:flex;flex-direction:column;min-height:0}
+  [data-block="desktop"],[data-block="omni"],[data-block="genie"],[data-block="cloud"]{display:flex;flex-direction:column;min-height:0}
   [data-block="desktop"] .tile-art{flex:none;min-height:0;margin:8px -1px -1px 24px;height:264px}
   [data-block="desktop"] .tile-art img{width:640px;max-width:none;height:auto;object-fit:fill}
-  [data-block="mobile"] .tile-art{padding-top:4px}
-  .tile-phone.phone{--pw:220px;margin-bottom:28px}
   [data-block="omni"] .tile-art,[data-block="genie"] .tile-art{order:-1;padding:28px 0 0}
   .tile-omni{width:150px}
   .tile-genie{width:136px;margin-top:0}
@@ -554,17 +527,12 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .made{padding-top:24px}
   .film-still{width:min(300px,72%)}
   .hero-visual{min-height:300px;border-radius:28px}
-  .hero-phone.phone{--pw:240px;margin-bottom:-150px}
-  .close-phone.phone{--pw:42vw}
-  .close-phones{padding-inline:8px;gap:3vw;border-radius:28px}
-  .mobile-hero .hero-visual{height:380px}
   .stage-frame::before{border-radius:24px 24px 0 0;inset-inline:calc(var(--gutter) - 8px)}
   .stage-frame .constellation{border-radius:24px 24px 0 0;left:calc(var(--gutter) - 8px);width:calc(100% - 2 * var(--gutter) + 16px)}
   .wide-window{width:calc(100% - 16px);border-radius:12px}
   .field-row{grid-template-columns:minmax(0,1fr)}
   .hero .actions .button{flex:1 1 100%}
   .get-row{display:grid;grid-auto-columns:minmax(0,1fr);width:100%;gap:4px;padding:6px}
-  .mobile-hero .get-row{width:auto;display:inline-grid;grid-auto-columns:minmax(0,88px)}
   .get-chip{min-height:80px;padding-inline:2px;font-size:.78rem}
   .way-list>li{grid-template-columns:auto minmax(0,1fr)}
   .way-list .detail-link{grid-column:2}
@@ -662,11 +630,11 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
   .bubble{transform-origin:0 100%;animation:pop .5s 1.35s cubic-bezier(.3,1.5,.5,1) backwards}
   .constellation{animation:drift 26s ease-in-out infinite alternate}
   /* Cards answer the pointer. */
-  .tile-omni,.tile-genie,.tile-pet,.tile-phone{transition:scale .5s cubic-bezier(.2,.7,.2,1)}
-  .bento .product-card:hover :is(.tile-omni,.tile-genie,.tile-pet,.tile-phone){scale:1.05}
+  .tile-omni,.tile-genie,.tile-pet{transition:scale .5s cubic-bezier(.2,.7,.2,1)}
+  .bento .product-card:hover :is(.tile-omni,.tile-genie,.tile-pet){scale:1.05}
   @supports (animation-timeline:view()){
     /* Sections and cards rise into place as they come onto the screen; neighbours follow in turn. */
-    :is(.section-heading,.bento>.product-card,.also,.open-copy,.made-copy,.film-still,.way-list,.principles>article,.install-grid>article,.flow-steps>li,.close-copy,.close-phones,.pair-card,.story-copy,.story-art,.canvas-card,.wide-window,.genie-faces,.more-title,.more-list>li,.pager){animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 240px}
+    :is(.section-heading,.bento>.product-card,.also,.open-copy,.made-copy,.film-still,.way-list,.principles>article,.install-grid>article,.flow-steps>li,.story-copy,.story-art,.canvas-card,.wide-window,.genie-faces,.more-title,.more-list>li,.pager){animation:rise linear both;animation-timeline:view();animation-range:entry 0% entry 240px}
     :is(.bento>.product-card,.principles>article):nth-child(2n),:is(.install-grid>article,.flow-steps>li,.more-list>li):nth-child(2){animation-range:entry 60px entry 300px}
     :is(.flow-steps>li,.more-list>li):nth-child(3){animation-range:entry 110px entry 350px}
     .more-list>li:nth-child(4){animation-range:entry 150px entry 390px}
@@ -675,7 +643,6 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
     .bento>.product-card{view-timeline:--card block}
     .tile-omni,.tile-pet{animation:sway linear both;animation-timeline:--card;animation-range:cover}
     .tile-genie{animation:sway-back linear both;animation-timeline:--card;animation-range:cover}
-    .tile-phone{animation:climb linear both;animation-timeline:--card;animation-range:cover}
     [data-block="desktop"] .tile-art{animation:settle linear both;animation-timeline:--card;animation-range:entry 0% cover 45%}
     /* The home's stage as the page leaves it: the cast peeks higher, the bubble lifts away,
        the dots fall behind. */
@@ -697,7 +664,6 @@ input:focus,textarea:focus,select:focus{outline:0;border-color:var(--ring);box-s
 @keyframes rise{from{opacity:0;translate:0 40px}}
 @keyframes sway{from{translate:0 16px;rotate:-7deg}to{translate:0 -16px;rotate:7deg}}
 @keyframes sway-back{from{translate:0 16px;rotate:6deg}to{translate:0 -14px;rotate:-6deg}}
-@keyframes climb{from{translate:0 34px}to{translate:0 -10px}}
 @keyframes settle{from{translate:0 36px}}
 @keyframes peek-genie{to{translate:0 calc(4% - 2.4vw)}}
 @keyframes peek-omni{to{translate:0 calc(17% - 3.3vw)}}

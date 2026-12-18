@@ -14,7 +14,7 @@ import { basename, join } from 'node:path'
 import { relaunchArgs } from './relaunch-args.js'
 
 export const RELEASES_URL = 'https://api.github.com/repos/automagik-si/automagik/releases?per_page=100'
-// The updater reads the release list newest first. A plugin, herdr or Pocket patch is a release
+// The updater reads the release list newest first. A plugin, herdr or meter patch is a release
 // too, and only a full release carries a desktop feed: a quiet stretch puts the newest feed past
 // the first page. Follow GitHub's Link next page until the list ends or this cap, so an older
 // feed is never invisible. A normal check stops at the page that holds the running release

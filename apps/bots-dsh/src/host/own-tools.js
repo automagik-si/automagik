@@ -14,7 +14,7 @@ import {
   OWN_TOOLS_AGENTS, OWN_TOOLS_DENY_TEXT, OWN_TOOLS_MODEL_TEXT, addsAcpToolDeny, deniesAcpTool,
 } from '../shared/own-tools.js'
 
-// Tagged so a caller (Pocket's settings) can tell this refusal from the rest.
+// Tagged so a caller can tell this refusal from the rest.
 const ownToolsRefusal = text => Object.assign(refusal(text), { ownTools: true })
 
 export function install(rt) {

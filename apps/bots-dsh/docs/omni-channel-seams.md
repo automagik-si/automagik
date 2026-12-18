@@ -78,7 +78,7 @@ External channel bridge plugins (such as `@automagik/omni-channels-dsh`) should 
   1. Render native buttons where the channel platform supports them (`<kind>:<id>:<choice>` callback payloads).
   2. Accept bare numeric replies (`1`, `1 3` for multi-select) targeting the newest open non-privacy card in that chat, while passing through out-of-range numbers or mismatched counts as ordinary chat messages.
   3. For multi-field `show_view` forms on buttonless channels, issue a short monotonic card code (`!card V<n>`) with numbered `<index>: <value>` field prompts, and require Bot `@mention` in groups so bare codes never hijack group conversation.
-- **In-place settlement**: Track in-flight card deliveries (`inFlightCards`); when a card settles on Desktop, Pocket, or another surface (`onApproval('settled')` or disappearance from `state.questions` / `state.views`), edit the sent channel message in place (`— <answer>`) and remove buttons. If settlement races an in-flight outbound send, wait for `messageId` registration before issuing the edit.
+- **In-place settlement**: Track in-flight card deliveries (`inFlightCards`); when a card settles on Desktop or another surface (`onApproval('settled')` or disappearance from `state.questions` / `state.views`), edit the sent channel message in place (`— <answer>`) and remove buttons. If settlement races an in-flight outbound send, wait for `messageId` registration before issuing the edit.
 
 ### Pattern 2: Strict Privacy-Approval & Secret-Request Air-Gap + Withheld Banner
 

@@ -1,7 +1,6 @@
 # herdr-meter v2 fixtures
 
-These synthetic fixtures are shared by the Rust schema test and Pocket's Spend and SpaceFeed
-tests. Other readers, including genie, can use them from a pinned commit of this repository.
+The Rust schema test uses these synthetic fixtures. Readers can use them from a pinned commit.
 
 | Fixture | Schema | Spend | SpaceFeed |
 | --- | --- | --- | --- |

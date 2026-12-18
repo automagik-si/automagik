@@ -277,10 +277,6 @@ export function install(rt) {
       if (provider.enabled !== undefined && typeof provider.enabled !== 'boolean') {
         throw new Error('ds-bot: memory provider enabled must be a boolean')
       }
-      if (typeof provider.pocketMemory !== 'object' || provider.pocketMemory === null || Array.isArray(provider.pocketMemory)) {
-        throw new Error('ds-bot: memory provider needs pocketMemory')
-      }
-      for (const method of ['read', 'edit', 'add']) assertFn(provider.pocketMemory[method], `memory provider pocketMemory.${method}`)
       activeMemoryProvider = provider
       notifyMemoryListeners()
       return () => {

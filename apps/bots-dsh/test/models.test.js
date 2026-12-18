@@ -886,7 +886,7 @@ test('DSH\'s Claude Pro/Max sign-in is covered by Claude Code, and its model map
   }
 })
 
-// D-a, D-c: whoever picks the model (a tool, the API, Pocket), a Bot never goes back onto DSH's
+// D-a, D-c: whoever picks the model (a tool, the API), a Bot never goes back onto DSH's
 // own ChatGPT or Claude sign-in; only the model it is already on stays.
 test('a pick of a sign-in route a CLI covers lands on that CLI, or is refused with the CLI off', async () => {
   const { rt } = connections({ agents: [{ id: 'acp-codex', signedIn: true }, { id: 'acp-claude', signedIn: true }], records: { 'openai-codex': true } })
@@ -1036,7 +1036,6 @@ test('a passive catalog miss leaves enumeration, saves and unblocking to the des
   const list = t.mock.method(rt.ctx.llm, 'listModels')
   rt.save = t.mock.fn(async () => {})
   rt.unblockBots = t.mock.fn()
-  assert.deepEqual(await rt.quietCatalog(() => rt.catalog({ fresh: true })), [])
   assert.deepEqual(rt.cachedCatalog(), [])
   assert.equal(list.mock.callCount(), 0)
   assert.equal(rt.save.mock.callCount(), 0)

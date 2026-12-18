@@ -517,7 +517,7 @@ test('Secrets Manager picker accepts an empty list and connection refusals show 
   }
 })
 
-test('remote, Pocket and Cloud credential verbs refuse before reaching the keychain', async t => {
+test('remote and Cloud credential verbs refuse before reaching the keychain', async t => {
   const h = await team(t)
   const verbs = ['vault-unlock', 'vault-token-set', 'vault-token-clear']
   const payload = { provider, connection: provider, server: 'us', token: fakeToken() }

@@ -18,15 +18,10 @@ permissions:
 # The paths each area is made of, in one place: the `changes` job below reads them at the start
 # of the run, and the primary jobs' "Assert the steps ran" steps read the same rules a second
 # time to check the expected steps (#895). Rules include inputs outside each area's folder.
-# Pocket's rule covers the pet art and poses the APK bundles
-# (apps/pocket/docs/decisions/teams-v1.md), and Pocket Link's covers the shared transcript
-# fixture, its only repository input outside its own folder.
 env:
-  HERDR_CHANGED_PATHS: '^(herdr/|herdr-layout/|\.github/workflows/(ci|release)\.yml$|\.github/node-versions\.json$|\.github/scripts/herdr-app-check\.mjs$|scripts/(lane|version)\.ts$)'
+  HERDR_CHANGED_PATHS: '^(apps/bots-dsh/src/host/live-chat/fixtures/screens/|herdr/|herdr-layout/|\.github/workflows/(ci|release)\.yml$|\.github/node-versions\.json$|\.github/scripts/herdr-app-check\.mjs$|scripts/(lane|version)\.ts$)'
   SCHEDULER_CHANGED_PATHS: '^(herdr/scheduler/|\.github/workflows/ci\.yml$)'
   AM_CHANGED_PATHS: '^(am/|herdr/mods/am-sidebar/|plugin-lane/keys\.json$|\.github/workflows/(ci|release)\.yml$|\.github/node-versions\.json$|scripts/(am-copies\.mjs|am-lane\.ts|lane\.ts|version\.ts)$)'
-  POCKET_CHANGED_PATHS: '^(apps/pocket/|meter/schema/|apps/bots-dsh/src/host/pets/genie-clay/|apps/bots-dsh/src/client/pet(-poses)?\.js$|package\.json$|\.github/workflows/(ci|release)\.yml$|scripts/(lane|version)\.ts$)'
-  POCKET_LINK_CHANGED_PATHS: '^(herdr/mods/pocket-link/|herdr/test/fixtures/transcript-folder-rule\.json$|docs/rfcs/fixtures/0033-document-names\.json$|\.github/workflows/ci\.yml$)'
   METER_CHANGED_PATHS: '^(meter/statusline/|\.github/workflows/ci\.yml$)'
   USAGEMETER_CHANGED_PATHS: '^(meter/(usagemeter|schema)/|\.github/workflows/(ci|release)\.yml$|scripts/(lane|version)\.ts$)'
   SANDBOX_CHANGED_PATHS: '^(apps/dsh-sandbox/|\.github/workflows/ci\.yml$)'
@@ -49,8 +44,8 @@ env:
   # Desktop's privacy tests load the Bot team's client and its shared modules. The DSH TUI
   # test loads the installer and verifies the files Desktop copies from am/.
   DESKTOP_CHANGED_PATHS: '^(apps/desktop/|apps/[^/]+-dsh/(dev/harness/)?package\.json$|apps/bots-dsh/src/(client/|shared/|host/(code-core|code-env|code-tree|constants|core-probe|dirent-kind|privacy)\.js$)|apps/vault-onepassword-dsh/src/sdk-pin\.js$|am/(dshTui\.mjs|approved\.js|workers\.js|models?\.js|logins\.js|loginWords\.js|hermesPair\.js|retired\.js|layoutSafe\.mjs|release\.js|bin/(dsh-sandbox|hc-socket-mask)\.mjs)$|plugin-lane/keys\.json$|package\.json$|\.github/workflows/(ci|boot-check|desktop-build|follow-omni|linux-image|release)\.yml$)'
-  # Plugin tests exercise the copied Pocket Link chat and the sidebar's account modules.
-  PLUGINS_CHANGED_PATHS: '^(apps/[^/]+-dsh/|apps/desktop/|server/|plugin-lane/|herdr/mods/am-sidebar/(accounts(Here|Rows|PlanRecord|Write)|attach|hermesPair|login(Probe|Record|Words|s)|models?|retired)\.js$|herdr/mods/pocket-link/chat/|herdr/test/fixtures/transcript-folder-rule\.json$|herdr/scripts/privacy-(check\.mjs|list\.json)$|am/runner/proto\.mjs$|docs/brand/|docs/rfcs/(README\.md|0002-browser-group-1-completion\.md|0003-model-routes-and-acp\.md|0030-code-mode-in-the-app\.md|0038-cloud-multiuser-caller-principal\.md|fixtures/0033-document-names\.json)$|docs/cloud/0024-reservations-setup\.md$|package\.json$|scripts/(test-guard(-(flush|reporter))?\.mjs|integration-gate(-reporter)?\.mjs|integration-groups\.json)$|\.github/workflows/|\.github/node-versions\.json$)'
+  # Plugin tests exercise the desktop chat and the sidebar's account modules.
+  PLUGINS_CHANGED_PATHS: '^(apps/[^/]+-dsh/|apps/desktop/|server/|plugin-lane/|herdr/mods/am-sidebar/(accounts(Here|Rows|PlanRecord|Write)|attach|hermesPair|login(Probe|Record|Words|s)|models?|retired)\.js$|herdr/test/fixtures/transcript-folder-rule\.json$|herdr/scripts/privacy-(check\.mjs|list\.json)$|am/runner/proto\.mjs$|docs/brand/|docs/rfcs/(README\.md|0002-browser-group-1-completion\.md|0003-model-routes-and-acp\.md|0030-code-mode-in-the-app\.md|0038-cloud-multiuser-caller-principal\.md)$|docs/cloud/0024-reservations-setup\.md$|package\.json$|scripts/(test-guard(-(flush|reporter))?\.mjs|integration-gate(-reporter)?\.mjs|integration-groups\.json)$|\.github/workflows/|\.github/node-versions\.json$)'
   BOOT_CHANGED_PATHS: '^(apps/[^/]+-dsh/|apps/desktop/(omni\.json$|profile/|test/version\.test\.js$)|scripts/boot-check\.mjs$|package\.json$|bun\.lock$|\.github/workflows/(ci|boot-check)\.yml$)'
 
   # The script suite reads shared product code, copied files, release inputs and RFC fixtures.
@@ -104,8 +99,6 @@ jobs:
       herdr: ${{ steps.paths.outputs.herdr }}
       scheduler: ${{ steps.paths.outputs.scheduler }}
       am: ${{ steps.paths.outputs.am }}
-      pocket: ${{ steps.paths.outputs.pocket }}
-      link: ${{ steps.paths.outputs.link }}
       meter: ${{ steps.paths.outputs.meter }}
       usagemeter: ${{ steps.paths.outputs.usagemeter }}
       sandbox: ${{ steps.paths.outputs.sandbox }}
@@ -134,7 +127,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          areas=(herdr scheduler am pocket meter usagemeter sandbox runnervm link id font landing pets desktop plugins boot scripts)
+          areas=(herdr scheduler am meter usagemeter sandbox runnervm id font landing pets desktop plugins boot scripts)
           report="${RUNNER_TEMP}/areas.md"
           outputs="${RUNNER_TEMP}/area-outputs.txt"
           printf '| area | changed |\n| --- | --- |\n' > "${report}"
@@ -164,7 +157,7 @@ jobs:
             # The pull request's own commits, from where it left the base to its head: the
             # checked-out HEAD is GitHub's merge with today's base, and BASE (the event's
             # base.sha) can be an older base commit, so BASE...HEAD also listed every base
-            # commit since then: a release bump marked herdr, am, Pocket and usagemeter as
+            # commit since then: a release bump marked herdr, am and usagemeter as
             # changed on a docs-only pull request. The base itself is checked by its own runs.
             # Include both sides of moves and keep the diff tree-only on partial clones.
             names="${RUNNER_TEMP}/changed-names.txt"
@@ -187,13 +180,11 @@ jobs:
             grep_area herdr "${HERDR_CHANGED_PATHS}" "${names}"
             grep_area scheduler "${SCHEDULER_CHANGED_PATHS}" "${names}"
             grep_area am "${AM_CHANGED_PATHS}" "${names}"
-            grep_area pocket "${POCKET_CHANGED_PATHS}" "${names}"
             grep_area meter "${METER_CHANGED_PATHS}" "${names}"
             grep_area usagemeter "${USAGEMETER_CHANGED_PATHS}" "${names}"
             grep_area sandbox "${SANDBOX_CHANGED_PATHS}" "${names}"
             grep_area id "${ID_CHANGED_PATHS}" "${names}"
             grep_area font "${BRAND_FONT_CHANGED_PATHS}" "${names}"
-            grep_area link "${POCKET_LINK_CHANGED_PATHS}" "${names}"
             grep_area runnervm "${RUNNER_VM_CHANGED_PATHS}" "${names}"
             grep_area landing "${LANDING_CHANGED_PATHS}" "${names}"
             grep_area pets "${PETS_CHANGED_PATHS}" "${names}"
@@ -1929,346 +1920,6 @@ jobs:
           fi
           echo "ran: ${OUTCOMES}"
 
-  pocket:
-    # Pocket's GitHub debug APK and both flavors' unit tests and lint.
-    # Its version is the root package.json's, so a change there builds it too.
-    # Only when apps/pocket/ changed, or the workflows, lane tooling and version that build it:
-    # the `changes` job's pocket output decides it before this job takes a runner.
-    name: Pocket (build, test, lint)
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.pocket != 'false' }}
-    runs-on: >-
-      ${{
-        (
-          vars.CI_LINUX_RUNNER != '' && (
-            github.event_name == 'push' ||
-            github.event_name == 'merge_group' ||
-            github.event_name == 'workflow_dispatch' ||
-            github.event_name == 'schedule' ||
-            github.event_name == 'release' ||
-            (
-              github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              !github.event.pull_request.head.repo.fork &&
-              github.event.pull_request.user.type != 'Bot' &&
-              !endsWith(github.actor, '[bot]')
-            )
-          )
-        ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
-          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
-          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
-        ) || 'ubuntu-24.04'
-      }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          fetch-depth: 0
-          filter: blob:none
-          persist-credentials: false
-
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3
-        with:
-          packages: 'platforms;android-36 build-tools;35.0.0'
-
-      # Gradle's dependencies and wrapper, keyed on the files that can change resolution: a Gradle
-      # file change starts a fresh key (the restore-key still seeds it) and a source-only change
-      # reuses the warm cache, so a normal run resolves nothing over the network (#1675).
-      - name: Cache Gradle's dependencies and wrapper (~/.gradle)
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-pocket-${{ runner.os }}-${{ hashFiles('apps/pocket/android/**/*.gradle.kts', 'apps/pocket/android/**/*.toml', 'apps/pocket/android/gradle/wrapper/gradle-wrapper.properties', 'apps/pocket/android/gradle.properties') }}
-          restore-keys: |
-            gradle-pocket-${{ runner.os }}-
-
-      # Keep task outputs outside ~/.gradle so the dependency cache retains its existing paths and keys.
-      - name: Cache Gradle task outputs
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
-        with:
-          path: ${{ runner.temp }}/pocket-gradle-build-cache
-          key: >-
-            pocket-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-${{
-            hashFiles('apps/pocket/android/**', 'package.json',
-            'apps/bots-dsh/src/host/pets/genie-clay/**', 'apps/bots-dsh/src/client/pet.js',
-            'apps/bots-dsh/src/client/pet-poses.js', 'meter/schema/fixtures/**') }}
-          restore-keys: |
-            pocket-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-
-
-      # Wrapper checksum validation only: the explicit dependency cache owns ~/.gradle (#1675).
-      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-        with:
-          cache-disabled: true
-
-      # One shared debug key for PR APKs (docs/decisions/shared-debug-signing-key.md). With the
-      # secret, the job signs with it and publishes the APK; without it (a fork), the default key.
-      - name: Materialize the shared debug keystore
-        if: github.event_name != 'merge_group'
-        id: debug_key
-        env:
-          KEYSTORE: ${{ secrets.POCKET_DEBUG_SIGNING_KEYSTORE }}
-        run: |
-          set -euo pipefail
-          if [ -z "${KEYSTORE}" ]; then
-            echo "No shared debug key in this repository's secrets: the build uses the default debug key."
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          store="$RUNNER_TEMP/pocket-debug.keystore"
-          printf '%s' "$KEYSTORE" | base64 -d > "$store"
-          chmod 600 "$store"
-          echo "POCKET_DEBUG_STORE=$store" >> "$GITHUB_ENV"
-          echo "present=true" >> "$GITHUB_OUTPUT"
-
-      - name: Build the debug APK, run the unit tests and lint
-        id: build
-        working-directory: apps/pocket/android
-        run: |
-          set -euo pipefail
-          cat > "$RUNNER_TEMP/pocket-cache.init.gradle" <<'GRADLE'
-          gradle.settingsEvaluated { settings ->
-              settings.buildCache {
-                  local { directory = new File(System.getenv('RUNNER_TEMP'), 'pocket-gradle-build-cache') }
-              }
-          }
-          allprojects {
-              tasks.configureEach {
-                  if (name.startsWith('signingConfigWriter')) {
-                      outputs.doNotCacheIf('Signing configuration can contain credentials') { true }
-                  }
-              }
-              tasks.withType(Test).configureEach {
-                  outputs.doNotCacheIf('Pocket tests read checkout files outside Gradle inputs') { true }
-              }
-          }
-          GRADLE
-          args=(--no-daemon --max-workers=4 --build-cache --stacktrace
-            --init-script "$RUNNER_TEMP/pocket-cache.init.gradle" :app:assembleGithubDebug
-            :app:testGithubDebugUnitTest :app:lintGithubDebug :app:testPlayDebugUnitTest :app:lintPlayDebug)
-          first="$RUNNER_TEMP/gradle-first-attempt.log"
-          status=0
-          ./gradlew "${args[@]}" 2>&1 | tee "$first" || status=$?
-          if [ "$status" -eq 0 ]; then
-            exit 0
-          fi
-          # A dropped connection (a plugin marker or a dependency that did not resolve) is retried
-          # exactly once; a test, lint or compile failure is not, and a second failure fails the
-          # job, so a genuinely disappeared artifact is still obvious (#1675).
-          if ! grep -Eq 'Plugin .* was not found|Could not resolve|Could not GET' "$first"; then
-            exit "$status"
-          fi
-          echo "resolution failed, retrying once"
-          ./gradlew "${args[@]}"
-
-      # The certificate is public evidence that two PR runs share a key; the APK is what a tester installs.
-      - name: Debug APK certificate
-        if: steps.debug_key.outputs.present == 'true'
-        run: |
-          set -euo pipefail
-          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs \
-            apps/pocket/android/app/build/outputs/apk/github/debug/app-github-debug.apk
-
-      - name: Upload the debug APK
-        if: steps.debug_key.outputs.present == 'true'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: pocket-debug-apk-${{ github.event.pull_request.number || github.run_number }}
-          path: apps/pocket/android/app/build/outputs/apk/github/debug/app-github-debug.apk
-          retention-days: 14
-
-      - name: Remove the shared debug keystore
-        if: always()
-        run: rm -f "$RUNNER_TEMP/pocket-debug.keystore"
-
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: always()
-        with:
-          name: pocket-reports
-          path: |
-            apps/pocket/android/app/build/reports/
-            apps/pocket/android/app/build/test-results/
-          if-no-files-found: ignore
-
-      # The terminal page the app shows (its xterm assets), driven in Chromium.
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
-        with:
-          python-version: '3.12'
-
-      - name: Terminal page (Playwright)
-        id: terminal
-        run: |
-          set -euo pipefail
-          python -m pip install playwright
-          python -m playwright install --with-deps chromium
-          python apps/pocket/android/scripts/test_terminal.py
-
-      # The change check and this assertion read the same diff in two independent steps: a skip
-      # in the first one cannot hide a change from the second (#895, as usagemeter's).
-      - name: Assert the steps ran
-        if: always()
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          OUTCOMES: build=${{ steps.build.outcome }} terminal=${{ steps.terminal.outcome }}
-        run: |
-          set -euo pipefail
-          changed=false
-          if [[ -z "${BASE}" || "${BASE}" =~ ^0+$ ]] || ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
-            changed=true
-          else
-            diff_file="${RUNNER_TEMP}/pocket-assert.txt"
-            if ! git diff --no-renames --name-only "${BASE}...HEAD" > "${diff_file}"; then
-              echo "::error::git diff ${BASE}...HEAD failed"
-              exit 1
-            fi
-            grep_status=0
-            grep -E "${POCKET_CHANGED_PATHS}" "${diff_file}" > /dev/null || grep_status=$?
-            case "${grep_status}" in
-              0) changed=true ;;
-              1) ;;
-              *) echo "::error::grep over the changed paths failed (${grep_status})"; exit 1 ;;
-            esac
-          fi
-          if [[ "${changed}" != true ]]; then
-            echo "apps/pocket/ unchanged: no steps expected"
-            exit 0
-          fi
-          missing=''
-          for outcome in ${OUTCOMES}; do
-            [[ "${outcome#*=}" == success ]] || missing="${missing} ${outcome%%=*}"
-          done
-          if [[ -n "${missing}" ]]; then
-            echo "::error::apps/pocket/ changed but these steps did not succeed:${missing}"
-            exit 1
-          fi
-          echo "ran: ${OUTCOMES}"
-
-  pocket-link:
-    # The real socket-boundary test skips on Linux, so relevant changes need both OSes.
-    # Job-level if is evaluated before matrix expansion and runner allocation, so the `changes`
-    # job's link output is what keeps a scarce macOS runner from being requested for nothing.
-    name: Pocket Link bridge (${{ matrix.os }})
-    needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.link != 'false' }}
-    runs-on: >-
-      ${{
-        (
-          matrix.os == 'ubuntu-24.04' &&
-          vars.CI_LINUX_RUNNER != '' && (
-            github.event_name == 'push' ||
-            github.event_name == 'merge_group' ||
-            github.event_name == 'workflow_dispatch' ||
-            github.event_name == 'schedule' ||
-            github.event_name == 'release' ||
-            (
-              github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              !github.event.pull_request.head.repo.fork &&
-              github.event.pull_request.user.type != 'Bot' &&
-              !endsWith(github.actor, '[bot]')
-            )
-          )
-        ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
-          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
-          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
-        ) || matrix.os
-      }}
-    timeout-minutes: 10
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-24.04, macos-latest]
-    defaults:
-      run:
-        working-directory: herdr/mods/pocket-link
-    steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
-        with:
-          node-version: '22'
-
-      - name: Syntax
-        id: syntax
-        run: |
-          set -euo pipefail
-          for f in bridge/*.mjs chat/*.js chat/*.mjs find-node.js main.js; do node --check "$f"; done
-
-      - name: Test
-        id: test
-        run: node --test bridge/*.test.mjs chat/*.test.mjs find-node.test.mjs
-
-      - name: Assert the steps ran
-        if: always()
-        env:
-          OUTCOMES: syntax=${{ steps.syntax.outcome }} test=${{ steps.test.outcome }}
-        run: |
-          set -euo pipefail
-          for outcome in ${OUTCOMES}; do
-            if [[ "${outcome#*=}" != success ]]; then
-              echo "::error::Pocket Link ${outcome%%=*} did not succeed"
-              exit 1
-            fi
-          done
-          echo "ran: ${OUTCOMES}"
-
-  pocket-link-required:
-    # Branch protection must require this stable aggregate, not either conditional OS job.
-    name: Pocket Link bridge
-    needs: [changes, pocket-link]
-    if: always()
-    runs-on: >-
-      ${{
-        (
-          vars.CI_LINUX_RUNNER != '' && (
-            github.event_name == 'push' ||
-            github.event_name == 'merge_group' ||
-            github.event_name == 'workflow_dispatch' ||
-            github.event_name == 'schedule' ||
-            github.event_name == 'release' ||
-            (
-              github.event_name == 'pull_request' &&
-              github.event.pull_request.head.repo.full_name == github.repository &&
-              !github.event.pull_request.head.repo.fork &&
-              github.event.pull_request.user.type != 'Bot' &&
-              !endsWith(github.actor, '[bot]')
-            )
-          )
-        ) && (
-          (startsWith(vars.CI_LINUX_RUNNER, '[') && fromJSON(vars.CI_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_LINUX_RUNNER))
-          || (startsWith(vars.CI_LINUX_RUNNER, '"') && fromJSON(vars.CI_LINUX_RUNNER))
-          || (!(startsWith(vars.CI_LINUX_RUNNER, '[') || startsWith(vars.CI_LINUX_RUNNER, '"')) && vars.CI_LINUX_RUNNER)
-        ) || 'ubuntu-24.04'
-      }}
-    timeout-minutes: 5
-    steps:
-      - name: Require successful coverage when Pocket Link changed
-        env:
-          DETECTION: ${{ needs.changes.result }}
-          CHANGED: ${{ needs.changes.outputs.link }}
-          TESTS: ${{ needs.pocket-link.result }}
-        run: |
-          set -euo pipefail
-          if [[ "${DETECTION}" != success ]]; then
-            echo "::error::Pocket Link path detection did not succeed (${DETECTION})"
-            exit 1
-          fi
-          case "${CHANGED}:${TESTS}" in
-            true:success) echo "Pocket Link passed on Linux and macOS" ;;
-            false:skipped) echo "Pocket Link unchanged: no macOS runner needed" ;;
-            *) echo "::error::Pocket Link coverage missing (changed=${CHANGED}, tests=${TESTS})"; exit 1 ;;
-          esac
-
   meter:
     # Meter's local tools (meter/statusline: the Claude Code status line and the limits logger that
     # runs it as `claude-limits-statusline.mjs -- <status line>`): syntax and their dependency-free
@@ -2820,6 +2471,10 @@ jobs:
         id: test
         if: ${{ !matrix.shard }}
         run: bun run test
+
+      - name: Desktop live chat
+        if: matrix.app == 'bots-dsh' && startsWith(matrix.shard, '1/')
+        run: node --test 'src/host/live-chat/*.test.mjs'
 
       - name: Test shard
         id: test_shard
@@ -3404,7 +3059,7 @@ jobs:
     # A pull request can skip an unchanged area. On every other event, a skip fails the check.
     name: CI result
     needs: [changes, nodes, repo, landing, brand-font, id, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
-            runner-vm, pocket, pocket-link, pocket-link-required, meter, usagemeter, dsh-sandbox,
+            runner-vm, meter, usagemeter, dsh-sandbox,
             plugin, reservations-macos, acp-image-read, pets, desktop, acp-windows, vault-keychain-macos, acp-macos, boot]
     if: always()
     runs-on: >-
@@ -3453,8 +3108,6 @@ jobs:
             [am-linked-native]=am
             [herdr-macos-doctor]=herdr
             [runner-vm]=runnervm
-            [pocket]=pocket
-            [pocket-link]=link
             [meter]=meter
             [usagemeter]=usagemeter
             [dsh-sandbox]=sandbox

@@ -14,12 +14,10 @@
  * Omni's market serves them without an Omni release. The signature is ed25519 over the exact
  * bytes of lane.json, detached, base64; the public keys are plugin-lane/keys.json.
  *
- *   bun scripts/lane.ts kind <last-full-tag> [<last-tag>]       am | meter | herdr | pocket | plugins | full: what the commits since need
+ *   bun scripts/lane.ts kind <last-full-tag> [<last-tag>]       am | meter | herdr | plugins | full: what the commits since need
  *   bun scripts/lane.ts herdr <last-tag>                         yes | no: whether the release rebuilds the herdr pack
  *   bun scripts/lane.ts meter <tag>                              yes | no: whether the release builds usagemeter
  *   bun scripts/lane.ts meter-since <last-tag> [<lane-version> [<prerelease-tag>...]]  the tag the meter's changes are measured from
- *   bun scripts/lane.ts pocket <tag>                             yes | no: whether the release rebuilds Pocket's app
- *   bun scripts/lane.ts pocket-since <last-tag> [<lane-version>] the tag Pocket's changes are measured from
  *   bun scripts/lane.ts ships <last-tag>                         yes | no: whether anything since it reaches an install
  *   bun scripts/lane.ts next-patch                               the next patch release: 3.N.(P+1) on the newest 3.N
  *   bun scripts/lane.ts pack-addons <dir>                          pack the add-ons the lane carries into dir, with addons.json
@@ -38,16 +36,6 @@
  * with the pack alone: no desktop build, no plugin tarballs, no new lane. Any release that has a
  * shipping herdr/ change since the last release attaches the pack (`herdr`), whatever its kind.
  *
- * Pocket's phone app (apps/pocket/, same RFC, "Pocket") is a part the same way: no desktop build or
- * plugin reads it, and phones update from latest.json on the rolling pocket-lane release. A release
- * whose shipping changes since the last release are all under apps/pocket/, or under apps/pocket/ and
- * herdr/, is a `pocket` patch: the app (and the pack, when herdr/ shipped too), no desktop build, no
- * plugin tarballs, no new lane. Any release with a shipping apps/pocket/ change since the build phones
- * have (the version pocket-lane names, `pocket-since`) builds the signed APK and its latest.json
- * (`pocket`), whatever its kind: a Pocket change that shipped only in a prerelease, or whose lane post
- * failed, is built again by the next release. Pocket Link
- * (herdr/mods/pocket-link) is under herdr/ and goes with the pack's lane.
- *
  * am, the one command (am/, docs/rfcs/0012-am-cli-and-parts.md), is the part every release carries:
  * every kind attaches automagik-am-<v>.tgz. A release whose shipping changes since the last release
  * are all am's (its part.json `paths`) is an `am` patch, 3.N.P with am alone. am's changes never
@@ -59,7 +47,7 @@
  * part with a lane of its own the same way: a release whose shipping changes since the last release
  * are all the meter's (with or without am's) is a `meter` patch, 3.N.P with the meter's four binaries
  * alone. The meter never makes a release more than it is otherwise: meter with herdr/ is a `herdr`
- * patch, with apps/pocket/ a `pocket` patch, beside plugins a plugin patch. Any release with a
+ * patch, beside plugins a plugin patch. Any release with a
  * shipping meter/usagemeter/ change since the build machines have (the version meter-lane names,
  * `meter-since`) builds the meter (`meter`), whatever its kind. meter/statusline and meter/schema
  * never ship. The lane is held shut until both hold: the query contract's `attribution.precision`
@@ -110,8 +98,7 @@ const INSTALL_FIELDS = ['name', 'dependencies', 'peerDependencies', 'optionalDep
 // The RFCs and notes under docs/ ship nothing either. In the herdr part: its notes (*.md at its top,
 // docs/, .genie/ plans, the mockup) and its catalog, which installed mod managers read from dev
 // directly, not from a release; and the layout entry's RECIPE.md and preview.png.
-// In Pocket: its notes (*.md at its top) and docs/, and the Android project's scripts (the terminal
-// page's test and the vendoring script), which no APK carries. Meter's local tools (meter/statusline: the
+// Meter's local tools (meter/statusline: the
 // Claude status line and the limits logger it wraps) run from a checkout on the owner's machine, and the
 // herdr-meter doc's and the query contract's keeper (meter/schema) is read by tests and by other
 // repositories at a commit: no release carries either. Inside the crate (meter/usagemeter/), its notes
@@ -164,7 +151,7 @@ export const HERDR_SHIPPING_SCRIPTS = /^herdr\/scripts\/pack\.mjs$/;
 const NEVER_SHIPPED = [/^am\/[^/]+\.md$/, /^\.github\//, /^scripts\//, /^plugin-lane\//, /(^|\/)test\//, /^[^/]+\.md$/, /^\.gitignore$/, /^\.automagik-toolchain\.json$/, /^apps\/automagik-pets\//, /^docs\//, /^apps\/unfold-[^/]+\//,
   /^herdr\/[^/]+\.md$/, /^herdr\/NOTICE$/, /^herdr\/(\.genie|docs|mockup|catalog)\//, /^herdr\/scheduler\//, /^herdr\/scripts\//,
   /^herdr-layout\/(RECIPE\.md|preview\.png)$/,
-  /^apps\/pocket\/[^/]+\.md$/, /^apps\/pocket\/(docs|android\/scripts|android\/app\/src\/testGithub)\//, /^apps\/desktop\/wslc\//,
+  /^apps\/desktop\/wslc\//,
   /^meter\/(statusline|schema)\//, /^meter\/usagemeter\/[^/]+\.md$/, /^meter\/usagemeter\/tests\//,
   /^apps\/landing\//, /^apps\/id\//, /^server\//, /^apps\/dsh-sandbox\//, /^\.genie\//, /^\.claude\//,
   /^skills\//];
@@ -273,8 +260,6 @@ export function meterHold(contract: string | undefined, keys: string | undefined
   ];
 }
 export const meterHeld = (contract: string | undefined, keys: string | undefined) => meterHold(contract, keys).length > 0;
-/** The Pocket part: the phone app and its docs. Pocket Link is under herdr/. */
-export const POCKET = /^apps\/pocket\//;
 
 export interface LanePlugin {
   name: string;
@@ -351,10 +336,6 @@ export const ships = (changed: string[], inert: (path: string) => boolean) => ch
 export const herdrShips = (changed: string[], inert: (path: string) => boolean = () => false) =>
   changed.some(path => HERDR.test(path) && !neverShipped(path) && !inert(path));
 
-/** Whether any of `changed` (since the last release) ships in Pocket's app: the release rebuilds it. */
-export const pocketShips = (changed: string[], inert: (path: string) => boolean = () => false) =>
-  changed.some(path => POCKET.test(path) && !neverShipped(path) && !inert(path));
-
 /** Whether any of `changed` (since the meter-since tag) ships in the meter: the release builds it. */
 export const meterShips = (changed: string[], inert: (path: string) => boolean = () => false) =>
   changed.some(path => METER.test(path) && !neverShipped(path) && !inert(path));
@@ -378,22 +359,10 @@ export function meterSince(last: string, laneVersion: string | undefined, tags: 
 }
 
 /**
- * The tag Pocket's changes are measured from: the release whose build phones have, the version
- * pocket-lane's latest.json names, when that is a tag here; else `last`, the last release (before
- * the first Pocket release, or when the lane can't be read). A prerelease never moves pocket-lane, so
- * a Pocket change in one is still ahead of the lane and the next release builds it.
- */
-export function pocketSince(last: string, laneVersion: string | undefined, tags: string[]): string {
-  const tag = laneVersion && VERSION.test(laneVersion) ? `v${laneVersion}` : '';
-  return tag && tags.includes(tag) ? tag : last;
-}
-
-/**
  * `am` when everything shipping in `sinceLast` (the changes since the last release, any tag, less the
  * `inertSince` ones, read against that release) is am's, `meter` when it is the meter's (with or without am's): that part alone. `herdr` when it is
- * under herdr/ (with or without the meter's and am's): the pack alone, no app and no plugin. `pocket` when it is all under apps/pocket/,
- * or under apps/pocket/ and the herdr part (herdr/, herdr-layout/): Pocket's app (the pack along when herdr/ shipped). Otherwise whether the changes since the last
- * full release are the plugins' alone: every changed path inside a plugin, or under herdr/ or apps/pocket/ (no app
+ * under herdr/ (with or without the meter's and am's): the pack alone, no app and no plugin. Otherwise whether the changes since the last
+ * full release are the plugins' alone: every changed path inside a plugin, or under herdr/ (no app
  * build reads it), or one no app build reads (the market index and the version bumps the releases
  * themselves write, the release tooling, tests, `inert` ones), none in a plugin's dev/harness (that
  * moves DSH), no lockfile, and no field a plugin is installed or admitted by.
@@ -404,15 +373,14 @@ export function kindOf(
   inert: (path: string) => boolean = () => false,
   sinceLast?: string[],
   inertSince = inert,
-): 'am' | 'meter' | 'herdr' | 'pocket' | 'plugins' | 'full' {
+): 'am' | 'meter' | 'herdr' | 'plugins' | 'full' {
   const shipping = (sinceLast ?? []).filter(path => !neverShipped(path) && !inertSince(path));
   if (shipping.length > 0 && shipping.every(path => AM.test(path))) return 'am';
   if (shipping.length > 0 && shipping.every(path => METER.test(path) || AM.test(path))) return 'meter';
   if (shipping.length > 0 && shipping.every(path => HERDR.test(path) || METER.test(path) || AM.test(path))) return 'herdr';
-  if (shipping.length > 0 && shipping.every(path => HERDR.test(path) || POCKET.test(path) || METER.test(path) || AM.test(path))) return 'pocket';
   if (changed.length === 0) return 'full';
   for (const path of changed) {
-    if (neverShipped(path) || inert(path) || HERDR.test(path) || POCKET.test(path) || METER.test(path) || AM.test(path)) continue;
+    if (neverShipped(path) || inert(path) || HERDR.test(path) || METER.test(path) || AM.test(path)) continue;
     if (HOST_FILES.test(path) || SERVER_PLUGINS.some(name => path.startsWith(`apps/${name}/`))) continue;
     const plugin = PLUGINS.find(name => path.startsWith(`apps/${name}/`));
     if (!plugin) return 'full';
@@ -465,7 +433,7 @@ export function versionOnly(path: string, before: string | undefined, after: str
 }
 
 /**
- * The next patch: 3.N.(highest P of the newest 3.N + 1). Refused past 3.N.999 (Pocket's versionCode,
+ * The next patch: 3.N.(highest P of the newest 3.N + 1). Refused past 3.N.999 (
  * scripts/version.ts): the next release is then a full one, 3.(N+1).0.
  */
 export function nextPatch(tags: string[]): string {
@@ -473,7 +441,7 @@ export function nextPatch(tags: string[]): string {
   if (releases.length === 0) throw new Error('no release to patch');
   const minor = Math.max(...releases.map(([n]) => n));
   const patch = Math.max(...releases.filter(([n]) => n === minor).map(([, p]) => p));
-  if (patch + 1 > MAX_PART) throw new Error(`3.${minor}.${patch + 1}: a patch stops at ${MAX_PART} (Pocket's versionCode); cut 3.${minor + 1}.0 instead`);
+  if (patch + 1 > MAX_PART) throw new Error(`3.${minor}.${patch + 1}: a patch stops at ${MAX_PART}; cut 3.${minor + 1}.0 instead`);
   return `3.${minor}.${patch + 1}`;
 }
 
@@ -742,7 +710,7 @@ const git = (...args: string[]) => execFileSync('git', args, { cwd: ROOT, encodi
 
 if (import.meta.main) {
   const [command, ...args] = process.argv.slice(2);
-  if (command === 'kind' || command === 'ships' || command === 'herdr' || command === 'pocket' || command === 'meter') {
+  if (command === 'kind' || command === 'ships' || command === 'herdr' || command === 'meter') {
     const last = args[0];
     const fileAt = (ref: string, path: string) => { try { return git('show', `${ref}:${path}`); } catch { return undefined; } };
     // Held until the contract allows actor_interval and a key is listed: the crate then ships nothing.
@@ -767,8 +735,6 @@ if (import.meta.main) {
       console.log(ships(changed, path => inert(path) || unpacked(path)) ? 'yes' : 'no');
     } else if (command === 'herdr') {
       console.log(herdrShips(changed, inert) ? 'yes' : 'no');
-    } else if (command === 'pocket') {
-      console.log(pocketShips(changed, inert) ? 'yes' : 'no');
     } else if (command === 'meter') {
       console.log(meterShips(changed, inert) ? 'yes' : 'no');
     } else {
@@ -783,14 +749,11 @@ if (import.meta.main) {
         try { return path === PROFILE && addonPinsOnly(before(path, base), readFileSync(join(ROOT, path), 'utf8')); } catch { return false; }
       };
       const kindInert = (base: string) => (path: string) => inert(path, base) || addonPins(path, base) || unpacked(path);
-      // The changes since the last release of any kind: a herdr-only run of them is a herdr patch, and
-      // a run under apps/pocket/ (with herdr/ or alone) a pocket patch.
+      // The changes since the last release of any kind: a herdr-only run of them is a herdr patch.
       const lastRelease = args[1];
       const sinceLast = lastRelease ? diff(lastRelease) : undefined;
       console.log(kindOf(changed, installChanged, kindInert(last), sinceLast, lastRelease ? kindInert(lastRelease) : undefined));
     }
-  } else if (command === 'pocket-since' && (args.length === 1 || args.length === 2)) {
-    console.log(pocketSince(args[0], args[1], git('tag', '--list', 'v3.*').split('\n').filter(Boolean)));
   } else if (command === 'meter-since' && args.length >= 1) {
     // meter-since <last> [<lane-version> [<prerelease-tag>...]]: no release has carried the meter
     // while the lane was held at the base's tag; a prerelease is never the base.
@@ -882,7 +845,7 @@ if (import.meta.main) {
     if (byId.size) throw new Error('roles.json: catalog omits a staged role package');
     console.log(`roles.json for ${catalog.version} is signed by ${catalog.keyId}`);
   } else {
-    console.error('usage: bun scripts/lane.ts kind <last-full-tag> [<last-tag>] | ships <last-tag> | herdr <last-tag> | pocket <tag> | pocket-since <last-tag> [<lane-version>] | meter <tag> | meter-since <last-tag> [<lane-version> [<prerelease-tag>...]] | next-patch | pack-addons <dir> | manifest <plugins.json> <base> <issuedAt> [addons.json] | pack-roles <dir> <version> <sha> [--predecessor <roles.json> <roles.json.sig> <tag-version> | --no-predecessor] | check-roles [<sha>] | stamp-bundled-solver <version> | roles-manifest <version> <issuedAt> [<dir>] | sign <file> | verify <lane.json> <lane.json.sig> [archive-dir] | verify-roles <roles.json> <roles.json.sig> <version>');
+    console.error('usage: bun scripts/lane.ts kind <last-full-tag> [<last-tag>] | ships <last-tag> | herdr <last-tag> | meter <tag> | meter-since <last-tag> [<lane-version> [<prerelease-tag>...]] | next-patch | pack-addons <dir> | manifest <plugins.json> <base> <issuedAt> [addons.json] | pack-roles <dir> <version> <sha> [--predecessor <roles.json> <roles.json.sig> <tag-version> | --no-predecessor] | check-roles [<sha>] | stamp-bundled-solver <version> | roles-manifest <version> <issuedAt> [<dir>] | sign <file> | verify <lane.json> <lane.json.sig> [archive-dir] | verify-roles <roles.json> <roles.json.sig> <version>');
     process.exit(2);
   }
 }
