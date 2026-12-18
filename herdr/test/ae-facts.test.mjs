@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   AE2, ENDED_HOW, appendFact, checkKeyPath, factId, factsDir, factsPath, gateCheck, gateCheckKey, gateResult,
-  monitorBlocked, monitorOverridden, normalizeRemote, repoFromRemotes, repoOf, signalText, taskBound, taskIssue,
+  leaseClaimed, leaseReleased, leaseRenewed, monitorBlocked, monitorOverridden, normalizeRemote, repoFromRemotes, repoOf, signalText, taskBound, taskIssue,
   workerEnded, workerRestartAt, workerStarted,
 } from "../mods/am-sidebar/aeFacts.mjs";
 
@@ -229,11 +229,40 @@ test("monitor facts carry a closed rule and a sequence in their identity", () =>
   assert.equal(override.data.step, "doc.set");
 });
 
+const LEASE = { row: ROW, repo: "github.com/acme/app", ts: TS, epoch: 2, expiresMs: TS + 2000,
+  claimedMs: TS - 100, turn: 4, reason: "done", resume: false };
+
+test("lease facts identify retries, later renewals and a resume", () => {
+  const claimed = leaseClaimed(LEASE);
+  assert.deepEqual(claimed.data, { epoch: 2, expires_ms: TS + 2000, resume: false, fenced: null });
+  const resumed = leaseClaimed({ ...LEASE, claimedMs: TS, resume: true });
+  assert.equal(resumed.data.fenced, null);
+  assert.equal(resumed.data.resume, true);
+  assert.notEqual(resumed.id, claimed.id);
+  assert.notEqual(leaseRenewed(LEASE).id, leaseRenewed({ ...LEASE, ts: TS + 1 }).id);
+  for (const build of [leaseClaimed, leaseRenewed, leaseReleased]) {
+    const f = build(LEASE);
+    assert.equal(build({ ...LEASE }).id, f.id);
+    assert.equal(f.idempotency_key, f.id);
+    assert.equal(f.trust, "am");
+    assert.equal(f.work.task, ROW.task);
+    assert.deepEqual(f.launch, LAUNCH);
+    for (const task of [undefined, ""]) assert.equal(build({ ...LEASE, row: { ...ROW, task } }), null);
+    assert.throws(() => build({ ...LEASE, epoch: -1 }), /invalid integer/);
+    assert.throws(() => build({ ...LEASE, ts: -1 }), /invalid integer/);
+  }
+  assert.throws(() => leaseReleased({ ...LEASE, reason: "unknown" }), /unknown reason/);
+});
+
 test("the new facts have the data keys in the ae/2 examples", () => {
   for (const [name, f] of [
     ["gate-result", gateResult(GATE)],
     ["monitor-blocked", monitorBlocked(MONITOR)],
     ["monitor-overridden", monitorOverridden({ ...MONITOR, by: "lead" })],
+    ["lease-claimed", leaseClaimed(LEASE)],
+    ["lease-claimed-resume", leaseClaimed({ ...LEASE, resume: true })],
+    ["lease-renewed", leaseRenewed(LEASE)],
+    ["lease-released", leaseReleased(LEASE)],
   ]) {
     const file = new URL("../../meter/schema/ae/v2/examples/" + name + ".json", import.meta.url);
     const keys = Object.keys(JSON.parse(readFileSync(file, "utf8")).data);

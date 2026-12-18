@@ -612,6 +612,7 @@ uninstall() {
   layout_guard "$mods" "$drop"
   # dsh-TUI (the plugin and the shim) goes while its command and the pack are still in place.
   dsh_tui_uninstall
+  lease_timer_uninstall
   revive_uninstall
   # How the layout and the folders leave: through the pack's updater (update.mjs pack-out, which
   # runs them through layoutSafe.mjs, journalled) when Node is here and the installed updater has
@@ -1445,6 +1446,54 @@ NODE
   REVIVE_ANSWER=
   [ "$revive_rc" = 0 ]
 }
+# The opt-in task lease timer is cleaned up while its CLI is still installed.
+lease_timer_uninstall() {
+  lease_os=$(uname -s 2>/dev/null) || return 0
+  lease_service_ours=0
+  lease_timer_ours=0
+  case "$lease_os" in
+    Linux)
+      lease_service="$HOME/.config/systemd/user/automagik-herdr-lease.service"
+      lease_timer="$HOME/.config/systemd/user/automagik-herdr-lease.timer"
+      if [ -f "$lease_service" ] && head -n 1 "$lease_service" 2>/dev/null | grep -Fqx '# Automagik Herdr: runs the task lease pass (am lease pass).'; then
+        lease_service_ours=1
+      fi
+      if [ -f "$lease_timer" ] && head -n 1 "$lease_timer" 2>/dev/null | grep -Fqx '# Automagik Herdr: starts the task lease pass every 5 minutes (am lease pass).'; then
+        lease_timer_ours=1
+      fi
+      if [ "$lease_service_ours" = 0 ] && [ "$lease_timer_ours" = 0 ]; then return 0; fi
+      ;;
+    Darwin)
+      lease_plist="$HOME/Library/LaunchAgents/dev.herdr.automagik-herdr-lease.plist"
+      if [ ! -f "$lease_plist" ] || ! sed -n '2p' "$lease_plist" 2>/dev/null | grep -Fqx '<!-- Automagik Herdr: runs the task lease pass every 5 minutes (am lease pass). -->'; then
+        return 0
+      fi
+      ;;
+    *) return 0 ;;
+  esac
+  if link_ours && [ -f "$PACK/bin/automagik-herdr.mjs" ] && grep -q 'lease timer' "$PACK/bin/automagik-herdr.mjs" 2>/dev/null; then
+    lease_rc=0
+    lease_out=$("$LINK" lease timer uninstall <"/dev/null" 2>&1) || lease_rc=$?
+    if [ "$lease_rc" = 0 ]; then
+      printf '%s\n' "$lease_out" | sed 's/^/  /'
+      return 0
+    fi
+    if [ "$lease_rc" != 126 ] && [ "$lease_rc" != 127 ]; then
+      say "Warning: the lease pass timer could not be removed."
+      printf '%s\n' "$lease_out" | sed 's/^/  /'
+      return 0
+    fi
+  fi
+  if [ "$lease_os" = Linux ]; then
+    if [ "$lease_service_ours" = 1 ]; then rm -f "$lease_service" || say "Warning: could not remove $lease_service."; fi
+    if [ "$lease_timer_ours" = 1 ]; then rm -f "$lease_timer" || say "Warning: could not remove $lease_timer."; fi
+    say "Run systemctl --user daemon-reload to reload the lease timer units."
+  else
+    say "Warning: run launchctl bootout gui/$(id -u)/dev.herdr.automagik-herdr-lease to unload the lease pass timer."
+  fi
+  return 0
+}
+
 # --uninstall: the service goes through the command that wrote it, while the pack and its link
 # are still in place, and only when the file carries the pack's mark (revive.js UNIT_MARK, or
 # PLIST_MARK in the macOS plist) and the command can answer on this computer. That command is

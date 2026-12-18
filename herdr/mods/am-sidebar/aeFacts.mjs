@@ -1,7 +1,8 @@
 /**
  * ae/2 facts (RFC 0055 (a), (b)): small, immutable facts am writes while it runs a task, each
  * at the moment its event happens. This file writes `task.bound`, `worker.started`,
- * `worker.ended`, `gate.result`, `monitor.blocked`, and `monitor.overridden`.
+ * `worker.ended`, `gate.result`, `monitor.blocked`, `monitor.overridden`,
+ * `lease.claimed`, `lease.renewed`, and `lease.released`.
  * The envelope and field names follow the RFC's contract (meter/schema/ae/v2).
  *
  * Each fact is one JSON line, one O_APPEND write, in
@@ -214,6 +215,58 @@ export const monitorBlocked = (o) => monitorFact({ ...o, type: "monitor.blocked"
 
 /** `monitor.overridden` (`trust: am`): a monitor saw a refused step let through (no call site yet: RFC 0055 (a)). */
 export const monitorOverridden = (o) => monitorFact({ ...o, type: "monitor.overridden" });
+
+/** The reasons a lease is released for (RFC 0055 (a)). */
+export const RELEASE_REASONS = Object.freeze([
+  "done", "blocked", "rate_limited", "sign_in", "restart_threshold", "ended", "by_lead", "fence_failed",
+]);
+
+const nonNegInt = (n, label) => {
+  if (!Number.isSafeInteger(n) || n < 0) throw new Error(`${label}: invalid integer ${n}`);
+  return n;
+};
+const hasTask = (row) => typeof row?.task === "string" && row.task.length > 0;
+
+/** `lease.claimed` (`trust: am`): after the bind's or a resume's doc.set returned. `fenced` is null in shadow. */
+export function leaseClaimed({ row, repo, ts, epoch, expiresMs, claimedMs, resume }) {
+  nonNegInt(epoch, "lease.claimed epoch");
+  nonNegInt(expiresMs, "lease.claimed expiresMs");
+  nonNegInt(claimedMs, "lease.claimed claimedMs");
+  nonNegInt(ts, "lease.claimed ts");
+  if (!hasTask(row)) return null;
+  return fact({
+    type: "lease.claimed", ts, row, repo,
+    identity: [String(epoch), String(claimedMs)],
+    data: { epoch, expires_ms: expiresMs, resume: resume === true, fenced: null },
+  });
+}
+
+/** `lease.renewed` (`trust: am`): the pass, after its doc.set returned. `ts` is the document's `renewed_ms`. */
+export function leaseRenewed({ row, repo, ts, epoch, expiresMs, turn }) {
+  nonNegInt(epoch, "lease.renewed epoch");
+  nonNegInt(expiresMs, "lease.renewed expiresMs");
+  nonNegInt(turn, "lease.renewed turn");
+  nonNegInt(ts, "lease.renewed ts");
+  if (!hasTask(row)) return null;
+  return fact({
+    type: "lease.renewed", ts, row, repo,
+    identity: [String(epoch), String(turn), String(ts)],
+    data: { epoch, expires_ms: expiresMs, turn },
+  });
+}
+
+/** `lease.released` (`trust: am`): after its doc.set returned. `ts` is the document's `released.ms`. */
+export function leaseReleased({ row, repo, ts, epoch, reason }) {
+  if (!RELEASE_REASONS.includes(reason)) throw new Error(`lease.released: unknown reason ${reason}`);
+  nonNegInt(epoch, "lease.released epoch");
+  nonNegInt(ts, "lease.released ts");
+  if (!hasTask(row)) return null;
+  return fact({
+    type: "lease.released", ts, row, repo,
+    identity: [String(epoch), reason, String(ts)],
+    data: { epoch, reason },
+  });
+}
 
 // ---- the repository, as the meter names it (meter/usagemeter/src/repo.rs) ----
 

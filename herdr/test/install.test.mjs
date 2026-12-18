@@ -3560,3 +3560,40 @@ test("a pack revive unit from before #1418 (no kept PATH) is refreshed by a reru
   assert.equal(readFileSync(unit, "utf8"), "[Unit]\nDescription=mine\n");
   assert.equal(calls().length, 2);
 });
+
+test("--uninstall removes the marked Linux lease timer and leaves user files alone", (t) => {
+  const s = scratch(t, { os: "Linux" });
+  s.addHerdrApp();
+  s.publish("9.9.0");
+  const log = join(s.root, "lease-systemctl.log");
+  exe(join(s.bin, "systemctl"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexit 0\n`);
+  const dir = join(s.home, ".config", "systemd", "user");
+  const service = join(dir, "automagik-herdr-lease.service");
+  const timer = join(dir, "automagik-herdr-lease.timer");
+  const userUnit = join(dir, "user.timer");
+  const install = () => s.run("--yes", "--no-usagemeter");
+  const uninstall = () => s.run("--uninstall", "--yes", "--no-usagemeter");
+  assert.equal(install().code, 0);
+  assert.equal(existsSync(service), false);
+  assert.equal(existsSync(timer), false);
+  const added = s.runCli("lease", "timer", "install");
+  assert.equal(added.code, 0, added.err);
+  assert.equal(existsSync(service), true);
+  assert.equal(existsSync(timer), true);
+  writeFileSync(userUnit, "[Timer]\nOnCalendar=daily\n");
+  const removed = uninstall();
+  assert.equal(removed.code, 0, removed.err + removed.out);
+  assert.equal(existsSync(service), false);
+  assert.equal(existsSync(timer), false);
+  assert.match(readFileSync(log, "utf8"), /^--user disable --now automagik-herdr-lease\.timer$/m);
+  assert.equal(readFileSync(userUnit, "utf8"), "[Timer]\nOnCalendar=daily\n");
+
+  assert.equal(install().code, 0);
+  writeFileSync(service, "[Service]\nType=oneshot\n");
+  writeFileSync(timer, "[Timer]\nOnCalendar=weekly\n");
+  const before = readFileSync(log, "utf8");
+  assert.equal(uninstall().code, 0);
+  assert.equal(readFileSync(service, "utf8"), "[Service]\nType=oneshot\n");
+  assert.equal(readFileSync(timer, "utf8"), "[Timer]\nOnCalendar=weekly\n");
+  assert.equal(readFileSync(log, "utf8"), before);
+});

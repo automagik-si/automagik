@@ -10,10 +10,11 @@
 // anything else runs here with HOME=home and `path` (a folder of fakes) first on PATH, in
 // --cwd or its home), and file read|edit --on (its files are paths here; hc's answers: exit 3
 // not_found, 1 edit_failed or unavailable, 4 machine_unknown, errors as JSON on stderr), and
-// connect: JSON-RPC lines on stdin, answered on stdout. Only doc.get, from state.docs (or the
-// machine's docs with `on`): { name: { value, version } }, absent { value: null, version: 0 }.
-// Every request is kept in state.connectRequests; doc.set (or anything else) fails the call
-// (exit 2), and state.connectHang answers nothing and runs on (its pid in state.connectPid).
+// connect: JSON-RPC lines on stdin, answered on stdout. doc.get and doc.set use state.docs
+// (or the machine's docs with `on`): { name: { value, version } }, absent { value: null, version: 0 }.
+// state.docSetConflicts counts simulated conflicts. state.noDocSet omits the method.
+// Every request is kept in state.connectRequests; other methods fail the call (exit 2).
+// state.connectHang answers nothing and runs on (its pid in state.connectPid).
 // state.connectBefore: raw lines printed before any answer (a notification, a broken line);
 // state.connectAnswer: a raw line printed in place of every answer.
 import net from "node:net";
@@ -813,16 +814,38 @@ switch (words[0]) {
     for (const line of lines) {
       const { id, method, params } = JSON.parse(line);
       if (state.connectAnswer !== undefined) { process.stdout.write(`${state.connectAnswer}\n`); continue; }
-      if (method !== "doc.get") fail(`fake hc: connect refuses ${method}`, 2);
+      if (method !== "doc.get" && method !== "doc.set") fail(`fake hc: connect refuses ${method}`, 2);
+      if (method === "doc.set" && state.noDocSet) {
+        out({ jsonrpc: "2.0", id, error: { code: -32601, message: "method not found" } });
+        continue;
+      }
       const error = (kind, message) => out({ jsonrpc: "2.0", id, error: { code: -32000, message, data: { kind } } });
-      let docs = state.docs ?? {};
+      let docs = state.docs ??= {};
       if (params.on !== undefined && params.on !== null) {
         const m = (state.machines ?? []).find((x) => x.name === params.on);
         if (!m) { error("machine_unknown", `unknown machine "${params.on}"`); continue; }
         if (m.state !== "connected") { error("unavailable", `${params.on} isn't connected`); continue; }
-        docs = m.docs ?? {};
+        docs = m.docs ??= {};
       }
-      out({ jsonrpc: "2.0", id, result: docs[params.name] ?? { value: null, version: 0 } });
+      if (method === "doc.set") {
+        if ((state.docSetConflicts ?? 0) > 0) {
+          state.docSetConflicts -= 1;
+          save();
+          error("conflict", "simulated conflict");
+          continue;
+        }
+        const curVer = docs[params.name]?.version ?? 0;
+        if (params.version !== curVer) {
+          error("conflict", `version mismatch: expected ${curVer}, got ${params.version}`);
+          continue;
+        }
+        const nextVer = curVer + 1;
+        docs[params.name] = { value: params.value, version: nextVer };
+        save();
+        out({ jsonrpc: "2.0", id, result: { version: nextVer } });
+      } else {
+        out({ jsonrpc: "2.0", id, result: docs[params.name] ?? { value: null, version: 0 } });
+      }
     }
     break;
   }
