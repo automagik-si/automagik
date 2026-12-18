@@ -133,7 +133,7 @@ test('Omni Connect scopes are registered only on Alex CLI and never on managed o
     .toEqual(['alex-cli']);
   expect(localDeviceScopes.filter(scope => scope.startsWith('omni:'))).toEqual([]);
   expect(identityResources.map(({ identifier, scopes }) => ({ identifier, scopes }))).toEqual([
-    { identifier: llm, scopes: identityScopes },
+    { identifier: llm, scopes: [...identityScopes, 'llm:inference', 'llm:usage:read'] },
   ]);
 
   const db = await id.db();
@@ -463,7 +463,7 @@ test('clientSeedSQL re-seed preserves op:omni:* resources and links while stripp
 
   // Stray links on managed resources were stripped.
   expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
-    .bind(llm).all()).results).toEqual([{ clientId: 'alex-cli' }, { clientId: 'omni-device' }]);
+    .bind(llm).all()).results).toEqual([{ clientId: 'alex-cli' }, { clientId: 'automagik-desktop-alex' }, { clientId: 'omni-device' }]);
   expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
     .bind(workit).all()).results).toEqual([{ clientId: 'workit-cli' }, { clientId: 'workit-mcp' }]);
 });

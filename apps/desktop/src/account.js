@@ -1,3 +1,4 @@
+import { DEFAULT_ISSUER, DEFAULT_CLIENT_ID, createProtectedAlexFlow } from './sign-in.js'
 // The person signed in to Automagik Cloud or a remote self-hosted instance, in the desktop's main
 // process only. The access token lives here, in memory, and never crosses the IPC bridge or
 // reaches a page; the refresh token goes to C1.1's secure store (secure-tokens.js) and nothing
@@ -300,9 +301,21 @@ export function createAccount({ settings, flow = null, store = null, now = Date.
     signIn,
     signOut,
     accessToken,
+    // Main process only. Do not return the subject or the flow through IPC.
+    protectedAlexFlow({ openExternal, fetch } = {}) {
+      if (issuer !== DEFAULT_ISSUER || settings.clientId !== DEFAULT_CLIENT_ID ||
+          !signedInNow() || signingIn || !claims?.sub) return null
+      const subject = claims.sub
+      const epoch = generation
+      return createProtectedAlexFlow({
+        subject, openExternal, fetch,
+        isCurrent: () => epoch === generation && signedInNow() && claims?.sub === subject,
+      })
+    },
     status,
     /** Stop the flow's listener for good (the app is quitting). */
     close() {
+      generation += 1
       flow?.close?.()
     },
   })

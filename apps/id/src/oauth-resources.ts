@@ -1,4 +1,5 @@
 export const identityScopes = ['openid', 'profile', 'offline_access'];
+export const protectedAlexScopes = ['llm:inference', 'llm:usage:read'];
 export const brainScopes = ['brain:agent', 'brain:interactive', 'brain:admin', 'brain:diagnostics'];
 export const workitScopes = ['workit:read', 'workit:write'];
 export const omniConnectScopes = [
@@ -60,7 +61,7 @@ export const alexMcpScopes = [...alexMcpReadScopes, ...alexMcpExecutionScopes, .
 export const oauthResourceOptions = {
   scopes: [
     ...identityScopes, ...brainScopes, ...workitScopes, ...omniConnectScopes, ...omniAttachmentScopes,
-    ...alexMcpScopes,
+    ...alexMcpScopes, ...protectedAlexScopes,
   ],
   enforcePerClientResources: true,
 };
@@ -75,13 +76,13 @@ export const localDeviceScopes = [...identityScopes, ...brainScopes];
 export const brainAccessTokenTtl = 300;
 
 /**
- * RFC 8707 resources that carry only the identity scopes, each with the reviewed clients
+ * RFC 8707 resources that accept the identity scopes, each with the reviewed clients
  * linked to it. A client not listed here is refused the resource (`enforcePerClientResources`).
  */
 export const identityResources = [
   {
     identifier: 'https://llm.automagik.si', name: 'Automagik LLM Gateway', accessTokenTtl: 300,
-    scopes: identityScopes, clientIds: ['alex-cli', 'omni-device'],
+    scopes: [...identityScopes, ...protectedAlexScopes], clientIds: ['alex-cli', 'automagik-desktop-alex', 'omni-device'],
   },
 ];
 

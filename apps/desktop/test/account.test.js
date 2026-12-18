@@ -441,3 +441,22 @@ test('a closing app closes the flow, and start runs once', async () => {
   account.close()
   assert.equal(flow.calls.close, 1)
 })
+
+test('protected Alex requires the default signed-in account and cannot follow a new session', async () => {
+  const { DEFAULT_SIGN_IN_SETTINGS } = await import('../src/sign-in.js')
+  const account = createAccount({ settings: DEFAULT_SIGN_IN_SETTINGS, flow: fakeFlow() })
+  const options = { openExternal: assert.fail, fetch: assert.fail }
+  assert.equal(account.protectedAlexFlow(options), null)
+  await account.signIn()
+  const grant = account.protectedAlexFlow(options)
+  assert.equal(grant.clientId, 'automagik-desktop-alex')
+  assert.equal('sub' in account.status(), false)
+  await account.signOut()
+  await account.signIn()
+  await assert.rejects(grant.signIn(), { code: 'subject' })
+  await assert.rejects(grant.refresh('fixture'), { code: 'subject' })
+  grant.close()
+  const other = createAccount({ settings: ON, flow: fakeFlow() })
+  await other.signIn()
+  assert.equal(other.protectedAlexFlow(options), null)
+})
