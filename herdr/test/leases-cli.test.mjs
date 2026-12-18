@@ -187,3 +187,25 @@ test("without a normalizable remote the worker never calls hc connect and show e
   assert.deepEqual(facts(s), []);
   assert.deepEqual(shadow(s), []);
 });
+
+test("lease pass resumes a no-status pane released as blocked when its screen changes", (t) => {
+  const s = scene(t);
+  addRemote(s);
+  const started = worker(s);
+  assert.equal(started.code, 0, started.err);
+  const terminal = started.json().terminal;
+  patchPane(s, terminal, { status: null, turn: 0, screen: "Do you want to proceed?\n[y/n]\n" });
+  const first = pass(s);
+  assert.equal(first.code, 0, first.err);
+  assert.deepEqual(first.json().released.map((entry) => [entry.task, entry.reason]), [[task, "blocked"]]);
+  assert.equal(doc(s).value.state, "released");
+
+  patchPane(s, terminal, { screen: "continuing work on the fix\n" });
+  const second = pass(s);
+  assert.equal(second.code, 0, second.err);
+  assert.deepEqual(second.json().resumed.map((entry) => [entry.task, entry.terminal]), [[task, terminal]]);
+  assert.equal(doc(s).value.state, "held");
+  const resumes = facts(s).filter((fact) => fact.type === "lease.claimed" && fact.data.resume === true);
+  assert.equal(resumes.length, 1);
+  assert.equal(resumes[0].data.fenced, null);
+});

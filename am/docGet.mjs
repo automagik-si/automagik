@@ -114,7 +114,11 @@ export async function docSet(name, value, version, opts = {}) {
   if (!isVersion(version)) throw new DocError(`hc: doc.set ${name} needs a nonnegative integer version.`);
   const params = { name, value, version, ...(opts.machine === undefined ? {} : { on: opts.machine }) };
   const result = await call("doc.set", params, name, opts);
-  if (!result || typeof result !== "object" || !isVersion(result.version)) {
+  if (!result || typeof result !== "object" || Array.isArray(result)) {
+    throw new DocError(`hc: doc.set ${name} answered no result object.`, 1, "unreadable");
+  }
+  if (!("version" in result)) return { version: null };
+  if (!isVersion(result.version)) {
     throw new DocError(`hc: doc.set ${name} answered no integer version.`, 1, "unreadable");
   }
   return { version: result.version };

@@ -9664,9 +9664,9 @@ async function readScreenText(terminal) {
  * an empty screen that a caller could mistake for "the dialog is gone" (which would heal an
  * episode or cancel a queued restart without any evidence).
  */
-async function readScreenCapture(terminal) {
+async function readScreenCapture(terminal, { timeout } = {}) {
   try {
-    const r = await hc(["read", terminal, "--lines", "40", "--json"]);
+    const r = await hc(["read", terminal, "--lines", "40", "--json"], { timeout });
     if (r.code !== 0) return { ok: false };
     const text = JSON.parse(r.stdout)?.text;
     return screenLines(text).some(line => line.trim()) ? { ok: true, text } : { ok: false };
@@ -15797,9 +15797,9 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
     if (killed.code !== 0) {
       throw new Error(`Couldn't end ${terminal}. Ask its bot to run am worker kill ${terminal}.`);
     }
-    const unrecorded = await recordWorkerEnded(row, handover.state, killed.endedPane);
+    const { warning: unrecorded, repo } = await recordWorkerEnded(row, handover.state, killed.endedPane);
     if (unrecorded) warnings.push(unrecorded);
-    await shadowRelease(row, handover.state, deadline);
+    await shadowRelease(row, handover.state, deadline, repo);
     if (killed.endedPane && await untrackedWorkerReport(source, worktree)) {
       const current = lstatSync(source, { throwIfNoEntry: false });
       if (current && reportFileIdentity(current) === identity) unlinkSync(source);
@@ -15816,7 +15816,8 @@ async function finishWorkerReport(core, terminal, created, lock, handover) {
  * RFC 0055 (a): the worker.ended fact `am worker done` writes once its pane ended, from the
  * launch's start row (`row`), in the core's app home its ledger row is in. `how`: the report's
  * state (done or blocked); `ended`: the pane as hc gave it at the kill, when it did. The
- * threshold is the bot's own restartAt now (open question 3). A warning, or null.
+ * threshold is the bot's own restartAt now (open question 3). Returns `{ warning, repo }`, with
+ * `warning` null when the fact was written.
  */
 async function recordWorkerEnded(row, how, ended) {
   let bot = null;
@@ -15825,7 +15826,7 @@ async function recordWorkerEnded(row, how, ended) {
   const f = workerEnded({ row, repo, ts: Number.isSafeInteger(ended?.finished_ms) ? ended.finished_ms : Date.now(), how,
     exitCode: ended?.exit_code, signal: ended?.signal, threshold: workerRestartAt(bot) });
   const why = appendFact(appHome(), f);
-  return why ? `${row.terminal}'s worker.ended fact isn't in ${FACTS_DIR}: ${why}.` : null;
+  return { warning: why ? `${row.terminal}'s worker.ended fact isn't in ${FACTS_DIR}: ${why}.` : null, repo };
 }
 
 function docErrorWhy(e) {
@@ -15983,20 +15984,19 @@ async function shadowBind(lease, { row, repo, turn }) {
   }
 }
 
-async function shadowRelease(row, reason, deadline) {
+async function shadowRelease(row, reason, deadline, repo) {
   try {
-    if (!row?.task || !writesWorktree({ [WORKER_ROLE_LABEL]: row.role }) || !launchKey(row)) return;
-    const left = Math.min(LEASE_STEP_MS, Math.max(0, deadline - Date.now()));
-    if (left <= 0) {
+    if (!row?.task || !writesWorktree({ [WORKER_ROLE_LABEL]: row.role }) || !launchKey(row) || !repo) return;
+    const now = Date.now();
+    const stepDeadline = Math.min(deadline, now + LEASE_STEP_MS);
+    if (stepDeadline <= now) {
       shadowSkip("release", "timeout", row.task);
       return;
     }
-    const repo = await repoOf(row.project, workerReportGit);
-    if (!repo) return;
     const name = leaseName(repo, row.task);
     const res = await docUpdate(name, (val) => releaseDecision(val, {
       core: row.core, terminal: row.terminal, createdMs: row.created_ms, reason, now: Date.now(),
-    }), { tries: CAS_TRIES, ...leaseDocOpts(Date.now() + left) });
+    }), { tries: CAS_TRIES, ...leaseDocOpts(stepDeadline) });
     if (res.written) appendFact(appHome(), leaseReleased({
       row, repo, ts: res.value.released.ms, epoch: res.value.epoch, reason,
     }));
@@ -18541,7 +18541,8 @@ async function passLeaseObservation(value, core, row, ledger, opts) {
   if (value.state === "released" && !resumable && !(Date.now() - value.released?.ms >= RETIRE_MS)) return {};
   const hc = await hcState(holder.terminal, { timeout: leaseCallOpts(opts).timeoutMs });
   if (hc.state !== "live" || hc.get?.created_ms !== holder.created_ms || (value.state !== "held" && !resumable)) return { hc };
-  const capture = hc.get?.status?.state === "working" ? null : await readScreenCapture(holder.terminal);
+  const capture = hc.get?.status?.state === "working" ? null
+    : await readScreenCapture(holder.terminal, { timeout: leaseCallOpts(opts).timeoutMs });
   const screen = capture?.ok ? capture.text : null;
   let overThreshold = false;
   if (row?.project && resolveAgent(row.agent) === "claude") {
@@ -18619,10 +18620,12 @@ async function passIndexedLease(name, entry, core, opts, ledger, starts, state, 
   } else {
     out[decision.action] += 1;
   }
-  if (current?.state !== "held" || (previous && !sameScreenLaunch) || !sameLeaseHolder(current.holder, holder)) {
+  const keepScreen = current?.state === "held"
+    || (current?.state === "released" && RESUME_REASONS.includes(current.released?.reason));
+  if (!keepScreen || (previous && !sameScreenLaunch) || !sameLeaseHolder(current.holder, holder)) {
     delete state.screens[name];
   }
-  if (current?.state === "held" && sameLeaseHolder(current.holder, holder) && digest && (!sameScreenLaunch || previous.digest !== digest)) {
+  if (keepScreen && sameLeaseHolder(current.holder, holder) && digest && (!sameScreenLaunch || previous.digest !== digest)) {
     state.screens[name] = { terminal: holder.terminal, created_ms: holder.created_ms, digest, at: now };
   }
 }
@@ -18790,8 +18793,10 @@ async function leaseTimerSystemd(opts, verb) {
   if (!ours) throw new CliError("An unmarked lease timer or service file is present. The files were left in place.");
   if (verb === "uninstall") {
     if (!installed) return opts.json ? { service, timer, removed: false } : "The lease pass timer is not installed.";
-    const off = await systemctl(["disable", "--now", LEASE_TIMER]);
-    if (off.code !== 0) throw new CliError(`Could not disable the lease pass timer (${leaseTimerSaid(off)}).`);
+    if (timerText !== null) {
+      const off = await systemctl(["disable", "--now", LEASE_TIMER]);
+      if (off.code !== 0) throw new CliError(`Could not disable the lease pass timer (${leaseTimerSaid(off)}).`);
+    }
     for (const leaseUnit of [service, timer]) if (existsSync(leaseUnit)) unlinkSync(leaseUnit);
     const reload = await systemctl(["daemon-reload"]);
     if (reload.code !== 0) throw new CliError(`The lease timer files were removed. systemd could not reload (${leaseTimerSaid(reload)}).`);

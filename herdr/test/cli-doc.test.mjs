@@ -208,3 +208,18 @@ test("docUpdate does not retry an unsupported method and honors the absolute dea
   await assert.rejects(docUpdate("check", () => METER, { ...opts, deadlineMs: Date.now() - 1 }), { kind: "timeout" });
   assert.equal(s.hcState().connectRequests.length, 2);
 });
+
+test("docSet accepts a result object without version as null version and rejects invalid answers", async (t) => {
+  for (const result of [{}, { ok: true }]) {
+    const s = scene(t, { connectAnswer: JSON.stringify({ jsonrpc: "2.0", id: 1, result }) });
+    assert.deepEqual(await docSet("check", METER, 0, { hc: s.hc, env: s.env }), { version: null });
+  }
+  for (const result of [undefined, null, "ok", [], { version: null }, { version: "1" }, { version: -1 }, { version: 1.5 }]) {
+    const s = scene(t, { connectAnswer: JSON.stringify({ jsonrpc: "2.0", id: 1, result }) });
+    await assert.rejects(docSet("check", METER, 0, { hc: s.hc, env: s.env }), { kind: "unreadable" });
+  }
+  const err = scene(t, {
+    connectAnswer: JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32000, message: "nope", data: { kind: "conflict" } } }),
+  });
+  await assert.rejects(docSet("check", METER, 0, { hc: err.hc, env: err.env }), { kind: "conflict" });
+});

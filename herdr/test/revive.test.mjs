@@ -2461,8 +2461,8 @@ test("#1418 defect A K9: revive of a keep-wrapped helper running no agent (npm r
 });
 
 test("lease timer definitions keep their marks, quote the runner and use a five-minute interval", () => {
-  const runner = "/home/test folder/am";
-  const env = { PATH: "/bin:/usr/bin", HERDR_APP_HOME: "/home/test & app" };
+  const runner = "/opt/am tools/am";
+  const env = { PATH: "/bin:/usr/bin", HERDR_APP_HOME: "/srv/am & app" };
   const service = leaseServiceText({ runner, env });
   assert.equal(leaseServiceIsOurs(service), true);
   assert.ok(service.includes(`ExecStart="${runner}" lease pass`), service);
@@ -2475,7 +2475,7 @@ test("lease timer definitions keep their marks, quote the runner and use a five-
   assert.equal(leasePlistIsOurs(plist), true);
   assert.ok(plist.includes(`<string>${runner}</string>`));
   assert.match(plist, /<key>StartInterval<\/key><integer>300<\/integer>/);
-  assert.match(plist, /test &amp; app/);
+  assert.match(plist, /am &amp; app/);
   assert.doesNotMatch(plist, /RunAtLoad|KeepAlive/);
 });
 
@@ -2502,6 +2502,18 @@ test("am lease timer installs, checks and removes only the marked Linux units", 
   writeFileSync(timer, "user timer\n");
   assert.equal(run("uninstall").code, 1);
   assert.equal(readFileSync(timer, "utf8"), "user timer\n");
+});
+
+test("am lease timer uninstall removes an orphaned marked Linux service without disabling a missing timer", (t) => {
+  const s = world(t, { os: "Linux" });
+  const service = leaseServicePath(s.home);
+  mkdirSync(dirname(service), { recursive: true });
+  writeFileSync(service, leaseServiceText({ runner: "/opt/am/am", env: { PATH: "/bin:/usr/bin" } }));
+  const removed = s.cli(["lease", "timer", "uninstall", "--json"]);
+  assert.equal(removed.code, 0, removed.err);
+  assert.deepEqual(removed.json(), { service, timer: leaseTimerPath(s.home), removed: true });
+  assert.equal(existsSync(service), false);
+  assert.deepEqual(s.sysCalls(), ["--user daemon-reload"]);
 });
 
 test("am lease timer install leaves no files when the systemd user session fails", (t) => {
