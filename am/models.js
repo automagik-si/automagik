@@ -1458,6 +1458,56 @@ export function autoModeArgs(agentKey, bot = null, run = []) {
   return [...mode.args];
 }
 
+// ---- Remote Control on a bot's seat (Claude Code) ----
+//
+// Claude Code's `--remote-control [name]` starts an interactive session a person can also reach
+// from claude.ai and the Claude app. A Claude Code bot whose record has `remoteControl: true`
+// starts its seat with it, named after the bot, on every launch the pack builds for the seat
+// (start, restart, revive and a linked machine's start). Its workers never take it: a worker is
+// not the seat (workerLaunchArgv drops the field). Off is the default, and only `true` is stored.
+
+/** Why `value` can't be stored as `agentKey`'s `remoteControl`, or null (absent or fine). One line. */
+export function remoteControlProblem(agentKey, value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") return `remoteControl ${JSON.stringify(value)} is not a boolean`;
+  if (value && agentKey !== "claude") {
+    const name = agentKey ? (AGENTS[agentKey]?.name ?? agentKey) : "no coding agent";
+    return `Remote Control is Claude Code's (--remote-control); this bot runs ${name}`;
+  }
+  return null;
+}
+
+/**
+ * The Remote Control name a launch's own command line names: the word after --remote-control
+ * (or after `=`), "" for the flag with no name, null when it names none. Words after `--` are
+ * prompt text.
+ */
+export function remoteControlFrom(argv) {
+  const { args } = agentArgv(argv);
+  let found = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const w = args[i];
+    if (w === "--") break;
+    if (w.startsWith("--remote-control=")) found = w.slice("--remote-control=".length);
+    else if (w === "--remote-control") {
+      const next = args[i + 1];
+      found = typeof next === "string" && next && !next.startsWith("-") ? next : "";
+    }
+  }
+  return found;
+}
+
+/**
+ * The words that start `bot`'s Claude Code seat with Remote Control on: `--remote-control` and
+ * the bot's name, [] for another agent, a bot without `remoteControl: true` and a run that
+ * already names its own --remote-control (a programs.json override).
+ */
+export function remoteControlArgs(agentKey, bot = null, run = []) {
+  if (agentKey !== "claude" || bot?.remoteControl !== true) return [];
+  if (runNames(run, ["--remote-control"])) return [];
+  return ["--remote-control", String(bot.name || bot.id || "bot")];
+}
+
 // Claude Code 2.1.327's person-at-the-keyboard features (#1558): a suggested next prompt after
 // every turn, a recap when a person returns, and progress summaries of running subagents. On a
 // bot seat nobody reads them, and each call carries the seat's whole context. The launch turns
@@ -1515,6 +1565,7 @@ export function withPersonFeatures(agentKey, argv, bot = null) {
  * flags this pack adds for that agent's automatic mode. They are added here, so a bot's start,
  * its restart and its workers all take them from the definition, never from an old pane's command.
  * A Claude run also gets the person-feature settings off, unless the bot keeps them (#1558).
+ * A Claude bot with `remoteControl: true` also starts with Remote Control on, named after it.
  * A Codex run loses its own approval and sandbox words first (codexClean, #1125; `where`, the
  * launch's codexWhere when the caller knows it, also stops an --add-dir of the home folder or an
  * app home, by any alias); the mode words go before a `--` in it, so they stay options.
@@ -1522,7 +1573,8 @@ export function withPersonFeatures(agentKey, argv, bot = null) {
 export function launchRun(agentKey, run, bot, where = null) {
   if (agentKey !== "codex") {
     const words = agentKey === "hermes" ? hermesPairRun(run, bot) : run;
-    return [...withPersonFeatures(agentKey, words, bot), ...autoModeArgs(agentKey, bot, run)];
+    return [...withPersonFeatures(agentKey, words, bot), ...autoModeArgs(agentKey, bot, run),
+      ...remoteControlArgs(agentKey, bot, run)];
   }
   const { argv } = codexClean(run, where);
   const cut = argv.indexOf("--");

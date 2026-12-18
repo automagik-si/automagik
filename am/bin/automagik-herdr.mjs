@@ -40,7 +40,7 @@ import { isHcTerminalId } from "../hcProxy.mjs";
 import { PANE_ENV_PATH, agentOnMachine, interpreterPath, paneEnvOf } from "../agentPath.mjs";
 import { amPartEntryPath, amPartRunnerPath, briefingFilePath, briefingPath, installHook, launchBriefingText, runnerPath, screenTail, stableBriefingPath, withExclude } from "../briefingText.mjs";
 import { gatherBriefing } from "../briefing.mjs";
-import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, resolveAgent, resumeAfterTurn, resumesById,
+import { codexTrustKeptWarning, codexTrustPlan, codexTrustWarning, withCodexTrust, AGENTS, AGY_MODE_DEFAULT, AGY_MODES, AUTO_MODE, AUTO_MODE_NONE, PERMISSION_MODE_DEFAULT, PERMISSION_MODE_WHAT, agentArgv, agentKeyOfArgv, agyGuarded, agyModeArgs, agyModeOf, agyModeProblem, agyModeWarning, agyPermissionPlan, agyRuleProblem, agySandbox, agySettingsArgs, agySettingsDir, agySettingsPlan, antigravityModelRefusal, autoModeArgs, codexClean, codexCleanNote, codexConfigValue, codexEffortProblem, codexProfileFrom, codexProfileName, codexSettingsFrom, CODEX_DIR_VARS, codexGrantPaths, codexGrantPlan, codexWithheldWarning, codexKeepDirs, codexWhere, codexWhereThere, absPath, cleanPath, configTexts, defaultModel, defaultModelFrom, seatSettingsArgs, tierName, tierProblem, withCodexGrants, choosesSession, continuesAnywhere, briefingFileOf, briefingHook, briefingLaunch, briefingOwnConfig, briefingWay, configPaths, detectModel, knownModels, knownModelsFrom, offeredModelsFrom, agModelsPath, launchRun, modelArgs, modelRefusal, ownPromptIn, ownsSession, permissionModeArgs, permissionModeFrom, permissionModeProblem, permissionModesOf, remoteControlFrom, remoteControlProblem, resolveAgent, resumeAfterTurn, resumesById,
   AGY_DENY_PROFILE_DEFAULT, agyDenyProfileOf, agyDenyProfileProblem, agyDenySeatProblem, agyDropDenyProblem, mayRelaxAgyDeny, storedAgyPermissions,
   AGY_BRIEFINGS_DIR, promptArgs, promptByMessage, sessionIdArgs, shownModel, withAgyBriefingTrust, withAgySettings, withBriefing, withOverrides } from "../models.js";
 import { AG_MODELS_TIMEOUT_MS, agModelsSpawnResult, refreshAgModelsSync } from "../modelCache.js";
@@ -2092,6 +2092,12 @@ function describe(project, bot, view, hcError, projects = null, observation = nu
     : paneArgv ? (detectedPermission ? { value: detectedPermission, source: "detected" } : { value: null, source: "live" })
       : bot.permissionMode ? { value: bot.permissionMode, source: "roster" }
         : { value: PERMISSION_MODE_DEFAULT, source: "default" };
+  // Remote Control, read the same way: a live pane's command line says whether that process
+  // runs it; only a bot that isn't running is reported from its record.
+  const detectedRemote = paneArgv && agentKey === "claude" ? remoteControlFrom(paneArgv) : null;
+  const shownRemote = agentKey !== "claude" ? { value: null, source: null }
+    : paneArgv ? (detectedRemote !== null ? { value: true, source: "detected" } : { value: null, source: "live" })
+      : { value: bot.remoteControl === true, source: bot.remoteControl === true ? "roster" : "default" };
   // The workers' Antigravity mode is shown as the default (auto) when their agent is Antigravity.
   const worker = bot.worker && typeof bot.worker === "object" ? { ...bot.worker } : null;
   if (worker && resolveAgent(worker.agent ?? bot.agent) === "antigravity") worker.agyMode = agyModeOf(worker.agyMode);
@@ -2139,6 +2145,10 @@ function describe(project, bot, view, hcError, projects = null, observation = nu
     effort: shownEffort.value, effortSource: shownEffort.source, pinnedEffort: bot.effort ?? null,
     tier: shownTier.value, tierSource: shownTier.source, pinnedTier: bot.tier ?? null,
     permissionMode: shownPermission.value, permissionModeSource: shownPermission.source, pinnedPermissionMode: bot.permissionMode ?? null,
+    remoteControl: shownRemote.value, remoteControlSource: shownRemote.source,
+    remoteControlName: shownRemote.source === "detected" ? (detectedRemote || null)
+      : shownRemote.value ? (bot.name || bot.id) : null,
+    pinnedRemoteControl: agentKey === "claude" ? bot.remoteControl === true : null,
     agyMode: bot.agent === "antigravity" ? agyModeOf(bot.agyMode) : (typeof bot.agyMode === "string" && bot.agyMode ? bot.agyMode : null),
     terminal: held?.binding.terminal ?? null, status, duplicate: false, since: held?.binding.at ?? null,
     ...(held?.looksEnded ? { looksEnded: true } : {}),
@@ -2495,7 +2505,7 @@ const OPTIONS = {
   model: { type: "string" }, "no-model": { type: "boolean" }, rank: { type: "string" }, "hc-proxy": { type: "string" },
   "restart-at": { type: "string" }, "no-restart-at": { type: "boolean" }, due: { type: "boolean" },
   wake: { type: "string" }, "no-wake": { type: "boolean" },
-  "person-features": { type: "string" }, "permission-mode": { type: "string" },
+  "person-features": { type: "string" }, "permission-mode": { type: "string" }, "remote-control": { type: "string" },
   "agy-mode": { type: "string" }, "worker-agy-mode": { type: "string" },
   "hermes-home": { type: "string" }, "hermes-profile": { type: "string" }, "no-hermes": { type: "boolean" },
   "agy-allow": { type: "string", multiple: true }, "agy-deny": { type: "string", multiple: true },
@@ -2558,6 +2568,8 @@ Usage: am <command> [options]                   (every command takes --json and 
          [--permission-mode MODE]       Claude Code only: the bot's own --permission-mode
                                        (acceptEdits, auto, bypassPermissions, manual, dontAsk,
                                        plan); default auto, empty on edit clears it
+         [--remote-control on|off]      Claude Code only: the seat starts with Remote Control
+                                       on, named after the bot (never its workers); default off
          [--instructions TEXT | --instructions-file F|-] [--lead BOT [--lead-project DIR]] [--category ID]
          [--cross-member BOT@DIR]...   reciprocal cross-project member(s) reporting to this lead
          [--character C --colour K | --omni] [--model M] [--rank R]
@@ -2613,6 +2625,7 @@ Usage: am <command> [options]                   (every command takes --json and 
              [--worker-agent-home=] [--worker-tier=]
              [--agy-mode=auto] [--worker-agy-mode=auto]   (empty: cleared; auto is the default)
              [--person-features on|off]   (Claude Code only; default off)
+             [--remote-control on|off] [--remote-control=]   (Claude Code only; default off)
              [--agy-deny-profile=] [--agy-drop-deny=]   reset to strict or clear individual drops
              [--agy-allow=] [--agy-deny=] [--cross-member=]   (empty: cleared)
              [--no-agy-permissions]   clear allow, deny and dropDeny, keeping the profile
@@ -2632,6 +2645,9 @@ Usage: am <command> [options]                   (every command takes --json and 
   start, restart and revive passes it, independent of the model, effort and tier, and a value
   Claude Code doesn't accept is refused. --permission-mode= clears it back to the pack's auto
   mode. Another agent has no per-bot permission mode: a value for one is refused, never dropped.
+  Remote Control (Claude Code): --remote-control on starts the bot's seat with Claude Code's
+  --remote-control, named after the bot, on every start, restart and revive; its workers never
+  take it. off or --remote-control= clears it. Another agent has none: on is refused.
   main <bot> [--old-lead <bot>] [--dry-run]
                                 hand over the main role and list the members that follow it
                                 --old-lead sets the previous main's lead. --dry-run previews the hand-over.
@@ -3439,6 +3455,24 @@ export function entryFrom(opts, base, project, { creating, listOf = null, saving
   if (storedPermission && !claudeBot) {
     entry.permissionMode = "";
     report([`${entry.name}: its permission mode was cleared, since it is Claude Code's and it runs ${entry.agent || "no agent"}.`]);
+  }
+  // Remote Control on the bot's Claude Code seat (--remote-control <bot name>), on every start,
+  // restart and revive of the seat, never on its workers. Off (or empty) clears it: off is the
+  // default, so only on is stored. On another agent it is refused and nothing is saved; an agent
+  // change that leaves a stored one clears it and says so.
+  if (opts["remote-control"] !== undefined) {
+    if (!["on", "off", ""].includes(opts["remote-control"])) {
+      throw new CliError("--remote-control is on or off (or --remote-control= to clear); nothing was saved.", 2);
+    }
+    if (opts["remote-control"] === "on") {
+      const why = remoteControlProblem(entry.agent ? resolveAgent(entry.agent, agentTable()) : null, true);
+      if (why) throw new CliError(`--remote-control: ${why}; nothing was saved.`, 2);
+      entry.remoteControl = true;
+    } else entry.remoteControl = false;
+  }
+  if (entry.remoteControl === true && !claudeBot) {
+    entry.remoteControl = false;
+    report([`${entry.name}: Remote Control was turned off, since it is Claude Code's and it runs ${entry.agent || "no agent"}.`]);
   }
   // Antigravity's execution mode: applied at launch (auto unless another is stored), so the
   // default is written as no field at all and auto clears a stored one.
@@ -4256,6 +4290,11 @@ async function cmdShow(opts, [ref]) {
       : info.permissionModeSource === "live"
         ? [`  permission   not named by its live command line (${info.pinnedPermissionMode
           ? `its record's ${info.pinnedPermissionMode} applies to its next start` : "the pack's auto mode applies to its next start"})`]
+        : []),
+    ...(info.remoteControlSource === "live"
+      ? [`  remote ctl   not named by its live command line (${info.pinnedRemoteControl
+        ? "its record turns it on at its next start" : "off at its next start"})`]
+      : info.remoteControlSource ? [`  remote ctl   ${info.remoteControl ? `on${info.remoteControlName ? ` as ${info.remoteControlName}` : ""}` : "off"} (${info.remoteControlSource})`]
         : []),
     ...(info.agyDenyProfile === "lead" ? ["  agy deny profile  lead"] : []),
     ...(info.agyMode ? [`  agy mode     ${info.agyMode}`] : []),
