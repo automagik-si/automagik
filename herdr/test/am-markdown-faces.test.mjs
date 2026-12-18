@@ -8,7 +8,7 @@
 // case must not write into the next one's `slots`/`show`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
@@ -27,7 +27,7 @@ registerHooks({
 const herdr = await import(stubs.herdr);
 const { state } = herdr;
 const { default: MdMenu } = await import("../mods/am-markdown/main.js");
-const { index, textOf, nodes } = await import(stubs["gpui-kit"]);
+const { index, textOf, nodes, all } = await import(stubs["gpui-kit"]);
 
 const SLOTS = "am.markdown.slots";
 const SHOW = "am.markdown.show";
@@ -124,7 +124,7 @@ test("the menu lists the Markdown the terminal printed, and hides a path that is
   const dir = folder();
   const view = await menuView(dir);
   assert.match(textOf(view.render(cxFor())), /NOTES\.md/, "the printed file is a row");
-  assert.match(textOf(view.render(cxFor())), /Markdown in this terminal/);
+  assert.match(textOf(view.render(cxFor())), /Markdown and images in this terminal/);
 
   // A path the terminal printed but that is not on disk never becomes a row.
   const pane = { pane: "p1", tab: "t1", terminal: "t1", focused: true, cwd: dir };
@@ -132,10 +132,10 @@ test("the menu lists the Markdown the terminal printed, and hides a path that is
   state.focused = { tab: "t1", pane: "p1" };
   const spent = new MdMenu();
   spent.init(null, cxFor());
-  await until(() => spent.note === "No Markdown files in this terminal", "the empty-menu note");
+  await until(() => spent.note === "No Markdown or image files in this terminal", "the empty-menu note");
   const empty = textOf(spent.render(cxFor()));
   assert.doesNotMatch(empty, /MISSING\.md/);
-  assert.match(empty, /No Markdown files in this terminal/);
+  assert.match(empty, /No Markdown or image files in this terminal/);
 });
 
 test("a click splits a new pane to the right, as am-markdown, and records its slot", async () => {
@@ -232,7 +232,7 @@ for (const [why, says] of [
     const bare = await open(dir, () => ({ code: 0, stdout: none, stderr: "" }));
     await until(() => !bare.searching, "find to end");
     assert.match(bare.note, says);
-    assert.doesNotMatch(textOf(bare.render(cxFor())), /No Markdown files/);
+    assert.doesNotMatch(textOf(bare.render(cxFor())), /No Markdown or image files/);
   });
 }
 
@@ -240,7 +240,7 @@ test("a failed hc read shows its stderr instead of an empty list", async () => {
   const view = await open(folder(), () => ({ code: 1, stdout: "", stderr: "no such terminal" }));
   await until(() => view.note !== null && view.note !== undefined && !view.searching, "the error note");
   assert.match(view.note, /no such terminal/);
-  assert.doesNotMatch(view.note, /No Markdown files/);
+  assert.doesNotMatch(view.note, /No Markdown or image files/);
 });
 
 test("a failing existence check shows the error, not an empty list", async () => {
@@ -504,4 +504,93 @@ test("the wait is bounded", async () => {
   const full = await open(dir, () => ({ code: 0, stdout: whole(`see ${dir}/NOTES.md\n`) }), "t1", working);
   await until(() => !full.searching, "the whole first read");
   assert.equal(timers.length, 0);
+});
+
+// Images (the preview draws them): a printed picture is a row, and its preview copies it under the
+// app's folder, because Herdr's image() draws only a path there.
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 1, 2, 3, 4]);
+const sends = (what) => state.calls.filter((c) => c.kind === "exec" && c.command === "sh" && c.args[1].includes(what)).length;
+
+const previewView = async (file, on = null) => {
+  await reset({ props: { file, on }, panes: [] });
+  state.calls.length = 0;
+  state.appHome = mkdtempSync(join(tmpdir(), "am-markdown-app-"));
+  const view = new MdMenu();
+  view.init(null, cxFor());
+  return view;
+};
+const drawn = (view) => all(view.render(cxFor())).filter((n) => n.kind === "image").map((n) => n.arg);
+
+test("the menu lists a printed image beside the Markdown, with its own icon", async () => {
+  const dir = folder();
+  writeFileSync(join(dir, "shot.png"), PNG);
+  const pane = { pane: "p1", tab: "t1", terminal: "t1", focused: true, cwd: dir };
+  await reset({ props: { tab: "pane", target: { pane: "p1" } }, panes: [pane], printed: `opened ${dir}/NOTES.md\nsaved shot.png and gone.jpg\n` });
+  state.focused = { tab: "t1", pane: "p1" };
+  const view = new MdMenu();
+  view.init(null, cxFor());
+  await until(() => view.marks.length === 2, "both files to become rows");
+  assert.deepEqual(view.marks.map((m) => m.rel), ["shot.png", "NOTES.md"], "newest first; a missing image stays hidden");
+  const tree = view.render(cxFor());
+  assert.match(textOf(tree), /Markdown and images in this terminal/);
+  const icons = all(tree).filter((n) => n.kind === "svg").map((n) => n.arg);
+  assert.ok(icons.includes("mods/workspace-chrome/files.svg"), "the image row has the files icon");
+  assert.ok(icons.includes("mods/workspace-chrome/file-text.svg"), "the Markdown row keeps its icon");
+});
+
+test("an image preview copies the picture under the app's folder and draws that copy", async () => {
+  const dir = folder();
+  const file = join(dir, "shot.png");
+  writeFileSync(file, PNG);
+  const view = await previewView(file);
+  await until(() => view.picture, "the copy");
+  assert.match(view.picture, /^am-markdown-images\/[0-9a-z]+-[0-9a-z]+\.png$/, "a path relative to the app's folder");
+  assert.deepEqual(readFileSync(join(state.appHome, view.picture)), PNG, "the same bytes");
+  assert.deepEqual(drawn(view), [view.picture]);
+  assert.equal(sends("base64"), 0, "a file on this machine is read, not sent through sh");
+});
+
+test("an image on another machine comes as base64 once, and again only when it changes", async () => {
+  const dir = folder();
+  const file = join(dir, "shot.png");
+  writeFileSync(file, PNG);
+  const view = await previewView(file, "vps");
+  await until(() => view.picture && !view.reading, "the copy");
+  assert.deepEqual(readFileSync(join(state.appHome, view.picture)), PNG);
+  assert.ok(state.calls.every((c) => c.kind !== "exec" || c.on === "vps"), "every call goes to that machine");
+  assert.equal(sends("base64"), 1);
+  assert.deepEqual(drawn(view), [view.picture]);
+
+  // The 3-second look: unchanged time and size, nothing sent again.
+  tick();
+  await until(() => sends("stat") === 2 && !view.reading, "the second look");
+  assert.equal(sends("base64"), 1);
+
+  // A new picture (another size): fetched again, and the copy it replaces is removed.
+  const first = view.picture;
+  const bigger = Buffer.concat([PNG, Buffer.from([5, 6, 7])]);
+  writeFileSync(file, bigger);
+  tick();
+  await until(() => view.picture !== first, "the new copy");
+  assert.equal(sends("base64"), 2);
+  assert.deepEqual(readFileSync(join(state.appHome, view.picture)), bigger);
+  await until(() => !existsSync(join(state.appHome, first)), "the old copy to go");
+});
+
+test("a missing or too large image says so in the preview", async () => {
+  const dir = folder();
+  const gone = await previewView(join(dir, "gone.png"), "vps");
+  await until(() => gone.error, "the error");
+  assert.equal(gone.error, "File not found");
+  assert.match(textOf(gone.render(cxFor())), /File not found/);
+  assert.deepEqual(drawn(gone), []);
+
+  const big = join(dir, "big.png");
+  writeFileSync(big, Buffer.alloc(5 * 1024 * 1024 + 1));
+  const remote = await previewView(big, "vps");
+  await until(() => remote.error, "the remote error");
+  assert.match(remote.error, /5\.0 MB preview limit/);
+  const local = await previewView(big);
+  await until(() => local.error, "the local error");
+  assert.match(local.error, /5\.0 MB preview limit/);
 });

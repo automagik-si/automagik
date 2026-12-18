@@ -1,12 +1,13 @@
-// Hands a Markdown file to the system's default app for it.
+// Hands a Markdown or image file to the system's default app for it.
 import { exec, window } from "herdr";
+import { MARKDOWN, IMAGE } from "./marks.js";
 
 // A PowerShell single-quoted literal: the only escape is doubling a quote (typographic ones too).
 const psLiteral = (s) => `'${s.replace(/['‘’‚‛]/g, (c) => c + c)}'`;
 
-// Only a Markdown file goes to the default app: not a link named *.md to a program or an app
-// bundle (the default handler would run it). Resolves with { path } (what to open: the
-// checked path itself) or { why }.
+// Only a Markdown or image file goes to the default app: not a link named *.md or *.png to a
+// program or an app bundle (the default handler would run it). Resolves with { path } (what to
+// open: the checked path itself) or { why }.
 async function check(file) {
   let r;
   if (window().platform === "windows") {
@@ -22,8 +23,8 @@ async function check(file) {
       'p=$(realpath -- "$1" && printf x) || exit 1; p=${p%x}; p=${p%?}; [ -f "$p" ] && printf %s "$p"',
       "am-markdown", file]);
   }
-  if (r.code !== 0 || /[\0-\x1f\x7f]/.test(r.stdout) || !/\.(md|mdx|markdown)$/i.test(r.stdout))
-    return { why: "Not a Markdown file" };
+  if (r.code !== 0 || /[\0-\x1f\x7f]/.test(r.stdout) || !(MARKDOWN.test(r.stdout) || IMAGE.test(r.stdout)))
+    return { why: "Not a Markdown or image file" };
   return { path: r.stdout };
 }
 

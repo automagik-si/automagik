@@ -47,7 +47,7 @@
         {
           "name": "am-markdown",
           "title": "Automagik Markdown",
-          "blurb": "Right-click in a terminal and, under Herdr's own items, the Markdown files that terminal's text talks about; click one and it renders in a preview pane beside the chat. One mod, two faces."
+          "blurb": "Right-click in a terminal and, under Herdr's own items, the Markdown and image files that terminal's text talks about; click one and it renders in a preview pane beside the chat. One mod, two faces."
         },
         {
           "name": "am-mods",
