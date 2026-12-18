@@ -115,8 +115,8 @@ One scrolling column, `chrome` background, 13 px text.
   live with the dialog left open; it shows behind an emoji or the letter, an image covers it.
   `Use letter` removes the icon. Search is by Unicode name ("grinning", not "happy"); flags are not
   listed, paste one.
-- **Paste**: `am-sidebar.paste` / `paste_image` put the clipboard into a terminal, sending it as
-  a real PNG to another machine (`paste.js`, `clipboard-png.jxa`).
+- **Paste** is Herdr's own (`terminal.paste`, `terminal.paste_image`): the sidebar binds no
+  clipboard command, and an update moves keys that ran its old ones back to Herdr's.
 - **Names** for terminals that report no status come from `${appHome()}/sidebar-agents.json`.
 
 ## Built from
@@ -131,7 +131,7 @@ am-new-menu carry byte-equal copies),
 labels), `briefing.mjs` + `briefingText.mjs`, `updateCheck.js` + `update.mjs` + `release.js`
 (updates; `VERSION` is the installed version), `theme.js` + `themes/automagik-light.json` and
 `automagik-dark.json`, `spaceIcon.js` + `spaceIconModel.js` + `emoji-data.js` (the icon dialog),
-`argv.js`, `paste.js`, `clipboard-png.jxa`, `bin/automagik-herdr.mjs` (the
+`argv.js`, `bin/automagik-herdr.mjs` (the
 same rules from a terminal, through `hc`, plus `update`), `layouts/automagik.json` (Herdr's `main`
 layout with the pack in place of `spaces` and `agents`), and `mod.json` (`place: none`, titled
 "Automagik Sidebar"; the lineage is this file's and NOTICE's, not a `cloned_from`). Tests for every pure module live in the
