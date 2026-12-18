@@ -34,7 +34,7 @@ import { actionError } from "./actionError.js";
 import { parseCommand } from "./launchArgs.js";
 import { characterSvg, characterFile, inkOf, isDark } from "./characters.js";
 import { workerClick, rowWorker, openWorkerTab } from "./workerTab.js";
-import { liveFrom, liveOf, botTerminals, buildTree, placeTrees, placesOf, withSpaceless, knownBots, liveBots, nextWake, projectId, secondLine, modelTextsUpdate, argvToAsk, argvAfter, argvReader, spaceRowOrder, clickActionOf, ledgerSessions, heldTerminals, listedKeyOf, parentMarkText, orderMachines, movedToTop, readMachineOrder, programForApp, needsYouText, ownerQuestionOf, OWNER_QUESTION, RATE_LIMITED, rateLimitObservation } from "./rows.js";
+import { liveFrom, liveOf, botTerminals, buildTree, placeTrees, placesOf, withSpaceless, knownBots, liveBots, nextWake, projectId, secondLine, modelTextsUpdate, argvToAsk, argvAfter, argvReader, spaceRowOrder, clickActionOf, ledgerSessions, heldTerminals, listedKeyOf, parentMarkText, orderMachines, movedToTop, readMachineOrder, programForApp, needsYouText, ownerQuestionOf, OWNER_QUESTION, machineAsksOf, machineAsksText, RATE_LIMITED, rateLimitObservation } from "./rows.js";
 import { rateLimitDialog } from "./restart.js";
 import { dueRemoteProbes, remoteModelMachines } from "./modelsRemote.js";
 
@@ -398,6 +398,19 @@ export default class Spaces extends View {
   // The spaces holding such a pane, by space id: the first question's text. Read from this
   // render's terminals() and panes(), so the space's dot and the row's chip come from one hc
   // read and clear together.
+  // A folded machine's head: the panes on it waiting on the person (rows.js machineAsksOf),
+  // drawn as one chip beside the connection dot, its tooltip listing each "space: text".
+  machineChip(m, t) {
+    const asks = machineAsksOf({ spaces: this.snap.spaces, panes: this.snap.panes ?? [], machine: m,
+      terminalOf: (p) => this.coreTerminal(p), heldOf: (a) => this.heldOf(a), now: this.now });
+    const text = machineAsksText(asks);
+    if (!text) return null;
+    const color = asks.blocked.length ? t.blocked : t.ansi3;
+    const tip = [...asks.blocked.map((x) => `Permission \u00b7 ${x}`), ...asks.owner.map((x) => `Waiting on you \u00b7 ${x}`)].join("\n");
+    return div().id(`machine-asks-${m ?? "local"}`).flex_none().px(6).h(18).rounded(5).bg(color + "26").text_size(10.5)
+      .font_semibold().text_color(color).flex().items_center().tooltip(tip).child(text);
+  }
+
   ownerSpaces() {
     const tabs = new Map(this.snap.spaces.flatMap((s) => (s.tabs ?? []).map((c) => [c.id, s])));
     const out = new Map();
@@ -1688,6 +1701,7 @@ export default class Spaces extends View {
       const machine = this.machines.find(k => k.name === m);
       const connected = !m || machine?.state === "connected";
       const folded = this.folded.has(m);
+      const askChip = folded ? this.machineChip(m, t) : null;
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 2 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .cursor_pointer().hover(s => s.bg(t.hover))
         .on_hover((over, cx) => {
@@ -1707,6 +1721,7 @@ export default class Spaces extends View {
           .when(!connected, el => el.child(div().flex_none().child((machine?.state ?? "asleep").replace(/_/g, " "))))
           .when(connected, el => el.child(div().id(`machine-add-${m ?? "local"}`).flex_none().px(4).rounded(4).hover(s => s.bg(t.hover).text_color(t.foreground))
             .on_click((_e, cx) => { cx.stop_propagation(); run("space.new", m ? { machine: m } : {}); }).child("+")))
+          .when(Boolean(askChip), el => el.child(askChip))
           .child(div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim))
           .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none()));
       const empty = h_flex().id(`machine-new-${m ?? "local"}`).h(28).flex_none().px(8).gap(7).items_center().rounded(7)
