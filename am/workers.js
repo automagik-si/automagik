@@ -266,8 +266,9 @@ export const EFFORT_SHAPE = /^[a-z][a-z0-9-]{0,31}$/;
 
 /** Build a direct worker command for a new launch or when rebuilding a worker on restart. */
 export function workerLaunchArgv(agent, run, bot, { model, effort, tier, agyMode, where }) {
-  // A task worker is not its lead's persistent Hermes Bot Chat. Codex accepts both Fast spellings.
-  const argv = launchRun(agent, run, { ...bot, hermes: undefined }, where);
+  // A task worker is not its lead's persistent Hermes Bot Chat, nor its seat's Remote Control
+  // session. Codex accepts both Fast spellings.
+  const argv = launchRun(agent, run, { ...bot, hermes: undefined, remoteControl: undefined }, where);
   const options = [...agyModeArgs(agent, agyMode), ...modelArgs(agent, model),
     ...effortArgs(agent, effort), ...tierArgs(agent, tier, { fast: "fast" })];
   const delimiter = agent === "codex" ? argv.indexOf("--") : -1;
