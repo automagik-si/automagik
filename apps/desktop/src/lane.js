@@ -457,9 +457,8 @@ const toldLines = new Set()
 /**
  * The update log's line for a lane refused because the app is on another line (laneDecision's
  * 'app-line'), or null: once per lane version and publisher in `told`, never again at the later
- * looks that see that same version; a newer refused version is told again. A copy installed from
- * the deb downloads no app (update.js 'notify'), so without it the log only says a release is out
- * and never why the plugins do not move.
+ * looks that see that same version; a newer refused version is told again. Until the app itself
+ * updates, the log would otherwise only say a release is out and never why the plugins do not move.
  */
 export function appLineNotice(decision, { publisher, version, appVersion }, told = toldLines) {
   if (decision?.reason !== 'app-line') return null
