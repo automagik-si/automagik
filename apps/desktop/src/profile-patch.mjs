@@ -16,6 +16,20 @@ const PRESETS = new Map([
 ])
 const PRESET_IDS = new Set([...PRESETS.keys()].map(id => `preset-${id}`))
 const PRESET_NAME = '@deepseek-ai/dsh-agent-preset'
+// DSH 0.3.0-rc.2 replaced these packages. A preset that still names one cannot mount (#2635).
+const RETIRED_TOOLS = new Map([
+  ['tool-office', 'tool-document'],
+  ['tool-executor-ptc', 'tool-registry-ptc'],
+])
+// The other stock values 0.3.0-rc.2 changed in the presets that earlier builds copied into
+// profiles, all from DSH 0.2.2-rc.2: [plugin id, key, old value]. A value the owner changed stays.
+// `applyPatch: false` stays too: 0.3 mounts apply_patch when that key is absent.
+const OLD_PRESETS = new Map([
+  ['preset-standard', { added: ['tool-cordis'] }],
+  ['preset-ptc', { order: 2, values: [['skill-filesystem', 'config', undefined], ['tool-plugin-manager', 'disabled', true]] }],
+  ['preset-cordis', { order: 4, values: [['tool-skill', 'config', undefined]] }],
+  ['preset-minimal', { order: 3 }],
+])
 const JS_TAG = { tag: 'tag:yaml.org,2002:js', resolve: text => text }
 const PATCH_FILE = 'cordis.patch.yml'
 const SANDBOX_ID = 'automagik-sandbox'
@@ -128,19 +142,109 @@ function presetRegistrations(yaml, nodes, row) {
   return yaml.isSeq(insert) ? insert.items.filter(plugin => nodes.get(plugin, 'name') === PRESET_NAME) : []
 }
 
-function adaptProfilePresets(yaml, patch, nodes, ids, available, replaceName) {
-  let changed = false
-  for (const row of patch.contents.items) {
+function profilePresets(yaml, patch, nodes, ids) {
+  return patch.contents.items.flatMap(row => {
     const override = yaml.isMap(nodes.resolve(row)) && !nodes.resolve(row).has('insert')
     const name = nodes.get(row, 'name')
     const presets = override && (name === undefined || name === PRESET_NAME)
       ? [row] : presetRegistrations(yaml, nodes, row)
-    for (const preset of presets) {
-      if (!ids.has(nodes.get(preset, 'id'))) continue
-      if (adaptPresetTools(yaml, nodes, nodes.get(preset, 'config'), available, replaceName).size > 0) changed = true
-    }
+    return presets.filter(preset => ids.has(nodes.get(preset, 'id')))
+  })
+}
+
+function adaptProfilePresets(yaml, patch, nodes, ids, available, replaceName) {
+  let changed = false
+  for (const preset of profilePresets(yaml, patch, nodes, ids)) {
+    if (adaptPresetTools(yaml, nodes, nodes.get(preset, 'config'), available, replaceName).size > 0) changed = true
   }
   return changed
+}
+
+function presetPlugins(yaml, nodes, config) {
+  const plugins = []
+  const visited = new Set()
+  function visit(list) {
+    if (!yaml.isSeq(list) || visited.has(list)) return
+    visited.add(list)
+    for (const item of list.items) {
+      const row = nodes.resolve(item)
+      if (!yaml.isMap(row)) continue
+      plugins.push({ list, item, row })
+      if (nodes.get(row, 'group') === true) visit(nodes.get(row, 'config'))
+    }
+  }
+  visit(nodes.get(config, 'plugins'))
+  return plugins
+}
+
+/** Bring one managed preset from DSH 0.2.2-rc.2's stock values to the shipped preset's. */
+function upgradePreset(yaml, nodes, id, config, shipped, edit) {
+  const { get } = nodes
+  const old = OLD_PRESETS.get(id)
+  const plugins = presetPlugins(yaml, nodes, config)
+  const shippedPlugins = presetPlugins(yaml, nodes, shipped)
+  const named = (rows, name) => rows.find(({ row }) => get(row, 'name') === name)
+  const withId = (rows, id) => rows.find(({ row }) => get(row, 'id') === id)
+  const set = (row, key, node) => {
+    const value = node.clone()
+    if (row.has(key)) {
+      value.anchor = row.get(key, true).anchor
+      edit.replaceValue(row, key, value)
+    } else edit.addPair(row, key, value)
+    row.set(key, value)
+  }
+
+  let retired = false
+  const dropped = new Map()
+  for (const [tool, successor] of RETIRED_TOOLS) {
+    const name = `@deepseek-ai/dsh-${tool}`
+    const successorName = `@deepseek-ai/dsh-${successor}`
+    if (named(shippedPlugins, name) || !named(shippedPlugins, successorName)) continue
+    for (const { list, item, row } of plugins.filter(({ row }) => get(row, 'name') === name)) {
+      retired = true
+      if (named(plugins, successorName)) {
+        dropped.set(list, (dropped.get(list) ?? new Set()).add(item))
+        continue
+      }
+      // Rename in place, so the owner's switch, settings and comments on the row stay.
+      edit.replaceText(row, 'name', successorName)
+      row.set('name', successorName)
+      if (get(row, 'id') === tool && !withId(plugins, successor)) {
+        edit.replaceText(row, 'id', successor)
+        row.set('id', successor)
+      }
+    }
+  }
+  for (const [list, items] of dropped) {
+    edit.removeItems(list, items)
+    list.items = list.items.filter(item => !items.has(item))
+  }
+
+  // Only a preset still on the old release gets the rest: later owner choices are not redone.
+  const order = get(config, 'order')
+  const newOrder = get(shipped, 'order')
+  const oldOrder = order !== undefined && order === old.order && newOrder !== undefined && newOrder !== order
+  if (!retired && !oldOrder) return false
+  if (oldOrder) set(config, 'order', shipped.get('order', true))
+  for (const [plugin, key, value] of old.values ?? []) {
+    const next = withId(shippedPlugins, plugin)?.row
+    const own = withId(plugins, plugin)?.row
+    if (own && next?.has(key) && get(own, 'name') === get(next, 'name') && get(own, key) === value) {
+      set(own, key, next.get(key, true))
+    }
+  }
+  for (const plugin of old.added ?? []) {
+    const index = shippedPlugins.findIndex(({ row }) => get(row, 'id') === plugin)
+    if (index === -1 || withId(plugins, plugin) || named(plugins, get(shippedPlugins[index].row, 'name'))) continue
+    const { list } = shippedPlugins[index]
+    const before = list.items[list.items.indexOf(shippedPlugins[index].item) - 1]
+    const rows = get(config, 'plugins')
+    const place = rows.items.find(item => get(item, 'id') === get(before, 'id')) ?? rows.items.at(-1)
+    const added = shippedPlugins[index].row.clone()
+    edit.insertAfter(rows, place, added)
+    rows.items.splice(rows.items.indexOf(place) + 1, 0, added)
+  }
+  return true
 }
 
 function removeUnavailableAdapters(yaml, patch) {
@@ -304,19 +408,32 @@ function patchSource(yaml, patch, text) {
       const trailingComma = commaAt(sequence.items.length)
       if (flow && kept === 0 && trailingComma) replace(trailingComma.offset, trailingComma.offset + 1, '')
     },
-    replaceName(row, name) {
-      const source = row.get('name', true)?.srcToken
+    insertAfter(sequence, item, added) {
+      const token = sequence.srcToken
+      const flow = token.type === 'flow-collection'
+      const fragment = new yaml.YAMLSeq(patch.schema)
+      fragment.items = [added]
+      const body = render(fragment, flow)
+      if (!flow) insertBlock(item.range[1], body, token.indent)
+      else insert(item.range[1], `, ${body.trim().replace(/,$/, '').replaceAll('\n', '\n' + ' '.repeat(token.indent))}`)
+    },
+    replaceValue(row, key, value) {
+      const source = row.get(key, true).srcToken
+      replace(source.offset, source.offset + source.source.length, render(value, false).trimEnd())
+    },
+    replaceText(row, key, text) {
+      const source = row.get(key, true)?.srcToken
       if (!source) return
       const token = structuredClone(source)
-      yaml.CST.setScalarValue(token, name, { afterKey: true, inFlow: row.flow })
+      yaml.CST.setScalarValue(token, text, { afterKey: true, inFlow: row.flow })
       if (token.type === 'block-scalar') token.source = token.source.replaceAll('\n', newline)
       replace(source.offset, source.offset + yaml.CST.stringify(source).length, yaml.CST.stringify(token))
     },
-    addDisabled(plugin, value) {
+    addPair(plugin, key, value) {
       const token = plugin.srcToken
       if (!token) return
       const flow = token.type === 'flow-collection'
-      const body = render(patch.createNode({ disabled: value }), flow)
+      const body = render(patch.createNode({ [key]: value }), flow)
       if (flow) appendFlow(token, body, plugin.items.length)
       else insertBlock(plugin.range[1], body, token.indent)
     },
@@ -473,7 +590,7 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
         // Keep the !!js tag without evaluating it or introducing a forward alias.
         const value = disabled.clone()
         delete value.anchor
-        if (!added) sourceText.addDisabled(plugin, value)
+        if (!added) sourceText.addPair(plugin, 'disabled', value)
         plugin.set('disabled', value)
         changed = true
       }
@@ -528,6 +645,12 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
     changed = true
   }
 
-  if (adaptProfilePresets(yaml, patch, nodes, presetIds, true, sourceText.replaceName)) changed = true
+  const shippedPresets = new Map(rows.filter(row => presetIds.has(row.get('id'))).map(row => [row.get('id'), row.get('config')]))
+  for (const preset of profilePresets(yaml, patch, nodes, presetIds)) {
+    const id = get(preset, 'id')
+    if (upgradePreset(yaml, nodes, id, get(preset, 'config'), shippedPresets.get(id), sourceText)) changed = true
+  }
+  const replaceName = (row, name) => sourceText.replaceText(row, 'name', name)
+  if (adaptProfilePresets(yaml, patch, nodes, presetIds, true, replaceName)) changed = true
   return changed ? sourceText.finish() : null
 }

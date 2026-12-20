@@ -1,0 +1,208 @@
+// #2635: profiles written under DSH 0.2.2-rc.2 hold full copies of its four agent presets. The
+// fixtures are the profile patches writeShippedProfilePatch produced for app v3.203.5 (the last
+// on DSH 0.2.2-rc.2) and for DSH 0.3.0-rc.2, from each release's own presets.
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+import { installProfile, mergeProfilePatch, reconcileSandboxRow } from '../src/dsh.js'
+import { mergePatch } from '../src/profile-patch.mjs'
+
+const yaml = createRequire(import.meta.url)('yaml')
+const fixture = name => readFileSync(new URL(`fixtures/preset-upgrade/${name}`, import.meta.url), 'utf8')
+const old = fixture('dsh-0.2.2-rc.2.patch.yml')
+const shipped = fixture('dsh-0.3.0-rc.2.patch.yml')
+const bot = '@automagik/bots-dsh'
+const IDS = ['preset-standard', 'preset-ptc', 'preset-cordis', 'preset-minimal']
+const RETIRED = /@deepseek-ai\/dsh-tool-(office|executor-ptc)/
+
+// `!!js` values keep their tag here, so an expression never equals the same plain text.
+const js = { tag: 'tag:yaml.org,2002:js', resolve: text => ({ js: text }) }
+const parse = text => {
+  const document = yaml.parseDocument(text, { customTags: [js] })
+  assert.deepEqual(document.errors, [])
+  return document.toJS()
+}
+const presetIn = (text, id) => parse(text).findLast(row => row.id === id && row.config).config
+const rowsOf = list => list.flatMap(row => [row, ...(row.group ? rowsOf(row.config) : [])])
+const pluginIn = (text, preset, id) => rowsOf(presetIn(text, preset).plugins).find(row => row.id === id)
+const others = text => parse(text).filter(row => !IDS.includes(row.id))
+
+function edit(text, from, to) {
+  assert.equal(text.split(from).length, 2, `one match expected for ${from}`)
+  return text.replace(from, () => to)
+}
+
+// Change one preset's block and leave the other three as they are.
+function inPreset(text, id, change) {
+  const start = text.indexOf(`- id: ${id}\n`)
+  const next = text.indexOf('\n- ', start)
+  const end = next === -1 ? text.length : next + 1
+  assert.notEqual(start, -1)
+  return text.slice(0, start) + change(text.slice(start, end)) + text.slice(end)
+}
+
+// What an untouched profile must end with: the shipped presets, with the old `applyPatch: false`.
+// DSH 0.3 mounts apply_patch when the key is absent, so an upgrade never drops it.
+function expectedPreset(id) {
+  const config = presetIn(shipped, id)
+  if (id !== 'preset-minimal') config.plugins.find(row => row.id === 'tool-fs').config = { applyPatch: false }
+  return config
+}
+
+function assertUpgraded(text) {
+  for (const id of IDS) assert.deepEqual(presetIn(text, id), expectedPreset(id), id)
+}
+
+test('the fixtures are the two releases the upgrade crosses', () => {
+  assert.equal(old.match(new RegExp(RETIRED, 'g')).length, 3)
+  assert.doesNotMatch(shipped, RETIRED)
+})
+
+test('an app update moves the four presets to the new runtime and keeps the sandbox and owner rows', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-presets-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const runtime = join(root, 'runtime')
+  const source = join(root, 'shipped')
+  const packageAt = (dir, name, exports) => {
+    const folder = join(dir, 'node_modules', name)
+    mkdirSync(folder, { recursive: true })
+    writeFileSync(join(folder, 'index.js'), 'export default {}\n')
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name, exports, type: 'module' }))
+  }
+  const build = (id, patch) => {
+    writeFileSync(join(source, '.build-id'), id)
+    writeFileSync(join(source, 'cordis.patch.yml'), patch)
+  }
+  packageAt(source, bot, { './sandbox-local': './index.js' })
+  for (const name of ['dsh-sandbox-local', 'dsh-sandbox']) packageAt(runtime, `@deepseek-ai/${name}`, { '.': './index.js' })
+  writeFileSync(join(source, 'package.json'), '{}')
+  build('old', old)
+  const dshHome = join(root, 'dsh')
+  const { target } = await installProfile({ dshHome, source })
+  assert.ok(reconcileSandboxRow({ profile: target, runtime }))
+  const file = join(target, 'cordis.patch.yml')
+  const owner = '# My model.\n- id: provider\n  config: { model: my-model } # keep\n'
+  const before = readFileSync(file, 'utf8') + owner
+  writeFileSync(file, before)
+
+  build('new', shipped)
+  await installProfile({ dshHome, source })
+  const after = readFileSync(file, 'utf8')
+  assertUpgraded(after)
+  assert.doesNotMatch(after, RETIRED)
+  assert.deepEqual(others(after), others(before))
+  assert.equal(parse(after).filter(row => row.id === 'sandbox').length, 1)
+  assert.ok(after.endsWith(owner))
+  assert.equal(reconcileSandboxRow({ profile: target, runtime }), null)
+
+  build('newer', shipped)
+  await installProfile({ dshHome, source })
+  assert.equal(readFileSync(file, 'utf8'), after)
+})
+
+test('the read-scope adapters stay in every preset, also when the old copy still names the stock tools', () => {
+  const stock = old.replaceAll(`${bot}/read-scope-files`, '@deepseek-ai/dsh-tool-fs')
+    .replaceAll(`${bot}/read-scope-search`, '@deepseek-ai/dsh-tool-fs-search')
+  for (const text of [old, stock]) {
+    const merged = mergeProfilePatch(text, shipped)
+    for (const id of IDS) {
+      assert.equal(pluginIn(merged, id, 'tool-fs').name, `${bot}/read-scope-files`)
+      if (id !== 'preset-minimal') assert.equal(pluginIn(merged, id, 'tool-fs-search').name, `${bot}/read-scope-search`)
+    }
+  }
+})
+
+test('an owner’s changes inside the presets survive, and a second merge changes nothing', () => {
+  let text = inPreset(old, 'preset-standard', block => {
+    block = edit(block, 'prefix: You are a coding agent powered by the {{model}} model.', 'prefix: Answer in Portuguese. # mine')
+    block = edit(block, "        name: '@deepseek-ai/dsh-tool-office'\n",
+      "        name: '@deepseek-ai/dsh-tool-office' # no documents\n        disabled: true\n        config: { maxImages: 5 }\n")
+    block = edit(block, '          applyPatch: false\n', '          applyPatch: true\n')
+    block = edit(block, "      - id: tool-schedule\n        name: '@deepseek-ai/dsh-tool-schedule'\n", '')
+    return block + "      # My own tool.\n      - id: my-tool\n        name: my-tool\n"
+  })
+  text = inPreset(text, 'preset-ptc', block => {
+    block = edit(block, '    order: 2\n', '    order: 9\n')
+    return edit(block, "        name: '@deepseek-ai/dsh-skill-filesystem'\n",
+      "        name: '@deepseek-ai/dsh-skill-filesystem'\n        config: { customSkillDirs: [my-skills] }\n")
+  })
+  text = inPreset(text, 'preset-cordis', block => edit(block, "        name: '@deepseek-ai/dsh-tool-skill'\n",
+    "        name: '@deepseek-ai/dsh-tool-skill'\n        config: { excludedSkills: [] }\n"))
+  const merged = mergeProfilePatch(text, shipped)
+
+  assert.doesNotMatch(merged, RETIRED)
+  const standard = expectedPreset('preset-standard')
+  const row = id => standard.plugins.find(plugin => plugin.id === id)
+  row('persona').config.prefix = 'Answer in Portuguese.'
+  row('tool-fs').config.applyPatch = true
+  Object.assign(row('tool-document'), { disabled: true, config: { maxImages: 5 } })
+  standard.plugins = standard.plugins.filter(plugin => plugin.id !== 'tool-schedule')
+  standard.plugins.push({ id: 'my-tool', name: 'my-tool' })
+  assert.deepEqual(presetIn(merged, 'preset-standard'), standard)
+  const ptc = expectedPreset('preset-ptc')
+  ptc.order = 9
+  ptc.plugins.find(plugin => plugin.id === 'skill-filesystem').config = { customSkillDirs: ['my-skills'] }
+  assert.deepEqual(presetIn(merged, 'preset-ptc'), ptc)
+  const cordis = expectedPreset('preset-cordis')
+  cordis.plugins.find(plugin => plugin.id === 'tool-skill').config = { excludedSkills: [] }
+  assert.deepEqual(presetIn(merged, 'preset-cordis'), cordis)
+  for (const comment of ['# mine\n', '# no documents\n', '      # My own tool.\n']) assert.ok(merged.includes(comment), comment)
+  assert.equal(mergeProfilePatch(merged, shipped), null)
+})
+
+test('a retired tool beside its replacement is dropped, and the replacement keeps the owner’s settings', () => {
+  const own = "      - id: documents\n        name: '@deepseek-ai/dsh-tool-document'\n        config: { maxImages: 3 }\n"
+  for (const first of [true, false]) {
+    const text = inPreset(old, 'preset-ptc', block => {
+      const at = first ? block.indexOf('      - id: tool-office\n') : block.length
+      return block.slice(0, at) + own + block.slice(at)
+    })
+    const merged = mergeProfilePatch(text, shipped)
+    assert.doesNotMatch(merged, RETIRED)
+    const documents = rowsOf(presetIn(merged, 'preset-ptc').plugins).filter(row => row.name === '@deepseek-ai/dsh-tool-document')
+    assert.deepEqual(documents, [{ id: 'documents', name: '@deepseek-ai/dsh-tool-document', config: { maxImages: 3 } }])
+    assert.equal(mergeProfilePatch(merged, shipped), null)
+  }
+})
+
+test('choices made after the upgrade are not undone by the next one', () => {
+  let text = mergeProfilePatch(old, shipped)
+  text = inPreset(text, 'preset-standard', block =>
+    edit(block, "      - id: tool-cordis\n        name: '@deepseek-ai/dsh-tool-cordis'\n", ''))
+  text = inPreset(text, 'preset-ptc', block =>
+    edit(block, `        disabled: !!js "!ctx.get('profileContext')"\n`, '        disabled: true\n'))
+  assert.equal(mergeProfilePatch(text, shipped), null)
+})
+
+test('a preset of the owner’s own and a shipped patch from the old runtime are left alone', () => {
+  const mine = "- insert:\n    - id: preset-mine\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n"
+    + "        id: mine\n        order: 2\n        plugins:\n          - id: tool-office\n            name: '@deepseek-ai/dsh-tool-office'\n"
+  const merged = mergeProfilePatch(old + mine, shipped)
+  assert.ok(merged.endsWith(mine))
+  assertUpgraded(merged)
+  assert.equal(mergeProfilePatch(old, old), null)
+})
+
+test('CRLF, flow style and a preset registered by insert upgrade too', () => {
+  const windows = mergeProfilePatch(old.replaceAll('\n', '\r\n'), shipped)
+  assert.doesNotMatch(windows, /(?<!\r)\n/)
+  assertUpgraded(windows)
+  const document = yaml.parseDocument(old, { customTags: [{ tag: js.tag, resolve: text => text }] })
+  const flow = document.toString({ collectionStyle: 'flow', lineWidth: 0 })
+  assertUpgraded(mergeProfilePatch(flow, shipped))
+  const start = old.indexOf('- id: preset-standard\n')
+  const rows = old.slice(start).trimEnd().split('\n').map(line => `    ${line}`).join('\n')
+  const inserted = mergeProfilePatch(`${old.slice(0, start)}- insert:\n${rows}`, shipped)
+  const plugins = parse(inserted).flatMap(row => row.insert ?? [])
+  for (const id of IDS) assert.deepEqual(plugins.find(plugin => plugin.id === id).config, expectedPreset(id))
+  for (const text of [windows, inserted]) assert.equal(mergeProfilePatch(text, shipped), null)
+})
+
+test('the server’s read-scope merge repairs the same presets', () => {
+  const merged = mergePatch(yaml, old, shipped, { readScopeOnly: true })
+  assertUpgraded(merged)
+  assert.deepEqual(others(merged), others(old))
+})
