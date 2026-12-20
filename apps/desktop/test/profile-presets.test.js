@@ -168,6 +168,62 @@ test('a retired tool beside its replacement is dropped, and the replacement keep
   }
 })
 
+test('a comment closing a row keeps the rows after it intact', () => {
+  const setting = '          # searchTimeoutMs: 60000\n'
+  const commented = inPreset(old, 'preset-standard', block => edit(block, '          searchTimeoutMs: 60000\n', setting))
+  const upgraded = mergeProfilePatch(commented, shipped)
+  const standard = expectedPreset('preset-standard')
+  standard.plugins.find(row => row.id === 'tool-web').config = { fetch: true }
+  assert.deepEqual(presetIn(upgraded, 'preset-standard'), standard)
+  assert.ok(upgraded.includes(setting))
+  const name = "        name: '@deepseek-ai/dsh-tool-office'\n"
+  const beside = inPreset(old, 'preset-standard', block => edit(block, name,
+    `${name}        # disabled: true\n      - id: tool-document\n        name: '@deepseek-ai/dsh-tool-document'\n`))
+  const dropped = mergeProfilePatch(beside, shipped)
+  assertUpgraded(dropped)
+  for (const text of [upgraded, dropped]) assert.equal(mergeProfilePatch(text, shipped), null)
+})
+
+test('an old stock value the owner anchored stays, with the rows that take it', () => {
+  const text = inPreset(old, 'preset-ptc', block => {
+    block = edit(block, "        name: '@deepseek-ai/dsh-plugin-manager/tools'\n        disabled: true\n",
+      "        name: '@deepseek-ai/dsh-plugin-manager/tools'\n        disabled: &off true\n")
+    return edit(block, "        name: '@deepseek-ai/dsh-plugin-market/tools'\n        disabled: true\n",
+      "        name: '@deepseek-ai/dsh-plugin-market/tools'\n        disabled: *off\n")
+  })
+  const ptc = expectedPreset('preset-ptc')
+  ptc.plugins.find(row => row.id === 'tool-plugin-manager').disabled = true
+  const merged = mergeProfilePatch(text, shipped)
+  assert.deepEqual(presetIn(merged, 'preset-ptc'), ptc)
+  assert.equal(mergeProfilePatch(merged, shipped), null)
+})
+
+test('regrouped, renamed and removed rows keep the owner’s layout', () => {
+  const office = "      - id: tool-office\n        name: '@deepseek-ai/dsh-tool-office'\n"
+  const grouped = "      - id: mine\n        name: cordis:group\n        group: true\n        config:\n"
+    + "          - id: tool-office\n            name: '@deepseek-ai/dsh-tool-office'\n"
+  const nested = mergeProfilePatch(inPreset(old, 'preset-ptc', block => edit(block, office, grouped)), shipped)
+  assert.equal(pluginIn(nested, 'preset-ptc', 'mine').config[0].name, '@deepseek-ai/dsh-tool-document')
+
+  const taken = "      - id: tool-document\n        name: my-documents\n"
+  const kept = mergeProfilePatch(inPreset(old, 'preset-ptc', block => block + taken), shipped)
+  assert.equal(pluginIn(kept, 'preset-ptc', 'tool-office').name, '@deepseek-ai/dsh-tool-document')
+  assert.equal(pluginIn(kept, 'preset-ptc', 'tool-document').name, 'my-documents')
+
+  const web = /      - id: tool-web\n[^]*?(?=      - id: )/
+  const last = mergeProfilePatch(inPreset(old, 'preset-standard', block => block.replace(web, '')), shipped)
+  assert.equal(presetIn(last, 'preset-standard').plugins.at(-1).id, 'tool-cordis')
+
+  const cordis = "      - id: my-cordis\n        name: '@deepseek-ai/dsh-tool-cordis'\n"
+  const own = mergeProfilePatch(inPreset(old, 'preset-standard', block => block + cordis), shipped)
+  const found = presetIn(own, 'preset-standard').plugins.filter(row => row.name === '@deepseek-ai/dsh-tool-cordis')
+  assert.deepEqual(found, [{ id: 'my-cordis', name: '@deepseek-ai/dsh-tool-cordis' }])
+  for (const text of [nested, kept, last, own]) {
+    assert.doesNotMatch(text, RETIRED)
+    assert.equal(mergeProfilePatch(text, shipped), null)
+  }
+})
+
 test('choices made after the upgrade are not undone by the next one', () => {
   let text = mergeProfilePatch(old, shipped)
   text = inPreset(text, 'preset-standard', block =>

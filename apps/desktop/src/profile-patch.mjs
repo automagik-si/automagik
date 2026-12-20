@@ -187,12 +187,12 @@ function upgradePreset(yaml, nodes, id, config, shipped, edit) {
   const withId = (rows, id) => rows.find(({ row }) => get(row, 'id') === id)
   const set = (row, key, node) => {
     const value = node.clone()
-    if (row.has(key)) {
-      value.anchor = row.get(key, true).anchor
-      edit.replaceValue(row, key, value)
-    } else edit.addPair(row, key, value)
+    if (row.has(key)) edit.replaceValue(row, key, value)
+    else edit.addPair(row, key, value)
     row.set(key, value)
   }
+  // An anchored value is the owner's: other rows may take theirs from it.
+  const holds = (row, key, value) => get(row, key) === value && !row.get(key, true)?.anchor
 
   let retired = false
   const dropped = new Map()
@@ -221,15 +221,15 @@ function upgradePreset(yaml, nodes, id, config, shipped, edit) {
   }
 
   // Only a preset still on the old release gets the rest: later owner choices are not redone.
-  const order = get(config, 'order')
   const newOrder = get(shipped, 'order')
-  const oldOrder = order !== undefined && order === old.order && newOrder !== undefined && newOrder !== order
+  const oldOrder = old.order !== undefined && newOrder !== undefined && newOrder !== old.order
+    && yaml.isMap(config) && holds(config, 'order', old.order)
   if (!retired && !oldOrder) return false
   if (oldOrder) set(config, 'order', shipped.get('order', true))
   for (const [plugin, key, value] of old.values ?? []) {
     const next = withId(shippedPlugins, plugin)?.row
     const own = withId(plugins, plugin)?.row
-    if (own && next?.has(key) && get(own, 'name') === get(next, 'name') && get(own, key) === value) {
+    if (own && next?.has(key) && get(own, 'name') === get(next, 'name') && holds(own, key, value)) {
       set(own, key, next.get(key, true))
     }
   }
@@ -359,10 +359,13 @@ function patchSource(yaml, patch, text) {
   const beforeNext = body => body.endsWith('\n') ? body : `${body}, `
   const indentLines = (body, indent) => body.replace(/^(?=.)/gm, ' '.repeat(indent))
   const startLine = offset => Math.max(text.charCodeAt(0) === 0xfeff ? 1 : 0, text.lastIndexOf('\n', offset - 1) + 1)
+  // A node that ends in a comment at its keys' indentation also takes in the next line's indent.
+  const blockEnd = offset => /^[ \t]*$/.test(text.slice(startLine(offset), offset)) ? startLine(offset) : offset
   const root = patch.contents.srcToken
   const original = new Map(patch.contents.items.map((row, index) => [row, root?.items[index]]))
 
-  function insertBlock(offset, body, indent) {
+  function insertBlock(end, body, indent) {
+    const offset = blockEnd(end)
     const prefix = offset > startLine(offset) ? '\n' : ''
     insert(offset, prefix + indentLines(body, indent))
   }
@@ -403,7 +406,7 @@ function patchSource(yaml, patch, text) {
             if (text.slice(previous, start).trim() === SANDBOX_COMMENT) start = previous
           }
         }
-        replace(start, item.range[flow ? 1 : 2], '')
+        replace(start, flow ? item.range[1] : blockEnd(item.range[2]), '')
       }
       const trailingComma = commaAt(sequence.items.length)
       if (flow && kept === 0 && trailingComma) replace(trailingComma.offset, trailingComma.offset + 1, '')
