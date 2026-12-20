@@ -863,7 +863,9 @@ test('a failed or aborted profile draw removes the scratch config', async (t) =>
 })
 
 
-async function waitFor(predicate, ms = 5000) {
+// A draw reaches its prompt only after its checks, one Codex process at a time; through the
+// plugin they run twice. A wait for that point takes the checks' own time limit.
+async function waitFor(predicate, ms = IMAGE_CHECKS_TIMEOUT_MS) {
   const until = Date.now() + ms
   while (!predicate()) {
     assert.ok(Date.now() < until, 'the image agent did not reach the expected state')
