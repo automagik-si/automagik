@@ -156,7 +156,11 @@ async function main() {
       const oldPatch = read(profile, 'follow-smoke-owner-patch')
       const patch = read(profile, 'cordis.patch.yml')
       assert.ok(oldPatch.endsWith(override))
-      assert.ok(patch.includes(oldPatch) && patch.includes(adapter))
+      // The upgrade moves the four managed presets to the new runtime (#2635). Every other row stays.
+      const unmanaged = text => text.split(/^(?=- )/m)
+        .filter(row => !/^- id: preset-(standard|ptc|cordis|minimal)\\s/.test(row)).join('')
+      assert.ok(unmanaged(patch).includes(unmanaged(oldPatch)) && patch.includes(override) && patch.includes(adapter))
+      assert.doesNotMatch(patch, /@deepseek-ai\\/dsh-tool-(office|executor-ptc)\\b/)
       const backups = '/data/dsh/backups'
       const dirs = fs.readdirSync(backups).map(dir => backups + '/' + dir + '/automagik-web')
       assert.ok(dirs.some(dir => ['package.json', 'pnpm-lock.yaml'].every((name, i) => {
