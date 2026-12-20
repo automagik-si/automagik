@@ -19,7 +19,7 @@ All hooks return a disposer function that removes the registration when the call
 | `rt.hooks.around(name, fn)` | `fn(body, signal, next) => unknown` | Wraps an existing plugin endpoint; `next(nextBody = body)` invokes it at most once. |
 | `rt.hooks.view(fn)` | `fn() => Record<string, unknown>` | Merges fields into revisioned `state` responses (throws leave fields out). |
 | `rt.hooks.live(fn)` | `fn() => Record<string, unknown>` | Merges fields into every live `state` poll answer. |
-| `rt.hooks.sessionOwner(fn)` | `fn(sessionId) => { botId, label? } \| undefined` | Identifies the Bot owning an external run session. |
+| `rt.hooks.sessionOwner(fn)` | `fn(sessionId) => { botId, label?, instructions? } \| undefined` | Identifies the Bot owning an external run session. `instructions` is optional: the session's whole effective text for ACP agents (`acp-claude`, `acp-codex`), which read no `ctx.systemPrompt` section. See 1.1.1. |
 | `rt.hooks.mainRules(fn, { order })` | `fn(botId) => string \| undefined` | Appends ordered prompt rules for the Main / Omni operator Bot. |
 | `rt.hooks.rules(scope, fn, { order })` | `fn(botId, sessionId, { teams }) => string \| undefined` | Appends ordered prompt rules matching `{ position: 'chief' }` and/or `{ role }`. |
 | `rt.hooks.botModels(kind, source)` | `{ snapshot, pick, refresh? }` | Supplies model selection for a plugin-owned Bot kind. |
@@ -32,7 +32,17 @@ Runtime readers exposed on `rt.extended`:
 - `rt.extended.groupCardsFor(context)` -> `{ allowed: boolean, origin?: unknown }`
 - `rt.extended.groupCardsAllowed(context)` -> `boolean`
 - `rt.extended.endpointOf(name)`, `aroundOf(name)`, `endpointNames()`
-- `rt.extended.view()`, `live()`, `sessionOwner(sessionId)`, `sessionOwnerRead(sessionId)`, `sessionBotOwner(sessionId)`, `botModelsOf(kind)`, `rulesFor(botId, sessionId)`
+- `rt.extended.view()`, `live()`, `sessionOwner(sessionId)`, `sessionOwnerRead(sessionId)`, `sessionBotOwner(sessionId)`, `sessionInstructions(sessionId)`, `botModelsOf(kind)`, `rulesFor(botId, sessionId)`
+
+#### 1.1.1 ACP identity of an external session
+
+A plugin that runs its own sessions (a channel thread, an Answer Mode child) puts the same text it gives its `ctx.systemPrompt` section in `sessionOwner`'s `instructions`. `prompt.js` sends it to the ACP agent with the owning Bot's name and role, which always come from the team's record.
+
+- Make `instructions` a getter: the hook is also read for approvals and stop notices, which never need the text.
+- It is read when a turn starts and reaches the agent when its process starts. Keep it the same from turn to turn.
+- It fails closed. Nothing is sent when the owner is unknown, unreadable or disputed, when two hooks supply a text, when the text is empty or not a string (a promise included), or when the team host already knows the session as a Bot's, a task's, a schedule's or a group's.
+- It opens nothing. The session keeps the toolset it has with no identity: the native-tools switch stays blocked, and no extra folder, role prompt, speed or DSH tool request goes with it. A Codex model that always keeps its own tools (`nativeKeptModels` in `apps/acp-dsh`) still runs with them and without DSH's tools, so do not count on `thread_say` there. The session's permissions and tool rules stay the plugin's and DSH's.
+- A child session does not inherit it: the hook must name each session itself.
 
 ### 1.2 Channel Turn & Card Settlement Seams (`src/host/channel.js`, `tools.js`, `approvals.js`, `parts.js`)
 

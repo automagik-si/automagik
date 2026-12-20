@@ -8,7 +8,9 @@
 //   around(name, fn)               wrap a plugin endpoint with fn(body, signal, next)
 //                                  next(nextBody = body) serves it once during that call
 //   view(fn)                       fields merged into the team view (revisioned)
-//   sessionOwner(fn)               the team Bot and label of an external run Session
+//   sessionOwner(fn)               the team Bot and label of an external run Session, and
+//                                  optionally `instructions`: the whole text an ACP agent is
+//                                  given there as that Bot (prompt.js)
 //   live(fn)                       fields merged into every state answer (no revision)
 //   mainRules(fn, { order })       a part of the Main Bot's rules, text or nothing, inside
 //                                  the bot-identity section (prompt.js)
@@ -343,6 +345,32 @@ export function install(rt) {
       const { botId } = owners[0]
       if (owners.some(owner => owner.botId !== botId)) return undefined
       return rt.botOf?.(botId) === undefined ? undefined : botId
+    },
+    // What an ACP agent is told in an external run Session, as { botId, instructions }. Only the
+    // Session's one verified owner can supply it: an owner that cannot be read, two texts, or a
+    // text that is not one sends nothing. The text and a hook's error are never logged.
+    sessionInstructions(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      const botId = rt.extended.sessionBotOwner(sessionId)
+      if (typeof botId !== 'string') return undefined
+      const found = []
+      try {
+        for (const fn of sessionOwners.slice()) {
+          const owner = fn(sessionId)
+          if (owner === undefined) continue
+          if (isPromise(owner)) void owner.catch(() => {})
+          if (owner.botId !== botId) return undefined
+          const { instructions } = owner
+          if (instructions === undefined) continue
+          if (isPromise(instructions)) void instructions.catch(() => {})
+          if (typeof instructions !== 'string' || instructions.trim() === '') return undefined
+          found.push(instructions)
+        }
+      } catch {
+        rt.warn?.('ds-bot: the instructions of an external Session could not be read')
+        return undefined
+      }
+      return found.length === 1 ? { botId, instructions: found[0] } : undefined
     },
     view: () => merged(views),
     live: () => merged(lives),
