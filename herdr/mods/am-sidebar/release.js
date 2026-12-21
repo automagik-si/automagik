@@ -129,6 +129,21 @@ export function heldModLine({ mod, renamed, gone, layouts }, version) {
     + `updates while it is held. Name ${renamed} in each of them, or take the block out, and the next update retires mods/${mod}.`;
 }
 
+/**
+ * What an install says when it held the pack's layout (update.mjs placeLayout "held"): the release's
+ * layout shows mods that are not in mods/, so the one there stays. `missing`: their names; `off`: the
+ * ones of them switched off (in mods-disabled/). In its log, in `am update` and in the notice after it.
+ */
+export function heldLayoutLine({ missing, off = [] }, version) {
+  const gone = missing.filter((m) => !off.includes(m));
+  const how = [
+    ...(gone.length ? [`Not there: ${gone.join(", ")} (Herdr 0.1.19 or later ships the mods the layout needs: update Herdr).`] : []),
+    ...(off.length ? [`Switched off: ${off.join(", ")} (turn ${off.length === 1 ? "it" : "them"} on in the Mods panel).`] : []),
+  ].join(" ");
+  return `Held the automagik layout ${version ?? "this release"} ships: it shows ${missing.join(", ")}, not in mods/, and Herdr drops a layout whose mod `
+    + `is missing (plain Herdr instead). The layout you have stays as it was. ${how} Then the next update, or running install.sh again, puts it in place.`;
+}
+
 /** sha256 of the bots-only layout v0.2.0–v0.2.2 installed: only that copy is replaced (D8). */
 export const V020_LAYOUT_SHA256 = "5a479f72db788826acb2413df7d32721fbbb9fd070caaf1c7096c6b84778a8a3";
 /** The pack's keys (the repository's keys.json, which a test keeps equal): merged only where free. */
