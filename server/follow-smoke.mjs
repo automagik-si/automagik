@@ -161,6 +161,10 @@ async function main() {
         .filter(row => !/^- id: preset-(standard|ptc|cordis|minimal)\\s/.test(row)).join('')
       assert.ok(unmanaged(patch).includes(unmanaged(oldPatch)) && patch.includes(override) && patch.includes(adapter))
       assert.doesNotMatch(patch, /@deepseek-ai\\/dsh-tool-(office|executor-ptc)\\b/)
+      // Each managed preset the old patch held is still there, upgraded in place.
+      const presets = text => text.split(/^(?=- )/m).map(row => row.split(String.fromCharCode(10))[0].trim())
+        .filter(line => /^- id: preset-(standard|ptc|cordis|minimal)$/.test(line))
+      assert.deepEqual(presets(patch), presets(oldPatch))
       const backups = '/data/dsh/backups'
       const dirs = fs.readdirSync(backups).map(dir => backups + '/' + dir + '/automagik-web')
       assert.ok(dirs.some(dir => ['package.json', 'pnpm-lock.yaml'].every((name, i) => {

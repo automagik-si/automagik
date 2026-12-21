@@ -392,3 +392,147 @@ test('the server’s read-scope merge repairs the same presets', () => {
   assertUpgraded(merged)
   assert.deepEqual(others(merged), others(old))
 })
+
+// The Reviewer's, Tester's and Fixer's four blockers on 34e61659: rows two presets share, an
+// explicit tag, and an anchored row in a flow list.
+const officeRow = `      - id: tool-office\n${office}`
+const documentRow = "      - id: tool-document\n        name: '@deepseek-ai/dsh-tool-document'\n"
+const managerRow = `      - id: tool-plugin-manager\n${manager}`
+const stockManager = "      - id: tool-plugin-manager\n        name: '@deepseek-ai/dsh-plugin-manager/tools'\n"
+  + "        disabled: !!js \"!ctx.get('profileContext')\"\n"
+const toFlow = text => yaml.parseDocument(text, { customTags: [{ tag: js.tag, resolve: value => value }] })
+  .toString({ collectionStyle: 'flow', lineWidth: 0 })
+const withPlugin = (id, preset, settings) => {
+  const config = expectedPreset(id)
+  Object.assign(rowsOf(config.plugins).find(row => row.id === preset), settings)
+  return config
+}
+
+const sharedCases = [
+  // 1. A retired row another preset takes by alias leaves both presets in the first pass.
+  ['a retired row a later preset takes by alias', inPreset(inPreset(old, 'preset-standard', block => edit(block, officeRow,
+    `      - &docs\n        id: tool-office\n${office}        disabled: true\n${documentRow}`)),
+  'preset-ptc', block => edit(block, officeRow, '      - *docs\n')),
+  { 'preset-ptc': withPlugin('preset-ptc', 'tool-document', { disabled: true }) }, ['&docs {id: tool-document,']],
+  ['a retired row a later preset takes by alias, beside its own replacement', inPreset(inPreset(old, 'preset-standard',
+    block => edit(block, officeRow, `      - &docs\n        id: tool-office\n${office}        disabled: true\n`)),
+  'preset-ptc', block => edit(block, officeRow, `      - *docs\n${documentRow}`)),
+  { 'preset-standard': withPlugin('preset-standard', 'tool-document', { disabled: true }) }, ['      - &docs\n        id: tool-document\n']],
+  ['a retired name a later preset takes by alias', inPreset(inPreset(old, 'preset-standard', block => edit(block, office,
+    `        name: &pkg '@deepseek-ai/dsh-tool-office'\n${documentRow}`)), 'preset-ptc', block => edit(block, office, '        name: *pkg\n')),
+  {}, ["name: &pkg '@deepseek-ai/dsh-tool-document'"]],
+  // 2. An old stock value on a row two presets share is the owner's.
+  ['a switch two presets share', inPreset(inPreset(old, 'preset-standard', block => edit(block, stockManager,
+    `      - &mgr\n        id: tool-plugin-manager\n${manager}`)), 'preset-ptc', block => edit(block, managerRow, '      - *mgr\n')),
+  {
+    'preset-standard': withPlugin('preset-standard', 'tool-plugin-manager', { disabled: true }),
+    'preset-ptc': withPlugin('preset-ptc', 'tool-plugin-manager', { disabled: true }),
+  }, ['      - *mgr\n']],
+  ['a switch a later preset takes from the old one', inPreset(inPreset(old, 'preset-ptc', block => edit(block, managerRow,
+    `      - &mgr\n        id: tool-plugin-manager\n${manager}`)), 'preset-cordis', block => edit(block, stockManager, '      - *mgr\n')),
+  {
+    'preset-ptc': withPlugin('preset-ptc', 'tool-plugin-manager', { disabled: true }),
+    'preset-cordis': withPlugin('preset-cordis', 'tool-plugin-manager', { disabled: true }),
+  }, ['      - *mgr\n']],
+  // 3. An explicit tag keeps the owner's value, and never gets a second tag.
+  ['an explicitly tagged old value', inPreset(old, 'preset-ptc', block => edit(block, manager, manager.replace('true', '!!bool true'))),
+    { 'preset-ptc': withPlugin('preset-ptc', 'tool-plugin-manager', { disabled: true }) }, ['        disabled: !!bool true\n']],
+  // 4. An anchored row cut from a flow list takes its anchor with it.
+  ['an anchored row in a flow list', toFlow(inPreset(old, 'preset-standard', block => edit(block, officeRow,
+    `      - &office\n        id: tool-office\n${office}${documentRow}`))), {}, []],
+  ['an anchored row in a flow list that a later preset takes', toFlow(inPreset(inPreset(old, 'preset-standard',
+    block => edit(block, officeRow, `      - &office\n        id: tool-office\n${office}        disabled: &off true\n${documentRow}`
+      + '        disabled: *off\n')), 'preset-ptc', block => edit(block, officeRow, '      - *office\n'))),
+  {
+    'preset-standard': withPlugin('preset-standard', 'tool-document', { disabled: true }),
+    'preset-ptc': withPlugin('preset-ptc', 'tool-document', { disabled: true }),
+  }, ['&office {id: tool-document,']],
+]
+
+function assertShared(label, text, merged, expected, kept) {
+  assert.doesNotMatch(merged, RETIRED, label)
+  for (const id of IDS) assert.deepEqual(presetIn(merged, id), expected[id] ?? expectedPreset(id), `${id}, ${label}`)
+  assert.deepEqual(others(merged), others(text), label)
+  for (const part of kept) assert.ok(merged.includes(part), `${part}, ${label}`)
+  // Each anchor stays one, and one an alias takes stays.
+  for (const anchor of new Set(text.match(/&\w+/g))) {
+    const count = merged.match(new RegExp(`${anchor}\\b`, 'g'))?.length ?? 0
+    const taken = new RegExp(`\\*${anchor.slice(1)}\\b`).test(text)
+    assert.equal(count, taken ? 1 : Math.min(count, 1), `${anchor}, ${label}`)
+  }
+}
+
+test('rows two presets share, a tagged value and a flow anchor upgrade in one pass, in both merges', () => {
+  for (const [what, text, expected, kept] of sharedCases) {
+    parse(text)
+    for (const [path, merge] of merges) {
+      const label = `${what}, ${path}`
+      const merged = merge(text)
+      assertShared(label, text, merged, expected, kept)
+      assert.equal(merge(merged), null, label)
+    }
+  }
+})
+
+async function installedUpgrade(t, before) {
+  const root = mkdtempSync(join(tmpdir(), 'desktop-presets-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'shipped')
+  mkdirSync(source)
+  writeFileSync(join(source, 'package.json'), '{}')
+  const build = (id, patch) => {
+    writeFileSync(join(source, '.build-id'), id)
+    writeFileSync(join(source, 'cordis.patch.yml'), patch)
+  }
+  const dshHome = join(root, 'dsh')
+  build('old', old)
+  const { target } = await installProfile({ dshHome, source })
+  const file = join(target, 'cordis.patch.yml')
+  writeFileSync(file, before)
+  build('new', shipped)
+  const marker = () => readFileSync(join(target, '.omni-desktop-profile'), 'utf8')
+  const install = () => installProfile({ dshHome, source })
+  return { file, marker, install, build }
+}
+
+test('an installed profile with those rows is upgraded once, and the next build leaves it', async t => {
+  for (const [what, text, expected, kept] of sharedCases) {
+    const { file, marker, install, build } = await installedUpgrade(t, text)
+    assert.deepEqual(await install().then(result => result.installed), true, what)
+    const after = readFileSync(file, 'utf8')
+    assert.equal(marker(), 'new', what)
+    assert.equal(after, mergeProfilePatch(text, shipped), what)
+    assertShared(what, text, after, expected, kept)
+    build('newer', shipped)
+    await install()
+    assert.equal(readFileSync(file, 'utf8'), after, what)
+  }
+})
+
+test('an upgrade the merge refuses leaves the profile and its build marker as they were', async t => {
+  const document = `${documentRow}        config: *cfg\n`
+  const shadowed = inPreset(old, 'preset-standard', block => edit(block, officeRow, `${officeRow}`
+    + '        config: { limit: &cap 3, docs: &cfg { maxImages: *cap } }\n      - id: kept\n        name: kept\n'
+    + `        config: { c: &cap 7 }\n${document}      - id: later\n        name: later\n        config: { n: *cap }\n`))
+  const { file, marker, install } = await installedUpgrade(t, shadowed)
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    await assert.rejects(install(), /Alias \*cap would name another value after the upgrade/)
+    assert.equal(readFileSync(file, 'utf8'), shadowed)
+    assert.equal(marker(), 'old')
+  }
+})
+
+test('a comment after a flow row stays on that row when the upgrade adds one after it', () => {
+  const web = "{ id: tool-web, name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000 } },"
+  const flow = toFlow(old)
+  // The first tool-web row is preset-standard's, where tool-cordis goes in after it.
+  const at = flow.indexOf(web) + web.length
+  assert.ok(at > flow.indexOf('id: preset-standard') && at < flow.indexOf('id: preset-ptc'))
+  const text = `${flow.slice(0, at)} # mine${flow.slice(at)}`
+  for (const [path, merge] of merges) {
+    const merged = merge(text)
+    assert.ok(merged.includes(`${web} # mine\n`), path)
+    assertUpgraded(merged)
+    assert.equal(merge(merged), null, path)
+  }
+})
