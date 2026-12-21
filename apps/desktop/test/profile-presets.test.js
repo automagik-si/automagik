@@ -22,7 +22,8 @@ const RETIRED = /@deepseek-ai\/dsh-tool-(office|executor-ptc)/
 const js = { tag: 'tag:yaml.org,2002:js', resolve: text => ({ js: text }) }
 const parse = text => {
   const document = yaml.parseDocument(text, { customTags: [js] })
-  assert.deepEqual(document.errors, [])
+  // The first error only: diffing a long error list can exhaust the test's memory.
+  assert.equal(document.errors.length, 0, document.errors[0]?.message)
   return document.toJS()
 }
 const presetIn = (text, id) => parse(text).findLast(row => row.id === id && row.config).config
@@ -196,6 +197,73 @@ test('an old stock value the owner anchored stays, with the rows that take it', 
   const merged = mergeProfilePatch(text, shipped)
   assert.deepEqual(presetIn(merged, 'preset-ptc'), ptc)
   assert.equal(mergeProfilePatch(merged, shipped), null)
+})
+
+// The desktop merge and the server's read-scope merge take the same upgrade path.
+const merges = [
+  ['desktop', text => mergeProfilePatch(text, shipped)],
+  ['read-scope', text => mergePatch(yaml, text, shipped, { readScopeOnly: true })],
+]
+const office = "        name: '@deepseek-ai/dsh-tool-office'\n"
+const manager = "        name: '@deepseek-ai/dsh-plugin-manager/tools'\n        disabled: true\n"
+const market = "        name: '@deepseek-ai/dsh-plugin-market/tools'\n        disabled: true\n"
+const managerTakes = alias => text => inPreset(text, 'preset-ptc', block =>
+  edit(block, manager, manager.replace('true', alias)))
+
+test('an old stock value that follows an owner’s anchor elsewhere stays an alias', () => {
+  const anchors = [
+    ['on a kept row', text => inPreset(text, 'preset-standard', block => edit(block, market, market.replace('true', '&off true')))],
+    ['on a renamed row', text => inPreset(text, 'preset-standard', block => edit(block, office, `${office}        disabled: &off true\n`))],
+  ]
+  for (const [where, anchor] of anchors) {
+    const text = managerTakes('*off')(anchor(old))
+    for (const [path, merge] of merges) {
+      const label = `${where}, ${path}`
+      const merged = merge(text)
+      assert.doesNotMatch(merged, RETIRED, label)
+      assert.match(merged, /\n {8}disabled: \*off\n/, label)
+      const ptc = expectedPreset('preset-ptc')
+      ptc.plugins.find(row => row.id === 'tool-plugin-manager').disabled = true
+      assert.deepEqual(presetIn(merged, 'preset-ptc'), ptc, label)
+      const standard = expectedPreset('preset-standard')
+      if (where === 'on a renamed row') standard.plugins.find(row => row.id === 'tool-document').disabled = true
+      assert.deepEqual(presetIn(merged, 'preset-standard'), standard, label)
+      assert.equal(merge(merged), null, label)
+    }
+  }
+})
+
+test('a dropped retired row hands its anchor to the replacement that takes it', () => {
+  const beside = (anchored, alias) => text => inPreset(text, 'preset-standard', block => edit(block, office,
+    `${office}${anchored}      - id: tool-document\n        name: '@deepseek-ai/dsh-tool-document'\n${alias}`))
+  const cases = [
+    ['a switch', beside('        disabled: &docsOff true\n', '        disabled: *docsOff\n'), { disabled: true }],
+    // A block value with comments and a literal string still fits where the alias stood.
+    ['settings', beside('        config: &docsOff # mine\n          maxImages: 3 # mine too\n          note: |\n            two\n            lines\n',
+      '        config: *docsOff\n'), { config: { maxImages: 3, note: 'two\nlines\n' } }],
+    ['a literal string', beside('        config:\n          note: &docsOff |\n            two\n            lines\n',
+      '        config:\n          note: *docsOff\n'), { config: { note: 'two\nlines\n' } }],
+  ]
+  for (const [what, change, settings] of cases) {
+    // A second alias, in another preset, keeps following the moved anchor.
+    const text = managerTakes(what === 'a switch' ? '*docsOff' : 'true')(change(old))
+    for (const [path, merge] of merges) {
+      const label = `${what}, ${path}`
+      const merged = merge(text)
+      assert.doesNotMatch(merged, RETIRED, label)
+      assert.equal(merged.match(/&docsOff/g).length, 1, label)
+      const standard = expectedPreset('preset-standard')
+      Object.assign(standard.plugins.find(row => row.id === 'tool-document'), settings)
+      assert.deepEqual(presetIn(merged, 'preset-standard'), standard, label)
+      const ptc = expectedPreset('preset-ptc')
+      if (what === 'a switch') {
+        assert.match(merged, /\n {8}disabled: \*docsOff\n/, label)
+        ptc.plugins.find(row => row.id === 'tool-plugin-manager').disabled = true
+      }
+      assert.deepEqual(presetIn(merged, 'preset-ptc'), ptc, label)
+      assert.equal(merge(merged), null, label)
+    }
+  }
 })
 
 test('regrouped, renamed and removed rows keep the owner’s layout', () => {

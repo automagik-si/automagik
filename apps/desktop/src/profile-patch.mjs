@@ -191,8 +191,12 @@ function upgradePreset(yaml, nodes, id, config, shipped, edit) {
     else edit.addPair(row, key, value)
     row.set(key, value)
   }
-  // An anchored value is the owner's: other rows may take theirs from it.
-  const holds = (row, key, value) => get(row, key) === value && !row.get(key, true)?.anchor
+  // An anchored value is the owner's: other rows may take theirs from it. An alias is the
+  // owner's too: it says this setting follows another one, whatever that one's value is.
+  const holds = (row, key, value) => {
+    const node = row.get(key, true)
+    return get(row, key) === value && !node?.anchor && !yaml.isAlias(node)
+  }
 
   let retired = false
   const dropped = new Map()
@@ -448,6 +452,36 @@ function patchSource(yaml, patch, text) {
       const space = /\S/.test(text.charAt(offset)) ? ' ' : ''
       insert(offset, ` &${anchor}${space}`)
     },
+    // `targets` maps each alias to the node it named before any row was removed. When that node
+    // left with a removed row, the first alias still in the document takes its value and anchor,
+    // so the later aliases keep resolving to the same value.
+    keepAnchors(targets) {
+      const present = new Set()
+      yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
+      const moved = new Set()
+      yaml.visit(patch, {
+        Alias: (_, node) => {
+          const target = targets.get(node)
+          const token = node.srcToken
+          if (!target || present.has(target) || moved.has(target) || !token) return undefined
+          moved.add(target)
+          const value = target.clone()
+          // One line in place of the alias: flow style, which also quotes multi-line strings, and no comments.
+          yaml.visit(value, {
+            Node: (_, part) => {
+              delete part.comment
+              delete part.commentBefore
+            },
+          })
+          fragment.contents = value
+          const body = fragment.toString({
+            directives: false, verifyAliasOrder: false, lineWidth: 0, collectionStyle: 'flow', flowCollectionPadding: false,
+          })
+          replace(token.offset, token.offset + token.source.length, body.trimEnd())
+          return value
+        },
+      })
+    },
     finish() {
       // A rendered fragment can refer to an anchor elsewhere in the merged document.
       const anchors = new Set()
@@ -573,6 +607,9 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
 
   const items = patch.contents.items
   const sourceText = patchSource(yaml, patch, user)
+  // What each owner alias names, before an upgrade drops a retired row that holds its anchor.
+  const aliasTargets = new Map()
+  yaml.visit(patch, { Alias: (_, node) => { aliasTargets.set(node, node.resolve(patch)) } })
   const nodes = patchNodes(yaml, patch)
   const { resolve: rowOf, get, getNode } = nodes
   const isOverride = node => yaml.isMap(rowOf(node)) && !rowOf(node).has('insert')
@@ -655,5 +692,7 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
   }
   const replaceName = (row, name) => sourceText.replaceText(row, 'name', name)
   if (adaptProfilePresets(yaml, patch, nodes, presetIds, true, replaceName)) changed = true
-  return changed ? sourceText.finish() : null
+  if (!changed) return null
+  sourceText.keepAnchors(aliasTargets)
+  return sourceText.finish()
 }
