@@ -298,18 +298,27 @@ test('a moved anchor takes along an anchor it follows that left with another ret
   }
 })
 
+const ownRow = (id, config) => `      - id: ${id}\n        name: ${id}\n        config: ${config}\n`
+
 test('a moved anchor never takes an alias meant for the owner’s own anchor of the same name', () => {
-  const row = (id, config) => `      - id: ${id}\n        name: ${id}\n        config: ${config}\n`
+  const row = ownRow
   const document = "      - id: tool-document\n        name: '@deepseek-ai/dsh-tool-document'\n        config: *cfg\n"
   const moved = '        config: { limit: &cap 3, docs: &cfg { maxImages: *cap } }\n'
   const around = (before, between, after) => inPreset(old, 'preset-standard', block => edit(block,
     `      - id: tool-office\n${office}`, `${before}      - id: tool-office\n${office}${moved}${between}${document}${after}`))
   // An earlier anchor of the same name: the moved value still follows its own.
   const reused = around(row('mine', '{ c: &cap 60000 }'), '', '')
-  // A kept anchor of the same name between them, and an alias after the move that means it.
+  // A kept anchor of the same name between them, and an alias after the move that means it. No
+  // alias follows the moved &cap any more: the copy drops it, and *cap keeps meaning 7.
   const shadowed = around('', row('kept', '{ c: &cap 7 }'), row('later', '{ n: *cap }'))
   assert.equal(pluginIn(reused, 'preset-standard', 'tool-document').config.maxImages, 3)
   assert.equal(pluginIn(shadowed, 'preset-standard', 'later').config.n, 7)
+  // An alias inside the moved value that means an owner's anchor another one of the same name
+  // now stands before: the copy has no anchor to change, so the merge is refused.
+  const hidden = inPreset(old, 'preset-standard', block => edit(block, `      - id: tool-office\n${office}`,
+    `${row('mine', '{ c: &cap 3 }')}      - id: tool-office\n${office}        config: &cfg { maxImages: *cap }\n`
+    + `${row('kept', '{ c: &cap 7 }')}${document}`))
+  assert.equal(pluginIn(hidden, 'preset-standard', 'tool-document').config.maxImages, 3)
   // An inner anchor moved back on its own first keeps its one anchor when its value follows it.
   const inner = inPreset(old, 'preset-standard', block => edit(block, office, `${office}        config: &cfg { size: &cap 2 }\n`
     + `${row('first', '{ n: *cap }')}${document}${row('last', '{ n: *cap }')}`))
@@ -319,7 +328,17 @@ test('a moved anchor never takes an alias meant for the owner’s own anchor of 
     assert.deepEqual(pluginIn(merged, 'preset-standard', 'tool-document').config, { maxImages: 3 }, path)
     assert.deepEqual(pluginIn(merged, 'preset-standard', 'mine').config, { c: 60000 }, path)
     assert.equal(merge(merged), null, path)
-    assert.throws(() => merge(shadowed), /Alias \*cap would name another value after the upgrade/, path)
+    const unshadowed = merge(shadowed)
+    assert.doesNotMatch(unshadowed, RETIRED, path)
+    assert.equal(unshadowed.split('&cap').length, 2, path)
+    assert.ok(unshadowed.includes('        config: &cfg {maxImages: 3}\n'), path)
+    const values = { 'tool-document': { maxImages: 3 }, kept: { c: 7 }, later: { n: 7 } }
+    for (const [id, config] of Object.entries(values)) {
+      assert.deepEqual(pluginIn(unshadowed, 'preset-standard', id).config, config, `${id}, ${path}`)
+    }
+    for (const id of IDS.filter(id => id !== 'preset-standard')) assert.deepEqual(presetIn(unshadowed, id), expectedPreset(id), `${id}, ${path}`)
+    assert.equal(merge(unshadowed), null, path)
+    assert.throws(() => merge(hidden), /Alias \*cap would name another value after the upgrade/, path)
     const once = merge(inner)
     assert.equal(once.split('&cap').length, 2, path)
     for (const id of ['first', 'last']) assert.deepEqual(pluginIn(once, 'preset-standard', id).config, { n: 2 }, `${id}, ${path}`)
@@ -413,6 +432,52 @@ const withPlugin = (id, preset, settings) => {
   Object.assign(rowsOf(config.plugins).find(row => row.id === preset), settings)
   return config
 }
+
+// The Fixer's fixture on 3f829536: tool-office, moved before tool-web, holds &cfg and an inner
+// &cap 3; tool-web holds the owner's own &cap 60000, which PTC's tool-web takes, and tool-document
+// stands where tool-office stood and takes *cfg.
+const webRow = "      - id: tool-web\n        name: '@deepseek-ai/dsh-tool-web'\n        config:\n          fetch: true\n"
+  + '          searchTimeoutMs: 60000\n'
+const beforeWeb = (settings, web, ptcWeb) => inPreset(inPreset(old, 'preset-standard', block => edit(edit(block, officeRow,
+  `${documentRow}        config: *cfg\n`), webRow, `${officeRow}        config: &cfg ${settings}\n${webRow.replace('60000', web)}`)),
+'preset-ptc', block => edit(block, '          searchTimeoutMs: 60000\n', `          searchTimeoutMs: ${ptcWeb}\n`))
+const shadowCases = [
+  // No alias follows the inner anchor: the copy drops it.
+  ['an inner anchor no alias follows', beforeWeb('{maxImages: &cap 3}', '&cap 60000', '*cap'),
+    { maxImages: 3 }, '{maxImages: 3}'],
+  ['its literal control', beforeWeb('{maxImages: 3}', '60000', '60000'), { maxImages: 3 }, '{maxImages: 3}'],
+  // An alias in the moved value follows it: both take a name no one uses, and only they do.
+  ['an inner anchor an alias in the moved value follows', beforeWeb('{maxImages: &cap 3, again: *cap}', '&cap 60000', '*cap'),
+    { maxImages: 3, again: 3 }, '{maxImages: &cap2 3, again: *cap2}'],
+  ['its literal control', beforeWeb('{maxImages: 3, again: 3}', '60000', '60000'), { maxImages: 3, again: 3 },
+    '{maxImages: 3, again: 3}'],
+  ['a free name past one the owner uses', beforeWeb('{maxImages: &cap 3, again: *cap, size: &cap2 4, more: *cap2}',
+    '&cap 60000', '*cap'), { maxImages: 3, again: 3, size: 4, more: 4 }, '{maxImages: &cap3 3, again: *cap3, size: &cap2 4, more: *cap2}'],
+  ['its literal control', beforeWeb('{maxImages: 3, again: 3, size: 4, more: 4}', '60000', '60000'),
+    { maxImages: 3, again: 3, size: 4, more: 4 }, '{maxImages: 3, again: 3, size: 4, more: 4}'],
+]
+
+test('a moved inner anchor that would shadow the owner’s own of the same name is dropped or renamed', () => {
+  for (const [what, text, config, written] of shadowCases) {
+    assert.deepEqual(pluginIn(text, 'preset-standard', 'tool-document').config, config, what)
+    for (const id of ['preset-standard', 'preset-ptc']) assert.equal(pluginIn(text, id, 'tool-web').config.searchTimeoutMs, 60000, what)
+    const results = merges.map(([path, merge]) => {
+      const label = `${what}, ${path}`
+      const merged = merge(text)
+      assert.doesNotMatch(merged, RETIRED, label)
+      assert.ok(merged.includes(`\n        config: &cfg ${written}\n`), label)
+      assert.equal(merged.split('&cap ').length, text.includes('&cap ') ? 2 : 1, label)
+      const standard = expectedPreset('preset-standard')
+      standard.plugins.find(row => row.id === 'tool-document').config = config
+      assert.deepEqual(presetIn(merged, 'preset-standard'), standard, label)
+      for (const id of IDS.filter(id => id !== 'preset-standard')) assert.deepEqual(presetIn(merged, id), expectedPreset(id), `${id}, ${label}`)
+      assert.deepEqual(others(merged), others(text), label)
+      assert.equal(merge(merged), null, label)
+      return merged
+    })
+    assert.equal(results[0], results[1], what)
+  }
+})
 
 const sharedCases = [
   // 1. A retired row another preset takes by alias leaves both presets in the first pass.
@@ -703,11 +768,29 @@ test('an installed profile with those rows is upgraded once, and the next build 
   }
 })
 
-test('an upgrade the merge refuses leaves the profile and its build marker as they were', async t => {
+test('an installed profile whose moved anchor shadowed the owner’s is upgraded once', async t => {
   const document = `${documentRow}        config: *cfg\n`
   const shadowed = inPreset(old, 'preset-standard', block => edit(block, officeRow, `${officeRow}`
-    + '        config: { limit: &cap 3, docs: &cfg { maxImages: *cap } }\n      - id: kept\n        name: kept\n'
-    + `        config: { c: &cap 7 }\n${document}      - id: later\n        name: later\n        config: { n: *cap }\n`))
+    + '        config: { limit: &cap 3, docs: &cfg { maxImages: *cap } }\n'
+    + `${ownRow('kept', '{ c: &cap 7 }')}${document}${ownRow('later', '{ n: *cap }')}`))
+  for (const text of [shadowed, ...shadowCases.map(([, text]) => text)]) {
+    const { file, marker, install, build } = await installedUpgrade(t, text)
+    assert.equal((await install()).installed, true)
+    const after = readFileSync(file, 'utf8')
+    assert.equal(marker(), 'new')
+    assert.equal(after, mergeProfilePatch(text, shipped))
+    assert.equal(mergeProfilePatch(after, shipped), null)
+    build('newer', shipped)
+    await install()
+    assert.equal(readFileSync(file, 'utf8'), after)
+  }
+})
+
+test('an upgrade the merge refuses leaves the profile and its build marker as they were', async t => {
+  const document = `${documentRow}        config: *cfg\n`
+  // An alias inside the moved value means the owner's first &cap; a later one now stands before it.
+  const shadowed = inPreset(old, 'preset-standard', block => edit(block, officeRow, `${ownRow('mine', '{ c: &cap 3 }')}`
+    + `${officeRow}        config: &cfg { maxImages: *cap }\n${ownRow('kept', '{ c: &cap 7 }')}${document}`))
   const { file, marker, install } = await installedUpgrade(t, shadowed)
   for (let attempt = 0; attempt < 2; attempt += 1) {
     await assert.rejects(install(), /Alias \*cap would name another value after the upgrade/)

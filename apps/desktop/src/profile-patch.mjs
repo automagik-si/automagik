@@ -447,7 +447,11 @@ function patchSource(yaml, patch, text) {
   // value already copied back: a value is copied at most once, so a chain of removed anchors, or
   // a value that names its own anchor, expands only as far as it reaches.
   // `splits` holds what separate set apart, each written out at its alias only if the upgrade changed it.
-  const relocation = { copyOf: new Map(), madeFrom: new Map(), moved: new Set(), slots: [], splits: [], check: () => {} }
+  // `made` holds every node of those copies: they are written out from the document, never kept as text.
+  const relocation = {
+    copyOf: new Map(), madeFrom: new Map(), moved: new Set(), made: new Set(), slots: [], splits: [],
+    check: () => {}, unshadow: () => {},
+  }
   const original = new Map(patch.contents.items.map((row, index) => [row, root?.items[index]]))
 
   // The tokens before a block collection inside the patch: its key's colon or its dash, then its
@@ -816,7 +820,7 @@ function patchSource(yaml, patch, text) {
     // Run before each step that reads the document, so the step reads the moved value: a preset
     // that follows another's removed row upgrades the value it now holds.
     relocate(targets, aliased) {
-      const { copyOf, madeFrom, moved, slots } = relocation
+      const { copyOf, madeFrom, moved, made, slots } = relocation
       const present = new Set()
       yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
       const latest = node => {
@@ -840,6 +844,7 @@ function patchSource(yaml, patch, text) {
           const node = nodes[index]
           madeFrom.set(copy, node)
           present.add(copy)
+          made.add(copy)
           // Written out whole at the end, from the value as the upgrade leaves it.
           copy.srcToken = undefined
           if (aliased.has(node)) aliased.add(copy)
@@ -870,6 +875,40 @@ function patchSource(yaml, patch, text) {
           return value
         },
       })
+      // A moved anchor lands where its first alias stood, which can be after another of the owner's
+      // anchors of the same name, and then takes the aliases after it that mean that one. When the
+      // anchor in the copy is the one in the way: with no alias left that follows it, the copy drops
+      // it; when some still follow it, and all of them are written out from the document too, the
+      // anchor and those aliases take a name no one uses. Any other mix is left to check, to refuse.
+      relocation.unshadow = () => {
+        const done = new Set()
+        for (;;) {
+          const aliases = []
+          yaml.visit(patch, { Alias: (_, node) => { aliases.push(node) } })
+          const wrong = aliases.find(node => {
+            const target = targetOf(node)
+            return target && node.resolve(patch) !== target
+          })
+          const shadow = wrong?.resolve(patch)
+          if (!shadow || !made.has(shadow) || shadow.srcToken || done.has(shadow)) return
+          done.add(shadow)
+          const followers = aliases.filter(node => targetOf(node) === shadow)
+          if (followers.some(node => !made.has(node) || node.srcToken)) return
+          if (followers.length === 0) {
+            delete shadow.anchor
+            continue
+          }
+          const used = new Set()
+          yaml.visit(patch, { Node: (_, node) => { used.add(yaml.isAlias(node) ? node.source : node.anchor) } })
+          let name
+          for (let n = 2; !name; n++) {
+            const next = `${shadow.anchor}${n}`
+            if (!used.has(next) && !text.includes(`&${next}`) && !text.includes(`*${next}`)) name = next
+          }
+          shadow.anchor = name
+          for (const node of followers) node.source = name
+        }
+      }
       relocation.check = () => yaml.visit(patch, {
         // A moved anchor can share its name with another of the owner's anchors. Refuse the merge
         // rather than let an alias after it follow another value.
@@ -883,6 +922,7 @@ function patchSource(yaml, patch, text) {
     },
     keepAnchors(targets, aliased) {
       this.relocate(targets, aliased)
+      relocation.unshadow()
       const present = new Set()
       yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
       for (const { parent, key, token, value } of relocation.slots) {
