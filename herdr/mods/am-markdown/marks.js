@@ -31,3 +31,13 @@ export function label(path, cwd) {
   const base = cwd?.replace(/[\\/]+$/, "");
   return base && path.startsWith(`${base}/`) ? path.slice(base.length + 1) : path;
 }
+
+// A row's label in two parts: the file's name, shown whole, and its folder, shortened from the
+// front (`~` for a home folder, then only the last two folders) so that what the row's cut
+// leaves is the part that tells two files apart.
+export function nameAndFolder(rel) {
+  const parts = rel.replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, "~").split(/[\\/]/);
+  const name = parts.pop();
+  const folder = parts.length > 3 ? `…/${parts.slice(-2).join("/")}` : parts.join("/") || (parts.length ? "/" : "");
+  return { name, folder };
+}
