@@ -266,6 +266,38 @@ test('a dropped retired row hands its anchor to the replacement that takes it', 
   }
 })
 
+test('a moved anchor takes along an anchor it follows that left with another retired row', () => {
+  // The Tester's chain on 9e6f11a6: &settings, in a dropped row, holds *limit, whose anchor was dropped too.
+  const document = "      - id: tool-document\n        name: '@deepseek-ai/dsh-tool-document'\n"
+  const cases = [
+    ['the chain', '{ maxImages: *limit }', '{maxImages: &limit 3}', { maxImages: 3 }],
+    // Each value is copied once: a second alias, and an anchor inside the moved value, stay aliases.
+    ['repeated aliases', '{ maxImages: *limit, again: *limit, size: &inner 2, more: *inner }',
+      '{maxImages: &limit 3, again: *limit, size: &inner 2, more: *inner}', { maxImages: 3, again: 3, size: 2, more: 2 }],
+  ]
+  for (const [what, settings, moved, config] of cases) {
+    const text = inPreset(inPreset(old, 'preset-standard', block => edit(block, office,
+      `${office}        config: { maxImages: &limit 3 }\n${document}`)), 'preset-ptc', block => edit(block, office,
+      `${office}        config: &settings ${settings}\n${document}        config: *settings\n`))
+    assert.deepEqual(pluginIn(text, 'preset-ptc', 'tool-document').config, config, what)
+    for (const [path, merge] of merges) {
+      const label = `${what}, ${path}`
+      const merged = merge(text)
+      assert.doesNotMatch(merged, RETIRED, label)
+      for (const anchor of ['&limit', '&settings', '&inner']) {
+        assert.equal(merged.split(anchor).length, text.includes(anchor) ? 2 : 1, `${anchor}, ${label}`)
+      }
+      assert.ok(merged.includes(`\n        config: &settings ${moved}\n`), label)
+      const ptc = expectedPreset('preset-ptc')
+      ptc.plugins.find(row => row.id === 'tool-document').config = config
+      assert.deepEqual(presetIn(merged, 'preset-ptc'), ptc, label)
+      for (const id of IDS.filter(id => id !== 'preset-ptc')) assert.deepEqual(presetIn(merged, id), expectedPreset(id), `${id}, ${label}`)
+      assert.deepEqual(others(merged), others(text), label)
+      assert.equal(merge(merged), null, label)
+    }
+  }
+})
+
 test('regrouped, renamed and removed rows keep the owner’s layout', () => {
   const office = "      - id: tool-office\n        name: '@deepseek-ai/dsh-tool-office'\n"
   const grouped = "      - id: mine\n        name: cordis:group\n        group: true\n        config:\n"

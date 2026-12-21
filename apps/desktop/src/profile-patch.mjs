@@ -458,14 +458,33 @@ function patchSource(yaml, patch, text) {
     keepAnchors(targets) {
       const present = new Set()
       yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
+      // Every node of a value already copied back. A value is copied at most once, so a chain of
+      // removed anchors, or a value that names its own anchor, expands only as far as it reaches.
       const moved = new Set()
+      const lost = target => target && !present.has(target) && !moved.has(target)
+      const take = target => {
+        const nodes = []
+        yaml.visit(target, { Node: (_, node) => { nodes.push(node) } })
+        for (const node of nodes) moved.add(node)
+        const value = target.clone()
+        const copies = []
+        yaml.visit(value, { Node: (_, node) => { copies.push(node) } })
+        const original = new Map(copies.map((copy, index) => [copy, nodes[index]]))
+        // An alias in the value whose anchor also left with a removed row takes that value too.
+        yaml.visit(value, {
+          Alias: (_, node) => {
+            const inner = targets.get(original.get(node))
+            return lost(inner) ? take(inner) : undefined
+          },
+        })
+        return value
+      }
       yaml.visit(patch, {
         Alias: (_, node) => {
           const target = targets.get(node)
           const token = node.srcToken
-          if (!target || present.has(target) || moved.has(target) || !token) return undefined
-          moved.add(target)
-          const value = target.clone()
+          if (!lost(target) || !token) return undefined
+          const value = take(target)
           // One line in place of the alias: flow style, which also quotes multi-line strings, and no comments.
           yaml.visit(value, {
             Node: (_, part) => {
