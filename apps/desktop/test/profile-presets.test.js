@@ -599,6 +599,43 @@ for (const name of ['my-office', "'@deepseek-ai/dsh-tool-cordis'"]) {
   )
 }
 
+// The blocker on c46aa3b3: the same group with its list in block style. A block list that loses
+// its last row is written `[]`, after its key and the key's anchor and comment, never left to read
+// null. A row of the owner's own left in the group keeps the list as it was.
+const blockGroup = (head, { list = '', after = '' } = {}) => `${head}id: own\n        name: 'cordis:group'\n        group: true\n`
+  + `        config:${list}\n          - id: tool-office\n            name: '@deepseek-ai/dsh-tool-office'\n`
+  + `            disabled: !!bool true\n            config: {maxImages: 5}\n${after}`.replace(/\n$/, '')
+const keepRow = { id: 'keep', name: 'keep' }
+const keepLine = '          - {id: keep, name: keep}\n'
+const groupWith = (rows, ...after) => replaceDocument(group('own', rows), ...after)
+const ownDocumentRow = { id: 'tool-document', name: documentName, disabled: true, config: { maxImages: 3 } }
+const groupDocument = { id: 'tool-document', name: documentName, disabled: true, config: { maxImages: 5 } }
+for (const beside of ['standard', 'ptc']) {
+  const pick = (drops, keeps) => ({
+    'preset-standard': presetWith('preset-standard', beside === 'standard' ? drops : keeps),
+    'preset-ptc': presetWith('preset-ptc', beside === 'ptc' ? drops : keeps),
+  })
+  const emptied = pick(groupDrops, groupKeeps)
+  const remaining = pick(groupWith([keepRow], ownDocumentRow), groupWith([groupDocument, keepRow]))
+  const anchored = ' &tools # mine'
+  const commented = ' # theirs'
+  const [emptiedList, keptList] = beside === 'standard' ? [anchored, commented] : [commented, anchored]
+  sharedCases.push(
+    [`a block group two presets share, its replacement beside it in ${beside} only`,
+      groupIn(blockGroup('&shared\n        '), '*shared', beside), emptied, ['disabled: !!bool true']],
+    [`the same block groups written out, the replacement in ${beside}`, groupIn(blockGroup(''), blockGroup(''), beside), emptied,
+      ['        config: []\n']],
+    [`a block group with an anchored, commented list, the replacement in ${beside}`, groupIn(blockGroup('', { list: anchored }),
+      blockGroup('', { list: commented }), beside), emptied,
+      [`        config:${emptiedList.replace(/ (?=#)/, ' [] ')}\n`, `        config:${keptList}\n          - id: tool-document\n`]],
+    [`a block group that keeps a row of its own, the replacement in ${beside}`,
+      groupIn(blockGroup('&shared\n        ', { after: keepLine }), '*shared', beside), remaining, [keepLine]],
+    [`the same block groups with a row of their own written out, the replacement in ${beside}`,
+      groupIn(blockGroup('', { after: keepLine }), blockGroup('', { after: keepLine }), beside), remaining,
+      [`        config:\n${keepLine}`]],
+  )
+}
+
 function assertShared(label, text, merged, expected, kept) {
   // A setting outside the presets is the owner's, and may name a retired tool.
   if (RETIRED.test(JSON.stringify(others(text)))) {

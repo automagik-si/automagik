@@ -290,7 +290,7 @@ function upgradePreset(yaml, nodes, id, config, shipped, edit, plan) {
     }
   }
   for (const [list, items] of dropped) {
-    edit.removeItems(list, items)
+    edit.removeItems(list, items, undefined, { keepList: true })
     list.items = list.items.filter(item => !items.has(item))
   }
 
@@ -449,6 +449,21 @@ function patchSource(yaml, patch, text) {
   // `splits` holds what separate set apart, each written out at its alias only if the upgrade changed it.
   const relocation = { copyOf: new Map(), madeFrom: new Map(), moved: new Set(), slots: [], splits: [], check: () => {} }
   const original = new Map(patch.contents.items.map((row, index) => [row, root?.items[index]]))
+
+  // The tokens before a block collection inside the patch: its key's colon or its dash, then its
+  // anchor, tag and comments. The patch's own top list has none.
+  function blockProps(token) {
+    const find = parent => {
+      for (const item of parent.items ?? []) {
+        if (item.value === token) return item.sep ?? item.start
+        if (item.value?.type === 'block-map' || item.value?.type === 'block-seq') {
+          const found = find(item.value)
+          if (found) return found
+        }
+      }
+    }
+    return root ? find(root) : undefined
+  }
 
   function insertBlock(end, body, indent) {
     const offset = blockEnd(end)
@@ -702,7 +717,9 @@ function patchSource(yaml, patch, text) {
     },
     // A list, row or value without a source token was moved back from a removed row: it is
     // written out whole where its alias stood (keepAnchors), so it takes no edit of its own here.
-    removeItems(sequence, removed, managedComment) {
+    // `keepList`: a block list that loses every item is written `[]`, after its key or its dash
+    // and their anchor or tag: with no value at all, its key would read null.
+    removeItems(sequence, removed, managedComment, { keepList = false } = {}) {
       const token = sequence.srcToken
       if (!token) return
       const commaAt = index => token.items[index]?.start.find(part => part.type === 'comma')
@@ -738,6 +755,12 @@ function patchSource(yaml, patch, text) {
       }
       const trailingComma = commaAt(sequence.items.length)
       if (flow && kept === 0 && trailingComma) replace(trailingComma.offset, trailingComma.offset + 1, '')
+      if (!flow && kept === 0 && keepList && sequence.items.length > 0) {
+        const props = blockProps(token)
+        const last = props?.findLast(part => ['map-value-ind', 'seq-item-ind', 'anchor', 'tag'].includes(part.type))
+        if (!last) throw new Error('The profile patch upgrade cannot write an emptied list')
+        insert(last.offset + last.source.length, ' []')
+      }
     },
     insertAfter(sequence, item, added) {
       const token = sequence.srcToken
