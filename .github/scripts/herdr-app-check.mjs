@@ -2,21 +2,29 @@
 // Every mod the pack ships must load in the real Herdr app, not just pass the pack's tests. A pack
 // mod that imported node:url passed every test once and failed only in the app (#624); the
 // import-graph test now catches that form statically (#652), and this is the app's own loader as
-// the last gate before a release ships. The Linux build is pinned to ONE version and ONE sha256
-// (the numbers https://releases.herdr.dev/app/latest.json published for 0.1.13 when the pin was
-// made): no "latest" tag, no secrets. A bump changes VERSION and SHA256 together.
+// the last gate before a release ships. Two Linux builds are pinned, each to one version and one
+// sha256 (the numbers https://releases.herdr.dev/app/latest.json published for it when the pin was
+// made): 0.1.13, the oldest Herdr the pack supports, and 0.1.21, the one the pack's next layout is
+// made for (it has the `sheet-*` mods and layout options 0.1.13 lacks). No "latest" tag, no
+// secrets. A bump changes a pin's version and sha256 together, and never drops the floor for a
+// newer build.
+//
+// Every run judges both builds, one after the other, each with its own copy of the pack and its own
+// app home. One build's failure or missing download never skips the other: the exit code is
+// decided after both, and the last line names each version with its result.
 //
 //   node .github/scripts/herdr-app-check.mjs [--pack <file.tgz>] [--strict] [--keep-app]
 //
-// `--keep-app` (CI's herdr pack job): after a verified pass (sha256 matched, `--version` was
-// `herdr-app 0.1.13`, every PACK_MODS mod loaded), the pinned executable stays in this run's own temp
-// folder (`<tmp>/app/herdr-app/herdr-app`; everything else there is removed) and its absolute path is
-// printed and written to `$GITHUB_OUTPUT` as `outcome=verified` and `bin=<path>`, for the Tests step's
-// standalone check. A could-not-verify warning writes `outcome=unverified` and keeps nothing. A failure
-// writes nothing and keeps nothing. Only the folder this run made with mkdtemp is ever removed.
+// `--keep-app` (CI's herdr pack job): after a verified pass on the floor (sha256 matched, `--version`
+// was `herdr-app 0.1.13`, every PACK_MODS mod loaded), the floor's executable stays in this run's own
+// temp folder (`<tmp>/app/herdr-app/herdr-app`; everything else there is removed) and its absolute path
+// is printed and written to `$GITHUB_OUTPUT` as `outcome=verified` and `bin=<path>`, for the Tests
+// step's standalone check. A floor that could not be verified writes `outcome=unverified` and keeps
+// nothing. A failure on either build writes nothing and keeps nothing. Only the folder this run made
+// with mkdtemp is ever removed.
 //
 // Two outcomes, kept apart (#682). "Verified bad" is herdr-app running and a pack mod failing to
-// load: it always fails, in both modes, with herdr-app's own output. "Could not verify" is the
+// load: it always fails, in both modes, with herdr-app's own output. "Could not verify" is a
 // pinned build not being downloaded, unpacked or started (including a runner that cannot run it):
 // PR CI prints a ::warning:: naming the URL or cause and exits 0, while the release cut passes
 // --strict and fails. A sha256 mismatch is never could-not-verify: it means the pin changed, so it
@@ -25,11 +33,11 @@
 // Without --pack it builds the pack from HEAD with herdr/scripts/pack.mjs, the way release.yml
 // packs the tag, and checks the archive's mod folders, not the source tree. `herdr-app check`
 // loads the mod in-process: it needs the app's shared libraries (libxkbcommon-x11-0, which brings
-// libxcb-xkb1) but no X server, so no xvfb. Every result and the step's wall time are printed;
+// libxcb-xkb1) but no X server, so no xvfb. Every result and each build's wall time are printed;
 // the run fails (exit 1, with herdr-app's own output for the mod) when a mod does not load. It
 // never skips. Apache-2.0.
 import { createHash } from "node:crypto";
-import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -37,10 +45,15 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO = resolve(HERE, "..", "..");
-// The one pinned build: herdr-app 0.1.13, linux-x86_64, as the release feed published it.
-const VERSION = "0.1.13";
-const SHA256 = "77b0be72a46ca14bb367365a04164641f914b3a69712bac391d39c56a959bef4";
-const BUILD = `https://releases.herdr.dev/app/${VERSION}/herdr-app-linux-x86_64.tar.gz`;
+const pin = (version, sha256) => ({
+  version, sha256, url: `https://releases.herdr.dev/app/${version}/herdr-app-linux-x86_64.tar.gz`,
+});
+/** The pinned linux-x86_64 builds, as the release feed published them. The first is the floor. */
+export const PINS = [
+  pin("0.1.13", "77b0be72a46ca14bb367365a04164641f914b3a69712bac391d39c56a959bef4"),
+  pin("0.1.21", "bcd5055b2309268cdd9e7fa4b6ddfa3e3abc5c6ffb133dcbe61cea44a4a51d35"),
+];
+/** Each build's budget: over it, the run warns. */
 const BUDGET_MS = 2 * 60 * 1000;
 const CHECK_TIMEOUT_MS = 60 * 1000;
 
@@ -91,46 +104,46 @@ function unpack(pack, dir, packMods) {
   return dir;
 }
 
-/** Downloads the pinned Linux build, checks the pinned sha256, and returns its executable. */
-async function installApp(tmp, { buildUrl, fetchImpl, sha256 }) {
-  const tarball = join(tmp, "herdr-app.tar.gz");
+/** Downloads one pinned Linux build into `work`, checks its sha256, and returns its executable. */
+async function installApp(work, { version, sha256, url }, fetchImpl) {
+  const tarball = join(work, "herdr-app.tar.gz");
   let bytes;
   try {
-    const response = await fetchImpl(buildUrl, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
-    if (!response.ok) unverified(`herdr-app ${VERSION} could not be downloaded from ${buildUrl}: HTTP ${response.status}`);
+    const response = await fetchImpl(url, { redirect: "follow", signal: AbortSignal.timeout(120_000) });
+    if (!response.ok) unverified(`herdr-app ${version} could not be downloaded from ${url}: HTTP ${response.status}`);
     bytes = Buffer.from(await response.arrayBuffer());
   } catch (e) {
     if (e instanceof CouldNotVerify) throw e;
-    unverified(`herdr-app ${VERSION} could not be downloaded from ${buildUrl}: ${e.message}`);
+    unverified(`herdr-app ${version} could not be downloaded from ${url}: ${e.message}`);
   }
   const got = createHash("sha256").update(bytes).digest("hex");
   if (got !== sha256) {
-    fail(`herdr-app ${VERSION} does not match its pinned sha256: got ${got}, pinned ${sha256} (${buildUrl})`);
+    fail(`herdr-app ${version} does not match its pinned sha256: got ${got}, pinned ${sha256} (${url})`);
   }
   writeFileSync(tarball, bytes);
-  const appDir = join(tmp, "app");
+  const appDir = join(work, "app");
   mkdirSync(appDir);
   const r = spawnSync("tar", ["-xzf", tarball, "-C", appDir], { encoding: "utf8", timeout: 120_000 });
   if (r.error || r.status !== 0) {
-    unverified(`herdr-app ${VERSION} could not be unpacked (${r.error?.message ?? `exit ${r.status}`}):\n${output(r)}`);
+    unverified(`herdr-app ${version} could not be unpacked (${r.error?.message ?? `exit ${r.status}`}):\n${output(r)}`);
   }
   const bin = join(appDir, "herdr-app", "herdr-app");
   try {
     accessSync(bin, constants.X_OK);
   } catch {
-    unverified(`herdr-app ${VERSION}'s tarball has no executable herdr-app/herdr-app`);
+    unverified(`herdr-app ${version}'s tarball has no executable herdr-app/herdr-app`);
   }
   return bin;
 }
 
 /** Runs the pinned app once so an unrunnable binary fails before any mod is judged. */
-function checkAppRuns(bin, env) {
+function checkAppRuns(bin, version, env) {
   const r = spawnSync(bin, ["--version"], { encoding: "utf8", timeout: 30_000, env });
   if (r.error || r.status !== 0) {
-    unverified(`herdr-app could not start (${r.error?.message ?? `exit ${r.status}`}):\n${output(r)}`);
+    unverified(`herdr-app ${version} could not start (${r.error?.message ?? `exit ${r.status}`}):\n${output(r)}`);
   }
   const line = String(r.stdout ?? "").trim().split(/\r?\n/).filter(Boolean).at(-1) ?? "";
-  if (line !== `herdr-app ${VERSION}`) fail(`herdr-app --version said "${line}", not "herdr-app ${VERSION}"`);
+  if (line !== `herdr-app ${version}`) fail(`herdr-app --version said "${line}", not "herdr-app ${version}"`);
   return line;
 }
 
@@ -144,26 +157,70 @@ function checkMod(bin, dir, env) {
 }
 
 /**
- * The whole check. Returns the step's exit code: 0 on success, and 0 for a could-not-verify
- * warning when --strict is absent. `deps` lets the rows swap fetch, the pin, `GITHUB_OUTPUT` and
- * the temp parent. The CLI fills none of it.
+ * One pinned build against every pack mod, inside its own `work` folder: its own copy of the pack and
+ * its own app home, so neither build reads what the other wrote. Returns the build's executable, or
+ * throws: CouldNotVerify when the build never ran, any other error when it is verified bad.
+ */
+async function checkPin(pinned, { work, pack, packMods, fetchImpl, out, err }) {
+  const { version, sha256 } = pinned;
+  const started = Date.now();
+  mkdirSync(work);
+  const packDir = join(work, "pack");
+  mkdirSync(packDir);
+  unpack(pack, packDir, packMods);
+
+  const bin = await installApp(work, pinned, fetchImpl);
+  out(`herdr-app ${version}: sha256 ${sha256} verified\n`);
+  const home = join(work, "home");
+  mkdirSync(home);
+  const env = { ...process.env, HERDR_APP_HOME: home };
+  out(`${checkAppRuns(bin, version, env)}\n`);
+
+  const checksStarted = Date.now();
+  for (const mod of packMods) {
+    const modStarted = Date.now();
+    const problem = checkMod(bin, join(packDir, mod), env);
+    const took = secs(Date.now() - modStarted);
+    if (problem) {
+      err(`herdr-app check ${mod}: FAILED in ${version} (${took})\n${problem}\n`);
+      fail(`herdr-app ${version} could not load ${mod}`);
+    }
+    out(`herdr-app check ${mod}: passed in ${version} (${took})\n`);
+  }
+  const total = Date.now() - started;
+  out(`herdr-app check: ${packMods.length} pack mods loaded in herdr-app ${version} in ${secs(Date.now() - checksStarted)};`
+    + ` wall time ${secs(total)} (budget under 2 minutes)\n`);
+  if (total > BUDGET_MS) out(`::warning::the herdr-app ${version} check took ${secs(total)}, over its 2-minute budget\n`);
+  return bin;
+}
+
+/**
+ * The whole check, on every pin. Returns the step's exit code: 0 on success, and 0 for a
+ * could-not-verify warning when --strict is absent. `deps` lets the rows swap fetch, the pins,
+ * `GITHUB_OUTPUT` and the temp parent. The CLI fills none of it.
  */
 export async function run(argv = process.argv.slice(2), deps = {}) {
   const out = deps.out ?? ((text) => process.stdout.write(text));
   const err = deps.err ?? ((text) => process.stderr.write(text));
   const fetchImpl = deps.fetchImpl ?? fetch;
-  const buildUrl = deps.buildUrl ?? BUILD;
-  const sha256 = deps.sha256 ?? SHA256;
+  const pins = deps.pins ?? PINS;
   const githubOutput = deps.githubOutput ?? process.env.GITHUB_OUTPUT;
   let opts = { pack: null, strict: false, keepApp: false };
   let tmp = null;
   let kept = false;
   const report = (lines) => { if (opts.keepApp && githubOutput) appendFileSync(githubOutput, lines); };
+  const failure = (e) => err(`herdr-app check: ${e.message}\n`);
+  /** A build that was never judged: a warning, or with --strict a failure. Returns whether it failed. */
+  const notVerified = (e) => {
+    if (opts.strict) failure(e);
+    else out(`::warning::${e.message}\n`);
+    return opts.strict;
+  };
+  let failed = false;
   try {
     opts = parseArgs(argv);
-    const started = Date.now();
     if (process.platform !== "linux" || process.arch !== "x64") {
-      unverified(`the pinned herdr-app build is linux-x86_64; this runner is ${process.platform}-${process.arch}`);
+      unverified(`the pinned herdr-app builds are linux-x86_64; this runner is ${process.platform}-${process.arch}`);
     }
     const { PACK_MODS } = await import(pathToFileURL(join(REPO, "herdr", "mods", "am-sidebar", "release.js")).href);
     if (!Array.isArray(PACK_MODS) || PACK_MODS.length === 0) fail("PACK_MODS is empty: there is no pack to check");
@@ -176,46 +233,43 @@ export async function run(argv = process.argv.slice(2), deps = {}) {
     } else {
       buildPack(pack, out);
     }
-    const packDir = unpack(pack, mkdtempSync(join(tmp, "pack-")), PACK_MODS);
 
-    const bin = await installApp(tmp, { buildUrl, fetchImpl, sha256 });
-    out(`herdr-app ${VERSION}: sha256 ${sha256} verified\n`);
-    const home = join(tmp, "home");
-    mkdirSync(home);
-    const env = { ...process.env, HERDR_APP_HOME: home };
-    out(`${checkAppRuns(bin, env)}\n`);
-
-    const checksStarted = Date.now();
-    for (const mod of PACK_MODS) {
-      const modStarted = Date.now();
-      const problem = checkMod(bin, join(packDir, mod), env);
-      const took = secs(Date.now() - modStarted);
-      if (problem) {
-        err(`herdr-app check ${mod}: FAILED (${took})\n${problem}\n`);
-        fail(`herdr-app could not load ${mod}`);
+    // Every pin is judged before the run is: a pin that throws never skips the ones after it.
+    const results = [];
+    for (const pinned of pins) {
+      const { version } = pinned;
+      try {
+        const bin = await checkPin(pinned, { work: join(tmp, version), pack, packMods: PACK_MODS, fetchImpl, out, err });
+        results.push({ version, result: "passed", bin });
+      } catch (e) {
+        const isUnverified = e instanceof CouldNotVerify;
+        if (isUnverified) failed = notVerified(e) || failed;
+        else { failure(e); failed = true; }
+        results.push({ version, result: isUnverified ? "NOT VERIFIED" : "FAILED", bin: null });
       }
-      out(`herdr-app check ${mod}: passed (${took})\n`);
     }
-    const total = Date.now() - started;
-    out(`herdr-app check: ${PACK_MODS.length} pack mods loaded in ${secs(Date.now() - checksStarted)};`
-      + ` step wall time ${secs(total)} (budget under 2 minutes)\n`);
-    if (total > BUDGET_MS) out(`::warning::the herdr-app check took ${secs(total)}, over its 2-minute budget\n`);
-    const kept_bin = resolve(bin);
-    report(`outcome=verified\nbin=${kept_bin}\n`);
-    if (opts.keepApp) {
-      kept = true;
-      out(`herdr-app kept for the tests: ${kept_bin}\n`);
+    out(`herdr-app check: ${results.map((r) => `${r.version} ${r.result}`).join(", ")}\n`);
+
+    if (!failed && opts.keepApp) {
+      const floor = results[0];
+      if (floor.bin) {
+        renameSync(join(tmp, floor.version, "app"), join(tmp, "app"));
+        const bin = resolve(tmp, "app", "herdr-app", "herdr-app");
+        report(`outcome=verified\nbin=${bin}\n`);
+        kept = true;
+        out(`herdr-app kept for the tests: ${bin}\n`);
+      } else {
+        report("outcome=unverified\n");
+      }
     }
-    return 0;
   } catch (e) {
-    if (e instanceof CouldNotVerify && !opts.strict) {
-      out(`::warning::${e.message}\n`);
-      try { report("outcome=unverified\n"); } catch {}
-      return 0;
+    if (e instanceof CouldNotVerify) {
+      failed = notVerified(e);
+      if (!failed) try { report("outcome=unverified\n"); } catch {}
+    } else {
+      failure(e);
+      failed = true;
     }
-    err(`herdr-app check: ${e.message}\n`);
-    err("::error::herdr-app check failed\n");
-    return 1;
   } finally {
     if (tmp && kept) {
       for (const name of readdirSync(tmp)) {
@@ -223,6 +277,8 @@ export async function run(argv = process.argv.slice(2), deps = {}) {
       }
     } else if (tmp) rmSync(tmp, { recursive: true, force: true });
   }
+  if (failed) err("::error::herdr-app check failed\n");
+  return failed ? 1 : 0;
 }
 
 if (process.argv[1] && pathToFileURL(realpathSync(resolve(process.argv[1]))).href === import.meta.url) {
