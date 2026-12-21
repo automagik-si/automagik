@@ -203,37 +203,46 @@ function planUpgrade(yaml, nodes, presets, shipped) {
     if (!shippedNames.has(name) && shippedNames.has(next)) retired.set(name, { tool, successor, next })
   }
   const names = new Map()
-  // The presets that hold each row, and each id value: an id other rows take by alias is renamed
-  // in each of them with the row that holds it. A row that takes its id by alias renames its own.
+  // The presets that hold each row, and the rows in each preset that take each id value.
   const holders = new Map()
-  const hold = (key, preset) => holders.set(key, (holders.get(key) ?? new Set()).add(preset))
+  const consumers = new Map()
   const rowsIn = new Map()
   for (const preset of presets) {
-    const rows = presetPlugins(yaml, nodes, get(preset, 'config'))
-    const values = key => new Set(rows.map(({ row }) => get(row, key)))
-    rowsIn.set(preset, { names: values('name'), ids: values('id') })
-    for (const { row } of rows) {
+    const rows = presetPlugins(yaml, nodes, get(preset, 'config')).map(({ row }) => row)
+    rowsIn.set(preset, { rows, names: new Set(rows.map(row => get(row, 'name'))) })
+    for (const row of rows) {
       names.set(row, get(row, 'name'))
-      hold(row, preset)
+      holders.set(row, (holders.get(row) ?? new Set()).add(preset))
       const id = nodes.getNode(row, 'id')
-      if (id) hold(id, preset)
+      if (id) consumers.set(id, [...consumers.get(id) ?? [], { preset, row }])
     }
+  }
+  const nameOf = row => names.has(row) ? names.get(row) : get(row, 'name')
+  // A retired row beside its replacement leaves its preset; every other row stays there.
+  const drops = (preset, row) => {
+    const replacement = retired.get(nameOf(row))
+    return replacement !== undefined && rowsIn.get(preset).names.has(replacement.next)
   }
   return {
     retired,
     pending: [...names.values()].some(name => retired.has(name)),
-    nameOf: row => names.has(row) ? names.get(row) : get(row, 'name'),
-    // A preset that keeps the id must not hold the replacement's id on another row already.
-    idFree: (row, id, { next, successor }) => [...holders.get(yaml.isAlias(id) ? row : id) ?? []].every(preset => {
-      const { names, ids } = rowsIn.get(preset)
-      return names.has(next) || !ids.has(successor)
-    }),
+    nameOf,
+    drops,
+    // An id other rows take by alias is renamed in each of them with the row that holds it, and
+    // a row that takes its id by alias renames its own. Each of those rows that stays in a preset
+    // must not meet another row there that stays with the replacement's id.
+    idFree: (row, id, { successor }) => {
+      const takers = yaml.isAlias(id) ? [...holders.get(row) ?? []].map(preset => ({ preset, row })) : consumers.get(id) ?? []
+      return takers.every(({ preset, row }) => drops(preset, row) || !rowsIn.get(preset).rows
+        .some(other => get(other, 'id') === successor && !drops(preset, other)))
+    },
   }
 }
 
 /**
  * Bring one managed preset from DSH 0.2.2-rc.2's stock values to the shipped preset's. A row two
  * presets share is renamed once, and a preset that has the replacement beside it drops its share.
+ * Where one preset drops a row inside a value another keeps, each already holds its own (split).
  */
 function upgradePreset(yaml, nodes, id, config, shipped, edit, plan) {
   const { get } = nodes
@@ -625,6 +634,71 @@ function patchSource(yaml, patch, text) {
           },
         })
       }
+    },
+    /**
+     * Give a preset (`roots`: each preset's config pair and the preset) its own copy of a value it
+     * takes by alias from another preset's config when a row inside that value would leave one of
+     * the two and stay in the other (`differs`, on the rows as the owner wrote them). Each preset
+     * then upgrades its own, and the copy is written out at the alias only if the upgrade changed it.
+     * Run after separate, before any step changes the document.
+     */
+    split(roots, targets, aliased, differs) {
+      const { copyOf, madeFrom } = relocation
+      const origin = node => {
+        while (madeFrom.has(node)) node = madeFrom.get(node)
+        return node
+      }
+      const latest = node => {
+        while (copyOf.has(node)) node = copyOf.get(node)
+        return node
+      }
+      const targetOf = alias => latest(targets.get(origin(alias)) ?? alias.resolve(patch))
+      const home = new Map()
+      for (const [pair, preset] of roots) yaml.visit(pair.value, { Node: (_, node) => { home.set(node, preset) } })
+      // The rows a value holds, at any depth and through its aliases; not the value itself.
+      const rowsIn = value => {
+        const rows = []
+        const seen = new Set([value])
+        const visit = node => {
+          const part = yaml.isAlias(node) ? targetOf(node) : node
+          if (!yaml.isCollection(part) || seen.has(part)) return
+          seen.add(part)
+          if (yaml.isMap(part)) rows.push(part)
+          for (const item of part.items) visit(yaml.isPair(item) ? item.value : item)
+        }
+        for (const item of value.items) visit(yaml.isPair(item) ? item.value : item)
+        return rows
+      }
+      const walk = (node, put, at, preset, seen) => {
+        if (yaml.isAlias(node)) {
+          const target = targetOf(node)
+          const from = home.get(target)
+          if (from === undefined || from === preset || !yaml.isCollection(target)) return
+          if (!rowsIn(target).some(row => differs(preset, from, origin(row)))) return
+          if (seen.has(target)) throw new Error('A preset value another preset takes holds itself')
+          const was = target.toJS(patch)
+          const value = duplicate(target, false, aliased, part => aliased.has(part))
+          value.range = node.range
+          put(value)
+          // An alias inside a copy has no text of its own: the copy around it is written out whole.
+          if (node.srcToken) {
+            relocation.splits.push({
+              token: node.srcToken,
+              write: nodes => {
+                const now = at(value)
+                return now && nodes.has(now) && (now !== value || !isDeepStrictEqual(now.toJS(patch), was)) ? now : undefined
+              },
+            })
+          }
+          walk(value, put, at, preset, new Set([...seen, target]))
+        } else if (yaml.isMap(node)) {
+          for (const pair of node.items) walk(pair.value, value => { pair.value = value }, () => pair.value, preset, seen)
+        } else if (yaml.isSeq(node)) {
+          const at = value => node.items.includes(value) ? value : undefined
+          for (const [index, item] of node.items.entries()) walk(item, value => { node.items[index] = value }, at, preset, seen)
+        }
+      }
+      for (const [pair, preset] of roots) walk(pair.value, value => { pair.value = value }, () => pair.value, preset, new Set())
     },
     // A list, row or value without a source token was moved back from a removed row: it is
     // written out whole where its alias stood (keepAnchors), so it takes no edit of its own here.
@@ -1021,8 +1095,9 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
   const presets = profilePresets(yaml, patch, nodes, presetIds)
   const plan = planUpgrade(yaml, nodes, presets, shippedPresets)
   const configKey = pair => (yaml.isScalar(pair.key) ? pair.key.value : pair.key) === 'config'
-  const configs = new Set(presets.map(preset => rowOf(preset).items.find(configKey)).filter(Boolean))
-  sourceText.separate([...configs], aliasTargets, aliased)
+  const roots = new Map(presets.map(preset => [rowOf(preset).items.find(configKey), preset]).filter(([pair]) => pair))
+  sourceText.separate([...roots.keys()], aliasTargets, aliased)
+  sourceText.split([...roots], aliasTargets, aliased, (preset, from, row) => plan.drops(preset, row) !== plan.drops(from, row))
   for (const preset of presets) {
     const id = get(preset, 'id')
     // A row an earlier preset removed, and this one takes by alias, is this one's to upgrade now.

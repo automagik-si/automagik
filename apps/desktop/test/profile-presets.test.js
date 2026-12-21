@@ -562,12 +562,53 @@ sharedCases.push(
   ['    outer: &outer [{id: inner, ']],
 )
 
+// The preservation blockers on 17285c59: a group two presets share whose retired row only one of
+// them drops beside its replacement, in both orders; and an id a custom row that stays takes by
+// alias, in a preset that holds the replacement's id. Each literal control resolves to the same input.
+const sharedGroup = "{id: own, name: 'cordis:group', group: true, config: [{id: tool-office, name: '@deepseek-ai/dsh-tool-office', "
+  + 'disabled: !!bool true, config: {maxImages: 5}}]}'
+const ownDocument = "      - {id: tool-document, name: '@deepseek-ai/dsh-tool-document', disabled: true, config: {maxImages: 3}}\n"
+const replaceDocument = (...rows) => list => list.splice(list.findIndex(row => row.id === 'tool-document'), 1, ...rows)
+const groupKeeps = replaceDocument(group('own', [{ id: 'tool-document', name: documentName, disabled: true,
+  config: { maxImages: 5 } }]))
+const groupDrops = replaceDocument(group('own', []), { id: 'tool-document', name: documentName, disabled: true, config: { maxImages: 3 } })
+const groupIn = (standard, ptc, beside) => inPreset(inPreset(old, 'preset-standard', block => edit(block, officeRow,
+  `      - ${standard}\n${beside === 'standard' ? ownDocument : ''}`)), 'preset-ptc', block => edit(block, officeRow,
+  `      - ${ptc}\n${beside === 'ptc' ? ownDocument : ''}`))
+for (const beside of ['standard', 'ptc']) {
+  const expected = {
+    'preset-standard': presetWith('preset-standard', beside === 'standard' ? groupDrops : groupKeeps),
+    'preset-ptc': presetWith('preset-ptc', beside === 'ptc' ? groupDrops : groupKeeps),
+  }
+  sharedCases.push(
+    [`a group two presets share, its replacement beside it in ${beside} only`, groupIn(`&shared ${sharedGroup}`, '*shared', beside),
+      expected, ['      - &shared {id: own, ', 'disabled: !!bool true']],
+    [`the same groups written out, the replacement in ${beside}`, groupIn(sharedGroup, sharedGroup, beside), expected, []],
+  )
+}
+for (const name of ['my-office', "'@deepseek-ai/dsh-tool-cordis'"]) {
+  const custom = `{id: *docid, name: ${name}, config: {level: 5}}`
+  const ptc = presetWith('preset-ptc', replaceDocument({ id: 'tool-office', name: yaml.parse(name), config: { level: 5 } },
+    { id: 'tool-document', name: documentName, disabled: true, config: { maxImages: 3 } }))
+  sharedCases.push(
+    [`an id ${name} takes by alias beside the replacement's id`, inPreset(idAnchored, 'preset-ptc', block => edit(block, officeRow,
+      `      - ${custom}\n${ownDocument}`)), { 'preset-standard': presetWith('preset-standard', keepsId({})), 'preset-ptc': ptc },
+    ['      - id: &docid tool-office\n', `      - ${custom}\n`]],
+    [`the same id written out for ${name}`, inPreset(old, 'preset-ptc', block => edit(block, officeRow,
+      `      - ${custom.replace('*docid', 'tool-office')}\n${ownDocument}`)), { 'preset-ptc': ptc }, []],
+  )
+}
+
 function assertShared(label, text, merged, expected, kept) {
   // A setting outside the presets is the owner's, and may name a retired tool.
   if (RETIRED.test(JSON.stringify(others(text)))) {
     assert.doesNotMatch(JSON.stringify(IDS.map(id => presetIn(merged, id))), RETIRED, label)
   } else assert.doesNotMatch(merged, RETIRED, label)
-  for (const id of IDS) assert.deepEqual(presetIn(merged, id), expected[id] ?? expectedPreset(id), `${id}, ${label}`)
+  for (const id of IDS) {
+    assert.deepEqual(presetIn(merged, id), expected[id] ?? expectedPreset(id), `${id}, ${label}`)
+    const ids = rowsOf(presetIn(merged, id).plugins).map(row => row.id)
+    assert.equal(new Set(ids).size, ids.length, `unique ids in ${id}, ${label}`)
+  }
   assert.deepEqual(others(merged), others(text), label)
   for (const part of kept) assert.ok(merged.includes(part), `${part}, ${label}`)
   // Each anchor stays one, and one an alias takes stays.
