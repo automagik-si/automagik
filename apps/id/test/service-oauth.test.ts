@@ -126,6 +126,85 @@ describe('Worker + D1 identity', () => {
     }
   });
 
+  test('Void uses passkey + explicit consent on dynamic 127.0.0.1 and exact localhost callbacks', async () => {
+    const { authenticator, userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    const seed = await db.prepare(
+      'SELECT applicationType, tokenEndpointAuthMethod, requirePKCE, clientSecret, skipConsent, disabled, scopes, grantTypes ' +
+      'FROM oauthClient WHERE clientId = ?',
+    ).bind('void').first();
+    expect(seed).toEqual({
+      applicationType: 'native', tokenEndpointAuthMethod: 'none', requirePKCE: 1, clientSecret: null,
+      skipConsent: 0, disabled: 0, scopes: '["openid","profile"]', grantTypes: '["authorization_code"]',
+    });
+    expect(await jsonOK(await request('/api/id/app?client_id=void'))).toEqual({
+      client_id: 'void', client_name: 'Void',
+    });
+
+    const allowedRedirects = [
+      'http://127.0.0.1:7777/auth/oidc/callback',
+      'http://localhost:7777/auth/oidc/callback',
+    ];
+    for (const [index, redirect_uri] of allowedRedirects.entries()) {
+      const client = { client_id: 'void', redirect_uri };
+      const login = await authorizationResult({ ...client, prompt: 'login' });
+      const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+      const after = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+        response: authenticator.authenticate(options, origin), oauth_query: login.url.search.slice(1),
+      }));
+      let next = new URL(after.url, origin);
+      if (index === 0) {
+        expect(next.pathname).toBe('/consent');
+        const accepted = await jsonOK(await request('/api/auth/oauth2/consent', {
+          accept: true, oauth_query: next.search.slice(1),
+        }));
+        next = new URL(accepted.url);
+      }
+      expect(next.origin + next.pathname).toBe(redirect_uri);
+      expect(next.searchParams.get('state')).toBe('test-state');
+      const authCode = next.searchParams.get('code')!;
+      if (index === 0) {
+        const wrongRedirect = await exchange(authCode, {
+          client_id: 'void', redirect_uri: 'http://127.0.0.1:7778/auth/oidc/callback',
+        });
+        expect(wrongRedirect.status).toBe(400);
+        continue;
+      }
+      const issued = await jsonOK(await exchange(authCode, client));
+      expect(issued.refresh_token).toBeUndefined();
+      expect(await verifyIdToken(issued.id_token, client.client_id)).toMatchObject({
+        sub: userId, nonce: 'test-nonce', amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey',
+      });
+    }
+
+    const dynamicClient = { client_id: 'void', redirect_uri: 'http://127.0.0.1:54321/auth/oidc/callback' };
+    const dynamicResult = await authorizationResult(dynamicClient);
+    expect(dynamicResult.url.origin + dynamicResult.url.pathname).toBe(dynamicClient.redirect_uri);
+    const dynamicIssued = await jsonOK(await exchange(dynamicResult.url.searchParams.get('code')!, dynamicClient));
+    expect(dynamicIssued.refresh_token).toBeUndefined();
+    expect(await verifyIdToken(dynamicIssued.id_token, dynamicClient.client_id)).toMatchObject({
+      sub: userId, nonce: 'test-nonce', [SIGN_IN_METHOD_CLAIM]: 'passkey',
+    });
+
+    for (const uri of [
+      'http://localhost:7778/auth/oidc/callback',
+      'http://127.0.0.1:7777/callback',
+      'http://example.com:7777/auth/oidc/callback',
+    ]) {
+      const response = await request(authorization({ client_id: 'void', redirect_uri: uri }));
+      const body = await response.text();
+      if (response.status === 200) {
+        const errorURL = new URL(JSON.parse(body).url);
+        expect(errorURL.origin).toBe(origin);
+        expect(errorURL.searchParams.has('error')).toBe(true);
+        expect(errorURL.searchParams.has('code')).toBe(false);
+      } else {
+        expect(response.status, body).toBeGreaterThanOrEqual(400);
+      }
+      expect(response.headers.get('location')).toBeNull();
+    }
+  });
+
   test('internal email stays out of response headers and bodies, including encoded JWTs', async () => {
     const { userId } = await signup();
     const db = await runtime.getD1Database('DB');
