@@ -298,6 +298,36 @@ test('a moved anchor takes along an anchor it follows that left with another ret
   }
 })
 
+test('a moved anchor never takes an alias meant for the owner’s own anchor of the same name', () => {
+  const row = (id, config) => `      - id: ${id}\n        name: ${id}\n        config: ${config}\n`
+  const document = "      - id: tool-document\n        name: '@deepseek-ai/dsh-tool-document'\n        config: *cfg\n"
+  const moved = '        config: { limit: &cap 3, docs: &cfg { maxImages: *cap } }\n'
+  const around = (before, between, after) => inPreset(old, 'preset-standard', block => edit(block,
+    `      - id: tool-office\n${office}`, `${before}      - id: tool-office\n${office}${moved}${between}${document}${after}`))
+  // An earlier anchor of the same name: the moved value still follows its own.
+  const reused = around(row('mine', '{ c: &cap 60000 }'), '', '')
+  // A kept anchor of the same name between them, and an alias after the move that means it.
+  const shadowed = around('', row('kept', '{ c: &cap 7 }'), row('later', '{ n: *cap }'))
+  assert.equal(pluginIn(reused, 'preset-standard', 'tool-document').config.maxImages, 3)
+  assert.equal(pluginIn(shadowed, 'preset-standard', 'later').config.n, 7)
+  // An inner anchor moved back on its own first keeps its one anchor when its value follows it.
+  const inner = inPreset(old, 'preset-standard', block => edit(block, office, `${office}        config: &cfg { size: &cap 2 }\n`
+    + `${row('first', '{ n: *cap }')}${document}${row('last', '{ n: *cap }')}`))
+  for (const [path, merge] of merges) {
+    const merged = merge(reused)
+    assert.doesNotMatch(merged, RETIRED, path)
+    assert.deepEqual(pluginIn(merged, 'preset-standard', 'tool-document').config, { maxImages: 3 }, path)
+    assert.deepEqual(pluginIn(merged, 'preset-standard', 'mine').config, { c: 60000 }, path)
+    assert.equal(merge(merged), null, path)
+    assert.throws(() => merge(shadowed), /Alias \*cap would name another value after the upgrade/, path)
+    const once = merge(inner)
+    assert.equal(once.split('&cap').length, 2, path)
+    for (const id of ['first', 'last']) assert.deepEqual(pluginIn(once, 'preset-standard', id).config, { n: 2 }, `${id}, ${path}`)
+    assert.deepEqual(pluginIn(once, 'preset-standard', 'tool-document').config, { size: 2 }, path)
+    assert.equal(merge(once), null, path)
+  }
+})
+
 test('regrouped, renamed and removed rows keep the owner’s layout', () => {
   const office = "      - id: tool-office\n        name: '@deepseek-ai/dsh-tool-office'\n"
   const grouped = "      - id: mine\n        name: cordis:group\n        group: true\n        config:\n"

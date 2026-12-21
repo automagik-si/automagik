@@ -461,19 +461,30 @@ function patchSource(yaml, patch, text) {
       // Every node of a value already copied back. A value is copied at most once, so a chain of
       // removed anchors, or a value that names its own anchor, expands only as far as it reaches.
       const moved = new Set()
+      // The copy of each node moved back, and the node each copy was made from.
+      const copyOf = new Map()
+      const madeFrom = new Map()
       const lost = target => target && !present.has(target) && !moved.has(target)
       const take = target => {
         const nodes = []
         yaml.visit(target, { Node: (_, node) => { nodes.push(node) } })
-        for (const node of nodes) moved.add(node)
         const value = target.clone()
         const copies = []
         yaml.visit(value, { Node: (_, node) => { copies.push(node) } })
-        const original = new Map(copies.map((copy, index) => [copy, nodes[index]]))
+        for (const [index, copy] of copies.entries()) {
+          const node = nodes[index]
+          madeFrom.set(copy, node)
+          // A node already moved back keeps its one anchor there; this copy is an equal plain value.
+          if (moved.has(node)) delete copy.anchor
+          else {
+            moved.add(node)
+            copyOf.set(node, copy)
+          }
+        }
         // An alias in the value whose anchor also left with a removed row takes that value too.
         yaml.visit(value, {
           Alias: (_, node) => {
-            const inner = targets.get(original.get(node))
+            const inner = targets.get(madeFrom.get(node))
             return lost(inner) ? take(inner) : undefined
           },
         })
@@ -498,6 +509,17 @@ function patchSource(yaml, patch, text) {
           })
           replace(token.offset, token.offset + token.source.length, body.trimEnd())
           return value
+        },
+      })
+      // A moved anchor can share its name with another of the owner's anchors. Refuse the merge
+      // rather than let an alias after it follow another value.
+      yaml.visit(patch, {
+        Alias: (_, node) => {
+          const target = targets.get(madeFrom.get(node) ?? node)
+          if (!target) return
+          if (node.resolve(patch) !== (present.has(target) ? target : copyOf.get(target))) {
+            throw new Error(`Alias *${node.source} would name another value after the upgrade`)
+          }
         },
       })
     },
