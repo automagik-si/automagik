@@ -416,6 +416,27 @@ export function replaceProfilePatch(file, text, mode) {
   }
 }
 
+// Where each alias in a document stands and where the value it names stands, as paths of keys and
+// indexes: the same for the file DSH reads and for the document the merge meant to write.
+function aliasPlaces(yaml, document) {
+  const place = new Map()
+  const aliases = []
+  const walk = (node, at) => {
+    if (!yaml.isNode(node)) return
+    place.set(node, at)
+    if (yaml.isAlias(node)) aliases.push(node)
+    else if (yaml.isMap(node)) {
+      for (const [index, pair] of node.items.entries()) {
+        const key = yaml.isScalar(pair.key) ? JSON.stringify(pair.key.value) : `#${index}`
+        walk(pair.key, `${at}/${key}?`)
+        walk(pair.value, `${at}/${key}`)
+      }
+    } else if (yaml.isSeq(node)) node.items.forEach((item, index) => walk(item, `${at}/${index}`))
+  }
+  walk(document.contents, '')
+  return new Map(aliases.map(alias => [place.get(alias), place.get(alias.resolve(document))]))
+}
+
 // Use the parsed document for merge decisions and the original source for owner text.
 function patchSource(yaml, patch, text) {
   const edits = []
@@ -623,7 +644,7 @@ function patchSource(yaml, patch, text) {
         if (yaml.isPair(parent)) parent[key] = value
         else parent.items[key] = value
         const changed = nodes => hit.some(({ copy, was }) => !nodes.has(copy) || !isDeepStrictEqual(copy.toJS(patch), was))
-        relocation.splits.push({ token: alias.srcToken, write: nodes => changed(nodes) ? value : undefined })
+        relocation.splits.push({ alias, value, token: alias.srcToken, write: nodes => changed(nodes) ? value : undefined })
       }
       // A preset's own copy of an outside collection: an outside collection the copy takes by alias,
       // at any depth, becomes part of the copy too, so no step reaches the outside one through it.
@@ -646,6 +667,8 @@ function patchSource(yaml, patch, text) {
         value.range = alias.range
         put(value)
         relocation.splits.push({
+          alias,
+          value,
           token: alias.srcToken,
           write: nodes => {
             const now = at(value)
@@ -702,6 +725,8 @@ function patchSource(yaml, patch, text) {
           // An alias inside a copy has no text of its own: the copy around it is written out whole.
           if (node.srcToken) {
             relocation.splits.push({
+              alias: node,
+              value,
               token: node.srcToken,
               write: nodes => {
                 const now = at(value)
@@ -921,17 +946,43 @@ function patchSource(yaml, patch, text) {
       })
     },
     keepAnchors(targets, aliased) {
+      const nodesIn = () => {
+        const present = new Set()
+        yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
+        return present
+      }
+      const latest = node => {
+        while (relocation.copyOf.has(node)) node = relocation.copyOf.get(node)
+        return node
+      }
+      // What separate and split set apart and the upgrade left as it was keeps its alias in the
+      // text. The document takes that alias back in place of the copy, so a moved anchor that would
+      // take it is seen and dropped or renamed like any other (unshadow), and check refuses what is
+      // left: an alias kept as text still names the value it named, also when the two hold the same.
+      // A copy that no longer holds what its alias names stays a copy, for finish to refuse.
+      let present = nodesIn()
+      const writes = []
+      for (const { alias, value, token, write } of relocation.splits) {
+        const node = write(present)
+        if (node) {
+          writes.push({ token, write })
+          continue
+        }
+        const target = latest(targets.get(alias))
+        if (!present.has(value) || !present.has(target)) continue
+        if (!isDeepStrictEqual(target.toJS(patch), value.toJS(patch))) continue
+        yaml.visit(patch, { Node: (_, node) => node === value ? alias : undefined })
+      }
       this.relocate(targets, aliased)
       relocation.unshadow()
-      const present = new Set()
-      yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
+      present = nodesIn()
       for (const { parent, key, token, value } of relocation.slots) {
         // A moved value stays at its alias, or the value a later step put there in its place.
         const node = yaml.isPair(parent) ? parent[key] : value
         if (!present.has(node) || (yaml.isSeq(parent) && !parent.items.includes(node))) continue
         writeAt(token, node)
       }
-      for (const { token, write } of relocation.splits) {
+      for (const { token, write } of writes) {
         const node = write(present)
         if (node) writeAt(token, node)
       }
@@ -995,6 +1046,12 @@ function patchSource(yaml, patch, text) {
       const value = written.toJS()
       if (same && !isDeepStrictEqual(value, patch.toJS() ?? [])) {
         throw new Error('The upgraded profile patch would not hold the upgraded settings')
+      }
+      // Equal values are not enough: an alias that names another value holding the same today
+      // would follow that one after the owner's next change. Each alias in the file must stand
+      // where the merged document has one and name the value that one names.
+      if (same && !isDeepStrictEqual(aliasPlaces(yaml, written), aliasPlaces(yaml, patch))) {
+        throw new Error('An alias in the upgraded profile patch would name another value')
       }
       return result
     },

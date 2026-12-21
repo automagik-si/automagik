@@ -479,6 +479,55 @@ test('a moved inner anchor that would shadow the owner’s own of the same name 
   }
 })
 
+// The Fixer's fixture on 68224ed6: the same move, PTC left as shipped, and a setting outside the
+// presets whose *cap means tool-web's &cap. The upgrade leaves that alias as text, so the copy's
+// &cap must not take it, also when the two hold the same number.
+const outsideWeb = '- {id: custom-web, config: {searchTimeoutMs: *cap}}\n'
+const outsideCases = [
+  ['60000/3', beforeWeb('{maxImages: &cap 3}', '&cap 60000', '60000') + outsideWeb, 60000],
+  ['7/3', beforeWeb('{maxImages: &cap 3}', '&cap 7', '60000') + outsideWeb, 7],
+  ['3/3', beforeWeb('{maxImages: &cap 3}', '&cap 3', '60000') + outsideWeb, 3],
+  ['3/3 without the first &cap', beforeWeb('{maxImages: 3}', '&cap 3', '60000') + outsideWeb, 3],
+].flatMap(([what, text, timeout]) => [[`${what}, block`, text, timeout], [`${what}, flow`, toFlow(text), timeout]])
+const presetNode = (document, preset, id, key) => document.contents.items
+  .findLast(row => row.get('id') === preset && row.has('config')).getIn(['config', 'plugins'], true).items
+  .find(row => row.get('id') === id).getIn(['config', key], true)
+
+function assertOutsideKept(label, merged, timeout) {
+  const document = yaml.parseDocument(merged, { customTags: [js] })
+  const alias = document.contents.items.at(-1).getIn(['config', 'searchTimeoutMs'], true)
+  assert.ok(yaml.isAlias(alias), label)
+  assert.equal(alias.resolve(document), presetNode(document, 'preset-standard', 'tool-web', 'searchTimeoutMs'), label)
+  assert.equal(merged.split('&cap ').length, 2, label)
+  assert.deepEqual(others(merged).at(-1), { id: 'custom-web', config: { searchTimeoutMs: timeout } }, label)
+  // The owner's next change to tool-document's images leaves the outside timeout as it was.
+  const five = edit(merged, '&cfg {maxImages: 3}', '&cfg {maxImages: 5}')
+  assert.deepEqual(pluginIn(five, 'preset-standard', 'tool-document').config, { maxImages: 5 }, label)
+  assert.equal(others(five).at(-1).config.searchTimeoutMs, timeout, label)
+  assert.equal(pluginIn(five, 'preset-standard', 'tool-web').config.searchTimeoutMs, timeout, label)
+}
+
+test('an outside alias the upgrade keeps as text still names the anchor it named', () => {
+  for (const [what, text, timeout] of outsideCases) {
+    assert.equal(others(text).at(-1).config.searchTimeoutMs, timeout, what)
+    const results = merges.map(([path, merge]) => {
+      const label = `${what}, ${path}`
+      const merged = merge(text)
+      assert.doesNotMatch(merged, RETIRED, label)
+      const standard = expectedPreset('preset-standard')
+      standard.plugins.find(row => row.id === 'tool-document').config = { maxImages: 3 }
+      standard.plugins.find(row => row.id === 'tool-web').config.searchTimeoutMs = timeout
+      assert.deepEqual(presetIn(merged, 'preset-standard'), standard, label)
+      for (const id of IDS.filter(id => id !== 'preset-standard')) assert.deepEqual(presetIn(merged, id), expectedPreset(id), `${id}, ${label}`)
+      assert.deepEqual(others(merged), others(text), label)
+      assertOutsideKept(label, merged, timeout)
+      assert.equal(merge(merged), null, label)
+      return merged
+    })
+    assert.equal(results[0], results[1], what)
+  }
+})
+
 const sharedCases = [
   // 1. A retired row another preset takes by alias leaves both presets in the first pass.
   ['a retired row a later preset takes by alias', inPreset(inPreset(old, 'preset-standard', block => edit(block, officeRow,
@@ -783,6 +832,21 @@ test('an installed profile whose moved anchor shadowed the owner’s is upgraded
     build('newer', shipped)
     await install()
     assert.equal(readFileSync(file, 'utf8'), after)
+  }
+})
+
+test('an installed profile with an outside alias the upgrade keeps is upgraded once, on the same anchor', async t => {
+  for (const [what, text, timeout] of outsideCases) {
+    const { file, marker, install, build } = await installedUpgrade(t, text)
+    assert.equal((await install()).installed, true, what)
+    const after = readFileSync(file, 'utf8')
+    assert.equal(marker(), 'new', what)
+    assert.equal(after, mergeProfilePatch(text, shipped), what)
+    assertOutsideKept(what, after, timeout)
+    assert.equal(mergeProfilePatch(after, shipped), null, what)
+    build('newer', shipped)
+    await install()
+    assert.equal(readFileSync(file, 'utf8'), after, what)
   }
 })
 
