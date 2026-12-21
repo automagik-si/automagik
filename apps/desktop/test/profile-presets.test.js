@@ -518,6 +518,50 @@ const renamedOnly = JSON.parse(JSON.stringify(presetIn(old, 'preset-ptc')).repla
 sharedCases.push(['a preset config another preset and an outside setting share', sharedConfig,
   { 'preset-ptc': renamedOnly, 'preset-cordis': renamedOnly }, ['  config: &custom\n    id: ptc\n', '  config: *custom\n']])
 
+// The consumer blockers on 0be7ccd9: an id other rows take by alias is renamed in each of them, so
+// it keeps the old id when one of them sits beside the replacement's id; and an outside list a
+// preset takes, with the retired row inside it by alias, becomes the preset's own copy whole. Each
+// literal control resolves to the same input.
+const levelled = { id: 'tool-document', name: 'my-documents', config: { level: 5 } }
+const levelledRow = '      - {id: tool-document, name: my-documents, config: {level: 5}}\n'
+const idAnchored = inPreset(old, 'preset-standard', block => edit(block, officeRow, `      - id: &docid tool-office\n${office}`))
+const idTaken = after => block => edit(block, officeRow, `      - id: *docid\n${office}${after}`)
+const ptcKeeps = presetWith('preset-ptc', keepsId({}, levelled))
+const ownerList = (list, take) => `- id: owner\n  config:\n    row: &source {id: tool-office, name: '@deepseek-ai/dsh-tool-office'}\n${list}`
+  + inPreset(old, 'preset-ptc', block => edit(block, officeRow, `      - {id: own, name: 'cordis:group', group: true, config: ${take}}\n`))
+const group = (id, config) => ({ id, name: 'cordis:group', group: true, config })
+const ptcGroup = config => presetWith('preset-ptc', list => list.splice(list.findIndex(row => row.id === 'tool-document'), 1,
+  group('own', config)))
+const documentOnly = [{ id: 'tool-document', name: documentName }]
+sharedCases.push(
+  // 1. The id's consumer holds the replacement's id: both rows keep the old one, as the anchor says.
+  ['an id a later preset beside the replacement id takes by alias', inPreset(idAnchored, 'preset-ptc', idTaken(levelledRow)),
+    { 'preset-standard': presetWith('preset-standard', keepsId({})), 'preset-ptc': ptcKeeps },
+    ['      - id: &docid tool-office\n', '      - id: *docid\n']],
+  ['the same ids written out', inPreset(old, 'preset-ptc', block => edit(block, officeRow, officeRow + levelledRow)),
+    { 'preset-ptc': ptcKeeps }, [levelledRow]],
+  // 2. No consumer holds the replacement's id: the id follows its anchor in each.
+  ['an id a later preset takes by alias', inPreset(idAnchored, 'preset-ptc', idTaken('')), {},
+    ['      - id: &docid tool-document\n', '      - id: *docid\n']],
+  // 3. The anchor in the preset that holds the replacement id: a consumer elsewhere renames its own.
+  ['an id a preset beside the replacement id lends to one that ships none', inPreset(inPreset(old, 'preset-ptc', block =>
+    edit(block, officeRow, `      - id: &docid tool-office\n${office}${levelledRow}`)), 'preset-cordis', block => edit(block,
+    '      - id: present\n', `      - {id: *docid, name: '@deepseek-ai/dsh-tool-office'}\n      - id: present\n`)), {
+    'preset-ptc': ptcKeeps,
+    'preset-cordis': presetWith('preset-cordis', rowsBefore('present', ...documentOnly)),
+  }, ['      - id: &docid tool-office\n']],
+  // 4. A setting outside the presets keeps the id the owner wrote.
+  ['an id a setting outside the presets takes', idAnchored + outside('*docid'), {}, ['      - id: &docid tool-document\n']],
+  // 5. A list outside the presets that holds the retired row by alias.
+  ['an outside list a preset group takes, with the retired row in it by alias', ownerList('    list: &list [*source]\n', '*list'),
+    { 'preset-ptc': ptcGroup(documentOnly) }, ['    list: &list [*source]\n']],
+  ['the same group with the row taken directly', ownerList('    list: &list [*source]\n', '[*source]'),
+    { 'preset-ptc': ptcGroup(documentOnly) }, ['    list: &list [*source]\n']],
+  ['an outside list one group further away', ownerList('    list: &list [*source]\n    outer: &outer [{id: inner, name: '
+    + "'cordis:group', group: true, config: *list}]\n", '*outer'), { 'preset-ptc': ptcGroup([group('inner', documentOnly)]) },
+  ['    outer: &outer [{id: inner, ']],
+)
+
 function assertShared(label, text, merged, expected, kept) {
   // A setting outside the presets is the owner's, and may name a retired tool.
   if (RETIRED.test(JSON.stringify(others(text)))) {
@@ -592,6 +636,12 @@ test('an upgrade the merge refuses leaves the profile and its build marker as th
     assert.equal(readFileSync(file, 'utf8'), shadowed)
     assert.equal(marker(), 'old')
   }
+})
+
+test('an outside list a preset takes that holds itself is refused, not copied without end', () => {
+  const text = ownerList("    list: &list [*source, {id: g, name: 'cordis:group', group: true, config: *list}]\n", '*list')
+  parse(text)
+  for (const [path, merge] of merges) assert.throws(() => merge(text), /An outside value a preset takes holds itself/, path)
 })
 
 test('a comment after a flow row stays on that row when the upgrade adds one after it', () => {
