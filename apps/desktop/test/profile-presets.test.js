@@ -361,6 +361,12 @@ test('choices made after the upgrade are not undone by the next one', () => {
   text = inPreset(text, 'preset-ptc', block =>
     edit(block, `        disabled: !!js "!ctx.get('profileContext')"\n`, '        disabled: true\n'))
   assert.equal(mergeProfilePatch(text, shipped), null)
+  // An order alone is no sign of the old release: the owner may have set the old one again.
+  const ptc = block => edit(edit(block, '    order: 3\n', '    order: 2\n'),
+    `        disabled: !!js "!ctx.get('profileContext')"\n`, '        disabled: true\n')
+  for (const text of [mergeProfilePatch(old, shipped), shipped]) {
+    for (const [path, merge] of merges) assert.equal(merge(inPreset(text, 'preset-ptc', ptc)), null, path)
+  }
 })
 
 test('a preset of the owner’s own and a shipped patch from the old runtime are left alone', () => {
@@ -449,8 +455,74 @@ const sharedCases = [
   }, ['&office {id: tool-document,']],
 ]
 
+// The preservation blockers on ca75e8f3: a retired row an alias brings into a preset that ships no
+// replacement, a shared name or row the upgrade must not double or take another row's id for, and
+// a value a setting outside the presets takes, which keeps what the owner wrote.
+const documentName = '@deepseek-ai/dsh-tool-document'
+const presetWith = (id, change) => {
+  const config = expectedPreset(id)
+  change(config.plugins)
+  return config
+}
+const rowsBefore = (at, ...rows) => list => list.splice(list.findIndex(row => row.id === at), 0, ...rows)
+// The shared row keeps its id when the replacement's id is taken in a preset that holds it.
+const keepsId = (settings, ...after) => list => list.splice(list.findIndex(row => row.id === 'tool-document'), 1,
+  { id: 'tool-office', name: documentName, ...settings }, ...after)
+const outside = alias => `- id: owner\n  config: { kept: ${alias} }\n`
+const sharedOffice = settings => `      - &docs\n        id: tool-office\n${office}${settings}`
+const mine = "{id: tool-document, name: my-documents}"
+sharedCases.push(
+  // 1. A retired row an alias takes into presets that ship no replacement.
+  ['a retired row cordis and minimal take by alias', inPreset(inPreset(inPreset(old, 'preset-standard', block => edit(block,
+    officeRow, sharedOffice(documentRow))), 'preset-cordis', block => edit(block, '      - id: present\n', '      - *docs\n      - id: present\n')),
+  'preset-minimal', block => edit(block, '      - id: persona\n', '      - *docs\n      - id: persona\n')), {
+    'preset-cordis': presetWith('preset-cordis', rowsBefore('present', { id: 'tool-document', name: documentName })),
+    'preset-minimal': presetWith('preset-minimal', rowsBefore('persona', { id: 'tool-document', name: documentName })),
+  }, ['&docs {id: tool-document,', '      - *docs\n      - id: persona\n']],
+  // 2. A name that follows a renamed row's anchor still names the retired tool for its own row.
+  ['a retired name a later preset with its own switched-off replacement takes by alias', inPreset(inPreset(old,
+    'preset-standard', block => edit(block, office, "        name: &pkg '@deepseek-ai/dsh-tool-office'\n")),
+  'preset-ptc', block => edit(block, office, `        name: *pkg\n${documentRow}        disabled: true\n`)),
+  { 'preset-ptc': withPlugin('preset-ptc', 'tool-document', { disabled: true }) }, ["name: &pkg '@deepseek-ai/dsh-tool-document'"]],
+  // 3. The replacement's id, taken in one preset that holds the row, stays the row's old id.
+  ['a shared retired row whose replacement id another preset uses', inPreset(inPreset(old, 'preset-standard', block => edit(block,
+    officeRow, sharedOffice('        disabled: !!bool true\n'))), 'preset-ptc', block => edit(block, officeRow, `      - *docs\n      - ${mine}\n`)),
+  {
+    'preset-standard': presetWith('preset-standard', keepsId({ disabled: true })),
+    'preset-ptc': presetWith('preset-ptc', keepsId({ disabled: true }, { id: 'tool-document', name: 'my-documents' })),
+  }, ['        disabled: !!bool true\n', `      - *docs\n      - ${mine}\n`]],
+  // 4. A preset's config a setting outside the presets takes: that setting keeps the old one.
+  ['a preset config a setting outside the presets takes', inPreset(old, 'preset-ptc', block => edit(block, '  config:\n    id: ptc\n',
+    '  config: &custom\n    id: ptc\n')) + outside('*custom'), {}, ['  config: &custom\n    id: ptc\n']],
+  // 5. One retired row in two presets and an outside setting, the replacement's id taken in one.
+  ['a retired row two presets and an outside setting share', inPreset(inPreset(old, 'preset-standard', block => edit(block,
+    officeRow, sharedOffice(''))), 'preset-ptc', block => edit(block, officeRow, `      - *docs\n      - ${mine}\n`)) + outside('*docs'),
+  {
+    'preset-standard': presetWith('preset-standard', keepsId({})),
+    'preset-ptc': presetWith('preset-ptc', keepsId({}, { id: 'tool-document', name: 'my-documents' })),
+  }, ['      - &docs\n        id: tool-office\n']],
+  // 6. A row whose anchor sits outside the presets is copied into the preset, not changed there.
+  ['a retired row a preset takes from a setting outside the presets', outside(`&docs {id: tool-office, name: '@deepseek-ai/dsh-tool-office'`
+    + ', disabled: true}') + inPreset(old, 'preset-ptc', block => edit(block, officeRow, '      - *docs\n')),
+  { 'preset-ptc': withPlugin('preset-ptc', 'tool-document', { disabled: true }) }, []],
+  // 7. A whole preset row an outside setting takes.
+  ['a preset row a setting outside the presets takes', edit(old, '- id: preset-ptc\n', '- &row\n  id: preset-ptc\n') + outside('*row'),
+    {}, []],
+)
+// 8. A config two presets share is the owner's, as a shared row is: only its retired tools change.
+const sharedConfig = inPreset(inPreset(old, 'preset-ptc', block => edit(block, '  config:\n    id: ptc\n',
+  '  config: &custom\n    id: ptc\n')), 'preset-cordis', block => `${block.slice(0, block.indexOf('  config:\n'))}  config: *custom\n`)
+  + outside('*custom')
+const renamedOnly = JSON.parse(JSON.stringify(presetIn(old, 'preset-ptc')).replace(/(tool-)(office|executor-ptc)/g,
+  (_, tool, old) => tool + (old === 'office' ? 'document' : 'registry-ptc')))
+sharedCases.push(['a preset config another preset and an outside setting share', sharedConfig,
+  { 'preset-ptc': renamedOnly, 'preset-cordis': renamedOnly }, ['  config: &custom\n    id: ptc\n', '  config: *custom\n']])
+
 function assertShared(label, text, merged, expected, kept) {
-  assert.doesNotMatch(merged, RETIRED, label)
+  // A setting outside the presets is the owner's, and may name a retired tool.
+  if (RETIRED.test(JSON.stringify(others(text)))) {
+    assert.doesNotMatch(JSON.stringify(IDS.map(id => presetIn(merged, id))), RETIRED, label)
+  } else assert.doesNotMatch(merged, RETIRED, label)
   for (const id of IDS) assert.deepEqual(presetIn(merged, id), expected[id] ?? expectedPreset(id), `${id}, ${label}`)
   assert.deepEqual(others(merged), others(text), label)
   for (const part of kept) assert.ok(merged.includes(part), `${part}, ${label}`)
