@@ -528,6 +528,83 @@ test('an outside alias the upgrade keeps as text still names the anchor it named
   }
 })
 
+// The Reviewer's fixture on 68224ed6: the same move, tool-web's fetch holds the owner's &cap, and
+// PTC's tool-office row sits in a group whose switch takes *cap, tool-web's. The moved copy of the
+// inner &cap lands after tool-web's before PTC is upgraded, so PTC must still read its group as
+// on and drop tool-office from it in the first pass. Each case has a literal control.
+const groupedOffice = group => `      - id: own\n        name: 'cordis:group'\n        group: ${group}\n        config:\n`
+  + "          - id: tool-office\n            name: '@deepseek-ai/dsh-tool-office'\n"
+const switchedGroup = (settings, fetch, group, ptcFetch = 'true') => inPreset(inPreset(old, 'preset-standard', block => edit(
+  edit(block, officeRow, `${documentRow}        config: *cfg\n`), webRow, `${officeRow}        config: &cfg ${settings}\n`
+  + webRow.replace('fetch: true', `fetch: ${fetch}`))), 'preset-ptc', block => edit(edit(block, officeRow, groupedOffice(group)),
+  '          fetch: true\n', `          fetch: ${ptcFetch}\n`))
+const capTaken = '{maxImages: &cap 3, again: *cap, size: &cap2 4, more: *cap2}'
+const groupCases = [
+  ['the Reviewer’s group switch', switchedGroup('{maxImages: &cap 3}', '&cap !!bool true', '*cap'),
+    switchedGroup('{maxImages: 3}', '!!bool true', 'true'), { maxImages: 3 }, '{maxImages: 3}'],
+  ['the same switch without the tag', switchedGroup('{maxImages: &cap 3}', '&cap true', '*cap'),
+    switchedGroup('{maxImages: 3}', 'true', 'true'), { maxImages: 3 }, '{maxImages: 3}'],
+  ['the switch and PTC’s fetch both taking it', switchedGroup('{maxImages: &cap 3}', '&cap true', '*cap', '*cap'),
+    switchedGroup('{maxImages: 3}', 'true', 'true'), { maxImages: 3 }, '{maxImages: 3}'],
+  ['the switch beside a moved &cap an alias follows, with &cap2 taken', switchedGroup(capTaken, '&cap true', '*cap'),
+    switchedGroup('{maxImages: 3, again: 3, size: 4, more: 4}', 'true', 'true'), { maxImages: 3, again: 3, size: 4, more: 4 },
+    '{maxImages: &cap3 3, again: *cap3, size: &cap2 4, more: *cap2}'],
+].flatMap(([what, text, control, config, written]) => [
+  [`${what}, block`, text, control, config, written],
+  [`${what}, flow`, toFlow(text), toFlow(control), config],
+])
+const ptcGrouped = () => {
+  const config = expectedPreset('preset-ptc')
+  config.plugins.splice(config.plugins.findIndex(row => row.id === 'tool-document'), 1, { id: 'own', name: 'cordis:group',
+    group: true, config: [{ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' }] })
+  return config
+}
+
+function assertGroupKept(label, merged, config, written) {
+  assert.doesNotMatch(merged, RETIRED, label)
+  const standard = expectedPreset('preset-standard')
+  standard.plugins.find(row => row.id === 'tool-document').config = config
+  assert.deepEqual(presetIn(merged, 'preset-standard'), standard, label)
+  assert.deepEqual(presetIn(merged, 'preset-ptc'), ptcGrouped(), label)
+  for (const id of ['preset-cordis', 'preset-minimal']) assert.deepEqual(presetIn(merged, id), expectedPreset(id), `${id}, ${label}`)
+  if (written) assert.ok(merged.includes(`\n        config: &cfg ${written}\n`), label)
+  // Each alias still names tool-web's fetch, and the owner's next change to tool-document's images
+  // moves nothing else.
+  const document = yaml.parseDocument(merged, { customTags: [js] })
+  const fetch = presetNode(document, 'preset-standard', 'tool-web', 'fetch')
+  const ptc = document.contents.items.findLast(row => row.get('id') === 'preset-ptc' && row.has('config'))
+  const switches = [ptc.getIn(['config', 'plugins'], true).items.find(row => row.get('id') === 'own').get('group', true),
+    presetNode(document, 'preset-ptc', 'tool-web', 'fetch')].filter(node => yaml.isAlias(node))
+  for (const alias of switches) assert.equal(alias.resolve(document), fetch, label)
+  presetNode(document, 'preset-standard', 'tool-document', 'maxImages').value = 5
+  const five = document.toJS()
+  const plugins = id => rowsOf(five.findLast(row => row.id === id && row.config).config.plugins)
+  assert.equal(plugins('preset-standard').find(row => row.id === 'tool-document').config.maxImages, 5, label)
+  assert.equal(plugins('preset-standard').find(row => row.id === 'tool-web').config.fetch, true, label)
+  assert.equal(plugins('preset-ptc').find(row => row.id === 'own').group, true, label)
+  assert.equal(plugins('preset-ptc').find(row => row.id === 'tool-web').config.fetch, true, label)
+}
+
+test('a group switch that takes an owner’s anchor a moved one shares a name with is read as written', () => {
+  for (const [what, text, control, config, written] of groupCases) {
+    assert.deepEqual(parse(text), parse(control), what)
+    assert.equal(rowsOf(presetIn(text, 'preset-ptc').plugins).find(row => row.id === 'own').group, true, what)
+    const results = merges.map(([path, merge]) => {
+      const label = `${what}, ${path}`
+      const merged = merge(text)
+      assertGroupKept(label, merged, config, written)
+      assert.equal(merged.split('&cap ').length, 2, label)
+      assert.deepEqual(others(merged), others(text), label)
+      assert.equal(merge(merged), null, label)
+      const literal = merge(control)
+      assertGroupKept(`control, ${label}`, literal, config)
+      assert.deepEqual(parse(merged), parse(literal), label)
+      return merged
+    })
+    assert.equal(results[0], results[1], what)
+  }
+})
+
 const sharedCases = [
   // 1. A retired row another preset takes by alias leaves both presets in the first pass.
   ['a retired row a later preset takes by alias', inPreset(inPreset(old, 'preset-standard', block => edit(block, officeRow,
@@ -847,6 +924,26 @@ test('an installed profile with an outside alias the upgrade keeps is upgraded o
     build('newer', shipped)
     await install()
     assert.equal(readFileSync(file, 'utf8'), after, what)
+  }
+})
+
+test('an installed profile whose group switch takes that anchor is upgraded once, and stays', async t => {
+  for (const [what, text, control, config, written] of groupCases) {
+    for (const [label, before] of [[what, text], [`control, ${what}`, control]]) {
+      const { file, marker, install, build } = await installedUpgrade(t, before)
+      assert.equal((await install()).installed, true, label)
+      const after = readFileSync(file, 'utf8')
+      assert.equal(marker(), 'new', label)
+      assert.equal(after, mergeProfilePatch(before, shipped), label)
+      assertGroupKept(label, after, config, before === text ? written : undefined)
+      assert.equal(mergeProfilePatch(after, shipped), null, label)
+      assert.equal((await install()).installed, false, label)
+      assert.equal(readFileSync(file, 'utf8'), after, label)
+      build('newer', shipped)
+      await install()
+      assert.equal(readFileSync(file, 'utf8'), after, label)
+      assert.equal(marker(), 'newer', label)
+    }
   }
 })
 

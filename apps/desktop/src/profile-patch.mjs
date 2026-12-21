@@ -843,7 +843,10 @@ function patchSource(yaml, patch, text) {
     // holds those nodes. When a node left with a removed row, the first alias still in the
     // document takes its value and anchor, so the later aliases keep resolving to the same value.
     // Run before each step that reads the document, so the step reads the moved value: a preset
-    // that follows another's removed row upgrades the value it now holds.
+    // that follows another's removed row upgrades the value it now holds. A moved anchor in the way
+    // of another alias is dropped or renamed then too (unshadow), before any step reads through
+    // that alias, and an alias still naming another value refuses the merge (check): a step that
+    // read it would upgrade, or leave, rows the owner never put there.
     relocate(targets, aliased) {
       const { copyOf, madeFrom, moved, made, slots } = relocation
       const present = new Set()
@@ -944,6 +947,8 @@ function patchSource(yaml, patch, text) {
           }
         },
       })
+      relocation.unshadow()
+      relocation.check()
     },
     keepAnchors(targets, aliased) {
       const nodesIn = () => {
@@ -974,7 +979,6 @@ function patchSource(yaml, patch, text) {
         yaml.visit(patch, { Node: (_, node) => node === value ? alias : undefined })
       }
       this.relocate(targets, aliased)
-      relocation.unshadow()
       present = nodesIn()
       for (const { parent, key, token, value } of relocation.slots) {
         // A moved value stays at its alias, or the value a later step put there in its place.
