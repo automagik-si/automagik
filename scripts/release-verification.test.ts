@@ -10,8 +10,8 @@ const workflow = (name: string) => Bun.YAML.parse(readFileSync(join(root, '.gith
 
 test('the parallel gates cover every Herdr test exactly once, including a new file', () => {
   const files = readdirSync(join(root, 'herdr/test')).filter(n => n.endsWith('.test.mjs')).concat('future.test.mjs');
-  const plan = verificationPlan({ ships: 'yes', herdr: 'yes', meter: 'yes', pocket: 'yes' }, 'full', 'scope');
-  const checks = ['base', 'am', 'herdr-static', 'meter', 'pocket'];
+  const plan = verificationPlan({ ships: 'yes', herdr: 'yes', meter: 'yes' }, 'full', 'scope');
+  const checks = ['base', 'am', 'herdr-static', 'meter'];
   const assignments = plan.filter(({ gate }) => !checks.includes(gate));
   expect(assignments.flatMap(({ gate }) => herdrFiles(files, gate)).sort()).toEqual(files.sort());
   expect(plan.filter(({ key }) => key === 'scope').map(({ gate }) => gate)).toEqual(['accounts-fleet', 'restart', 'revive', 'worker']);

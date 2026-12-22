@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createRoleCatalog } from '../apps/bots-dsh/src/host/role-catalog.js';
 import { KEY_ID, rolesManifest, verifyRoles } from './lane';
-import { AM, METER, METER_CONTRACT, METER_KEYS, addonPinsOnly, contractHeld, keysHeld, meterHold, amPaths, globPattern, herdrShips, kindOf, LANE_ADDONS, manifest, meterHeld, meterPaths, meterShips, meterSince, nextPatch, pocketShips, pocketSince, sequenceOf, ships, signLane, unpackedIn, verifyLane, versionOnly } from './lane';
+import { AM, METER, METER_CONTRACT, METER_KEYS, addonPinsOnly, contractHeld, keysHeld, meterHold, amPaths, globPattern, herdrShips, kindOf, LANE_ADDONS, manifest, meterHeld, meterPaths, meterShips, meterSince, nextPatch, sequenceOf, ships, signLane, unpackedIn, verifyLane, versionOnly } from './lane';
 
 describe('the plugin lane', () => {
   test('only changes inside the plugins ride the lane; anything the app or an install sees is a full release', () => {
@@ -211,12 +211,6 @@ describe('the plugin lane', () => {
       });
     });
 
-    test('a Pocket file moved into its docs still builds Pocket', () => {
-      checkRename('apps/pocket/android/app/build.gradle.kts', 'apps/pocket/docs/build.gradle.kts', lane => {
-        expect(lane('pocket', full)).toBe('yes');
-      });
-    });
-
     test('a rename within docs ships nothing', () => {
       checkRename('docs/a.md', 'docs/café.md', lane => {
         expect(lane('ships', full)).toBe('no');
@@ -256,7 +250,6 @@ describe('the plugin lane', () => {
     expect(meterShips(notes)).toBe(false);
     expect(meterShips(['meter/usagemeter/src/notes.md'])).toBe(true);
     expect(herdrShips(crate)).toBe(false);
-    expect(pocketShips(crate)).toBe(false);
     expect(AM.test('meter/usagemeter/src/main.rs')).toBe(false);
   });
 
@@ -291,12 +284,9 @@ describe('the plugin lane', () => {
     expect(kindOf(withHerdr, none, none, withHerdr)).toBe('herdr');
     expect(herdrShips(withHerdr)).toBe(true);
     expect(meterShips(withHerdr)).toBe(true);
-    // With Pocket: a pocket patch; beside plugins: a plugin patch; beside the app: a full release.
-    const withPocket = [...meter, 'apps/pocket/android/app/build.gradle.kts'];
-    expect(kindOf(withPocket, none, none, withPocket)).toBe('pocket');
     expect(kindOf(['apps/bots-dsh/client.js', ...meter], none, none, ['apps/bots-dsh/client.js', ...meter])).toBe('plugins');
     expect(kindOf(['apps/desktop/src/main.js', ...meter], none, none, ['apps/desktop/src/main.js', ...meter])).toBe('full');
-    // The plugin loop skips the meter as it skips herdr/, apps/pocket/ and am/: never a full release on its own.
+    // The plugin loop skips the meter as it skips herdr/ and am/: never a full release on its own.
     expect(kindOf(meter, none)).toBe('plugins');
     // A meter change since the last full release, but nothing shipping since the last release: the plugin rule.
     expect(kindOf(['apps/bots-dsh/client.js', ...meter], none, none, ['meter/usagemeter/README.md'])).toBe('plugins');
@@ -524,7 +514,7 @@ describe('the plugin lane', () => {
     expect(meterSince('v3.110.2', undefined, tags, tag => { heldAt.push(tag); return tag === 'v3.110.0'; }, ['v3.110.1', 'v3.110.2'])).toBe('');
     expect(heldAt).toEqual(['v3.110.0']);
     // Order is by number, not text; tags past `last` and other tags are ignored.
-    expect(meterSince('v3.10.0', undefined, ['v3.9.0', 'v3.10.0', 'v3.11.0', 'v3.9.5', 'pocket-lane'], open, ['v3.10.0'])).toBe('v3.9.5');
+    expect(meterSince('v3.10.0', undefined, ['v3.9.0', 'v3.10.0', 'v3.11.0', 'v3.9.5', 'meter-lane'], open, ['v3.10.0'])).toBe('v3.9.5');
   });
 
   test('a .gitignore-only change cuts no release', () => {
@@ -538,7 +528,6 @@ describe('the plugin lane', () => {
     // Alone: the release's first `ships` question is no, so there is no release at all.
     expect(ships([manifest], none)).toBe(false);
     expect(herdrShips([manifest])).toBe(false);
-    expect(pocketShips([manifest])).toBe(false);
     expect(meterShips([manifest])).toBe(false);
     // Beside a shipped file follows that file's lane, as every other never-shipped path does.
     expect(ships([manifest, 'apps/bots-dsh/src/host/turns.js'], none)).toBe(true);
@@ -628,7 +617,6 @@ describe('the plugin lane', () => {
       'apps/id/migrations/0001_auth.sql', 'apps/id/clients.json', 'apps/id/pages/sign-in.html'];
     expect(ships(id, none)).toBe(false);
     expect(herdrShips(id)).toBe(false);
-    expect(pocketShips(id)).toBe(false);
     expect(meterShips(id)).toBe(false);
     expect(kindOf([...id, 'apps/bots-dsh/src/host/turns.js'], none)).toBe('plugins');
     expect(kindOf([...id, 'apps/desktop/src/main.js'], none)).toBe('full');
@@ -717,7 +705,6 @@ describe('the plugin lane', () => {
     // Alone: no release at all, and no part carries it.
     expect(ships(plan, none)).toBe(false);
     expect(herdrShips(plan)).toBe(false);
-    expect(pocketShips(plan)).toBe(false);
     // Beside a plugin: that plugin's patch, no desktop build.
     expect(ships([...plan, 'apps/bots-dsh/client.js'], none)).toBe(true);
     expect(kindOf([...plan, 'apps/bots-dsh/client.js'], none)).toBe('plugins');
@@ -730,7 +717,6 @@ describe('the plugin lane', () => {
     const brand = ['.claude/skills/automagik-brand/SKILL.md', 'scripts/brand-sync.mjs', 'scripts/brand-sync.test.ts', 'docs/brand/README.md', '.gitignore'];
     expect(ships(brand, none)).toBe(false);
     expect(herdrShips(brand)).toBe(false);
-    expect(pocketShips(brand)).toBe(false);
     // Beside a shipped file, that file's lane decides.
     expect(ships([...brand, 'apps/bots-dsh/client.js'], none)).toBe(true);
     expect(kindOf([...brand, 'apps/bots-dsh/client.js'], none)).toBe('plugins');
@@ -741,7 +727,6 @@ describe('the plugin lane', () => {
     const skill = ['skills/am/SKILL.md', 'README.md'];
     expect(ships(skill, none)).toBe(false);
     expect(herdrShips(skill)).toBe(false);
-    expect(pocketShips(skill)).toBe(false);
     // No am release either: the skill is not under am/, and am's tarball never carries it.
     expect(skill.some(path => AM.test(path))).toBe(false);
     // Beside a shipped file, that file's lane decides.
@@ -784,7 +769,6 @@ describe('the plugin lane', () => {
     // A herdr change that resyncs am's copies of the pack's CLI is a herdr patch, not a full release.
     const resync = ['herdr/mods/am-sidebar/model.js', 'am/model.js', 'am/copies.json'];
     expect(kindOf(resync, none, none, resync)).toBe('herdr');
-    expect(kindOf([...resync, 'apps/pocket/android/app/build.gradle.kts'], none, none, [...resync, 'apps/pocket/android/app/build.gradle.kts'])).toBe('pocket');
     // Beside a plugin change it is still a plugin patch; beside an app change, a full release.
     expect(kindOf(['apps/bots-dsh/client.js', ...am], none, none, ['apps/bots-dsh/client.js', ...am])).toBe('plugins');
     expect(kindOf(['apps/desktop/src/main.js', ...am], none, none, ['apps/desktop/src/main.js', ...am])).toBe('full');
@@ -799,50 +783,7 @@ describe('the plugin lane', () => {
     expect(AM.test('herdr/mods/am-sidebar/model.js')).toBe(false);
   });
 
-  test('a Pocket-only change is a pocket patch: the phone app, no desktop build, no plugins', () => {
-    const none = () => false;
-    const app = ['apps/pocket/android/app/src/main/java/ai/namastex/automagik/Updater.kt', 'apps/pocket/android/app/build.gradle.kts'];
-    expect(kindOf(app, none, none, app)).toBe('pocket');
-    expect(pocketShips(app)).toBe(true);
-    expect(herdrShips(app)).toBe(false);
-    // The import itself: the app, its docs, Pocket Link under herdr/, the tooling, the RFC.
-    const importing = [...app, 'apps/pocket/README.md', 'apps/pocket/docs/guides/releasing.md', 'herdr/mods/pocket-link/main.js',
-      '.github/workflows/ci.yml', 'scripts/lane.ts', 'scripts/import-pocket.sh', 'docs/rfcs/0011-monorepo-parts-and-releases.md', 'AGENTS.md'];
-    expect(kindOf(importing, none, none, importing)).toBe('pocket');
-    expect(herdrShips(importing)).toBe(true);
-    // With the layout's own folder (herdr-layout/, the herdr part) it is still a pocket patch, the pack along.
-    expect(kindOf([...app, 'herdr-layout/layouts/automagik.json'], none, none, [...app, 'herdr-layout/layouts/automagik.json'])).toBe('pocket');
-    // A Pocket Link change alone is the pack's lane: herdr/.
-    expect(kindOf(['herdr/mods/pocket-link/bridge/bridge.mjs'], none, none, ['herdr/mods/pocket-link/bridge/bridge.mjs'])).toBe('herdr');
-    expect(pocketShips(['herdr/mods/pocket-link/bridge/bridge.mjs'])).toBe(false);
-    // With a plugin change it is a plugin patch, with an app change a full release: Pocket comes along, never makes one.
-    expect(kindOf(['apps/bots-dsh/client.js', ...app], none, none, ['apps/bots-dsh/client.js', ...app])).toBe('plugins');
-    expect(kindOf(['apps/desktop/src/main.js', ...app], none, none, ['apps/desktop/src/main.js', ...app])).toBe('full');
-    expect(kindOf(app, none)).toBe('plugins');
-    // What no APK carries ships nothing: its notes, docs, unit tests and the Android project's scripts.
-    const notes = ['apps/pocket/README.md', 'apps/pocket/AGENTS.md', 'apps/pocket/docs/rfcs/0002-release-and-update-channel.md',
-      'apps/pocket/android/app/src/test/java/ai/namastex/automagik/ReleaseTest.kt', 'apps/pocket/android/scripts/test_terminal.py'];
-    expect(ships(notes, none)).toBe(false);
-    expect(pocketShips(notes)).toBe(false);
-  });
-
-  // Pocket is rebuilt from what phones have, the version pocket-lane names, not from the last tag: a
-  // prerelease never moves the lane, so a Pocket fix that shipped only in one reaches phones with the
-  // next release, even when that release changes nothing under apps/pocket/.
-  test('Pocket\'s changes are measured from the build pocket-lane names, past prereleases and failed posts', () => {
-    const tags = ['v3.59.0', 'v3.59.1', 'v3.59.2', 'v3.60.0'];
-    // v3.59.1 was a prerelease with a Pocket fix; pocket-lane still names 3.59.0.
-    expect(pocketSince('v3.60.0', '3.59.0', tags)).toBe('v3.59.0');
-    const sincePrerelease = ['apps/pocket/android/app/src/main/java/ai/namastex/automagik/Updater.kt', 'apps/desktop/src/main.js'];
-    expect(pocketShips(sincePrerelease)).toBe(true);
-    // Up to date: the lane names the last release.
-    expect(pocketSince('v3.60.0', '3.60.0', tags)).toBe('v3.60.0');
-    // No lane yet (before the first Pocket release), an unreadable one, or a version with no tag here: the last release.
-    for (const lane of [undefined, '', 'null', '0.23.0', '3.61.0', 'pocket-lane']) expect(pocketSince('v3.60.0', lane, tags)).toBe('v3.60.0');
-    expect(pocketSince('', undefined, [])).toBe('');
-  });
-
-  test('a patch stops at 3.N.999: Pocket\'s versionCode gives a patch three digits', () => {
+  test('a patch stops at 3.N.999', () => {
     expect(nextPatch(['v3.22.0', 'v3.22.998'])).toBe('3.22.999');
     expect(() => nextPatch(['v3.22.0', 'v3.22.999'])).toThrow(/cut 3\.23\.0 instead/);
   });

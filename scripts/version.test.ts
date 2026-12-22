@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CRATES, FIELDS, ROOT, cargoVersionLine, crateFiles, drift, nextVersion, setVersion, versionCode } from './version';
+import { CRATES, FIELDS, ROOT, cargoVersionLine, crateFiles, drift, nextVersion, setVersion } from './version';
 
 /** A copy of every file that carries the version, in a temporary root. */
 function copyRoot(): string {
@@ -53,15 +53,7 @@ describe('one version for the repository', () => {
     expect(Bun.semver.order(nextVersion([]), '2.261023.32')).toBe(1);
   });
 
-  // Pocket's Android versionCode is major·1e6 + minor·1e3 + patch (docs/rfcs/0011, "Pocket"): a minor
-  // or patch of 1000 would share a code with the next part's (3.1000.0 and 4.0.0), so it is refused.
-  test('Pocket\'s versionCode: one per version, minor and patch at most 999', () => {
-    expect(versionCode('3.57.0')).toBe(3_057_000);
-    expect(versionCode('3.57.12')).toBe(3_057_012);
-    expect(versionCode('3.999.999')).toBe(3_999_999);
-    // Above every code the old automagik-pocket builds used (minutes since 2025: about 966 000 in 2026-11).
-    expect(versionCode('3.1.0')).toBeGreaterThan(1_000_000);
-    for (const bad of ['3.1000.0', '3.0.1000', '3.57.1000']) expect(() => versionCode(bad)).toThrow(/stop at 999/);
+  test('minor and patch are at most 999', () => {
     const root = copyRoot();
     for (const bad of ['3.1000.0', '3.0.1000']) expect(() => setVersion(bad, root)).toThrow(/stop at 999/);
     setVersion('3.999.999', root);

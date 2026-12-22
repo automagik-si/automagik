@@ -55,10 +55,6 @@ const INSTALLER = /data\/am-mods|catalog\.json|\bownership\b|mod-manager/;
  * the test fails on a stale one.
  */
 export const REVIEWED = {
-  "am-footer": [
-    { dep: "exec node", soft: "runs only after the pocket-link probe found Pocket Link (main.js:104-111)" },
-    { dep: "file ~/.local/state", soft: "Pocket Link's status folder, in that node script (main.js:16)" },
-  ],
   "am-automations": [
     { dep: "file ~/Projects/myapp", drop: "the repo field's placeholder text, never read" },
   ],

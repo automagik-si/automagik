@@ -226,11 +226,10 @@ const ROOM_READ_MAX = 30
 const lostSession = error => error?.code === 'session/not-found' || /\bis corrupt\b|\bcorrupt session log\b/i.test(String(error?.message ?? ''))
 const fileLine = file => `[File "${file.name}" (${file.bytes} bytes) attached]`
 const captionOf = ({ text, excerpt }) => ({ caption: excerpt ?? text ?? '', ...(excerpt !== undefined ? { captionCut: true } : {}) })
-const isPhoneRequest = id => typeof id === 'string' && id.startsWith('pocket-')
 const unknownSpeaker = line => line.kind === undefined && line.botId === undefined && line.who !== undefined && line.who !== 'User'
 const sameSpeaker = (a, b) => ['botId', 'about', 'kind', 'reason'].every(key => a[key] === b[key])
 const sameGeneration = (a, b) => a.epoch === b.epoch && a.term === b.term
-const withoutPocketFields = (line) => {
+const withoutLegacyFields = (line) => {
   if (!Object.hasOwn(line, 'caption') && !Object.hasOwn(line, 'captionCut') && !Object.hasOwn(line, 'requestId')) return line
   const { caption, captionCut, requestId, ...kept } = line
   return kept
@@ -431,7 +430,6 @@ export function install(rt) {
   function note(history, line) {
     if (typeof line.botId === 'string') history.speakers.add(line.botId)
     if (typeof line.about === 'string') history.speakers.add(line.about)
-    if (isPhoneRequest(line.requestId)) history.requests.add(line.requestId)
     if (line.kind === 'notice' && line.reason === 'folder') history.folderNotice = true
     if (unknownSpeaker(line)) history.ok = false
   }
@@ -440,7 +438,7 @@ export function install(rt) {
     const gen = rt.teamGeneration()
     const cached = histories.get(room.id)
     if (cached?.room === room && sameGeneration(cached.gen, gen)) return cached.ready
-    const history = { room, gen, ok: true, speakers: new Set(), requests: new Set(), folderNotice: false }
+    const history = { room, gen, ok: true, speakers: new Set(), folderNotice: false }
     histories.set(room.id, history)
     history.ready = (async () => {
       const book = bookOf(room.id)
@@ -456,7 +454,6 @@ export function install(rt) {
       return Object.freeze({
         get ok() { return history.ok },
         get speakers() { return new Set(history.speakers) },
-        get requests() { return new Set(history.requests) },
         get folderNotice() { return history.folderNotice },
       })
     })()
@@ -500,7 +497,7 @@ export function install(rt) {
 
   // The start of a line for the room's log; the book has it whole.
   const cutLine = (line, text = line.text ?? '') => {
-    const fields = withoutPocketFields(line)
+    const fields = withoutLegacyFields(line)
     const kept = headOf(text, TEXT_KEPT)
     return kept.length === text.length ? fields : { ...fields, text: kept, length: text.length }
   }
@@ -538,7 +535,6 @@ export function install(rt) {
     rt.ledger.append(bookOf(room.id), record)
     if (humanSecretInput !== undefined) rt.humanSecretAdmission?.commitRoom(humanSecretInput, room, record)
     noteLine(room, record)
-    // Pocket hears every line the group chat will draw.
     rt.roomLineAdded?.(room, record)
     if (!memberLine(record)) return record
     room.log = [...room.log, cutLine(record)].slice(-ROOM_LOG_MAX)
@@ -573,7 +569,7 @@ export function install(rt) {
       case 'paused': return { kind: 'paused', idle: record.idle, ...who, name: bot?.name ?? record.from, count: record.count ?? record.limit, limit: record.limit, names: record.names, time }
       case 'folder': return { kind: 'folder', text: noticeText(record), time }
       case 'goal': {
-        const { who: _who, kind: _kind, reason: _reason, seq: _seq, time: _time, about: _about, ...fields } = withoutPocketFields(record)
+        const { who: _who, kind: _kind, reason: _reason, seq: _seq, time: _time, about: _about, ...fields } = withoutLegacyFields(record)
         return { kind: 'goal', ...fields, time }
       }
       default: return undefined
@@ -699,12 +695,12 @@ export function install(rt) {
       return () => roomLineListeners.delete(listener)
     },
     // The group's own log, for the memory review and read_group_chat: every line, whole.
-    groupLinesAfter: async (roomId, since) => rt.ledger.after(bookOf(roomId), since).filter(memberLine).map(withoutPocketFields),
+    groupLinesAfter: async (roomId, since) => rt.ledger.after(bookOf(roomId), since).filter(memberLine).map(withoutLegacyFields),
     groupLine: async (roomId, seq) => {
       const record = rt.ledger.record(bookOf(roomId), seq)
-      return memberLine(record) ? withoutPocketFields(record) : undefined
+      return memberLine(record) ? withoutLegacyFields(record) : undefined
     },
-    searchGroupLog: async (roomId, query, textOfLine) => rt.ledger.search(bookOf(roomId), query, textOfLine).filter(memberLine).map(withoutPocketFields),
+    searchGroupLog: async (roomId, query, textOfLine) => rt.ledger.search(bookOf(roomId), query, textOfLine).filter(memberLine).map(withoutLegacyFields),
   })
 
   // The folder a group was set to work in is gone: its members' Sessions move on in
@@ -1354,7 +1350,6 @@ export function install(rt) {
       lines.push({ id: message.id, text, exchangeId: message.source?.exchangeId,
         humanSecretInput: rt.humanSecretAdmission?.witnessRoom(agent.session, message, true),
         ...(viaOf(message.source) ? { via: viaOf(message.source) } : {}),
-        ...(isPhoneRequest(message.source?.rpcId) ? { requestId: message.source.rpcId } : {}),
         ...(message.source?.outside === true ? { outside: true } : {}),
         ...(message.source?.principal !== undefined ? { principal: message.source.principal } : {}),
         ...(message.source?.principalRole !== undefined ? { principalRole: message.source.principalRole }
@@ -1390,7 +1385,7 @@ export function install(rt) {
     const members = room.members.map(rt.botOf).filter(Boolean)
     for (const line of lines) {
       const skillRequests = requestedSkills([{ type: 'text', text: line.text }])
-      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.requestId ? { requestId: line.requestId } : {}), ...(line.outside ? { outside: true } : {}), ...(line.principal !== undefined ? { principal: line.principal } : {}), ...(line.principalRole !== undefined ? { principalRole: line.principalRole } : {}), ...(line.tainted ? { tainted: true } : {}) }, line.humanSecretInput)
+      say(room, { who: 'User', text: line.text, ...(skillRequests.length ? { skillRequests } : {}), ...(line.via ? { via: line.via } : {}), ...(line.outside ? { outside: true } : {}), ...(line.principal !== undefined ? { principal: line.principal } : {}), ...(line.principalRole !== undefined ? { principalRole: line.principalRole } : {}), ...(line.tainted ? { tainted: true } : {}) }, line.humanSecretInput)
       const { all, found } = mentionsIn(line.text, members)
       const note = all || found.length > 0 ? 'the user mentioned you' : 'new message from the user'
       const { speakers, ordered } = openingCall(room, { text: line.text })
@@ -1741,7 +1736,6 @@ export function install(rt) {
         ...(post.files?.length ? { caption: post.text ?? '' } : {}),
         ...(post.uploads === undefined ? {} : { uploads: post.uploads }),
         ...(post.via === undefined ? {} : { via: post.via }),
-        ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}),
         ...(post.outside === true ? { outside: true } : {}),
         ...(post.principal !== undefined ? { principal: post.principal } : {}),
         ...(post.principalRole !== undefined ? { principalRole: post.principalRole } : {}),
@@ -1824,7 +1818,6 @@ export function install(rt) {
         ...(post.images === undefined ? {} : { images: post.images }),
         ...(post.files === undefined ? {} : { files: post.files }),
         ...(post.images?.length || post.files?.length ? captionOf(post) : {}),
-        ...(isPhoneRequest(post.requestId) ? { requestId: post.requestId } : {}),
         ...(post.uploads === undefined ? {} : { uploads: post.uploads }),
         ...(post.via === undefined ? {} : { via: post.via }),
         ...(post.outside === true ? { outside: true } : {}),

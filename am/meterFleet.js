@@ -16,7 +16,7 @@
 // exec` for the CLI, Herdr's exec for the sidebar) is passed in, so `node --test` runs it.
 // Apache-2.0.
 
-/** `uname -sm` → the pointer's target (the aliases Pocket Link knew too); the Intel Mac build stays for good. */
+/** `uname -sm` → the pointer's target; the Intel Mac build stays for good. */
 const PLATFORMS = Object.freeze({
   "Darwin arm64": "darwin-arm64", "Darwin aarch64": "darwin-arm64", "Darwin x86_64": "darwin-x86_64",
   "Linux x86_64": "linux-x86_64", "Linux amd64": "linux-x86_64", "Linux aarch64": "linux-aarch64", "Linux arm64": "linux-aarch64",

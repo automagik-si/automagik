@@ -187,13 +187,10 @@ async function main() {
   check(lstatSync(coreSocket).isSocket(), `${coreSocket} is not a Unix socket`)
   check(!realpathSync(coreSocket).startsWith('/data/'), `core socket is on /data: ${coreSocket}`)
   // No socket of this image's toolchain may sit on /data, defence in depth beside the gate's
-  // DSH_HOME-only mount. The one socket there is bots-dsh's Pocket chat socket
-  // (`<team home>/pocket/chat.sock`, owner-only, RFC 0015); any other fails, by path.
-  const pocketSocket = join(process.env.AUTOMAGIK_BOTS_HOME || join(HOME, 'bots'), 'pocket', 'chat.sock')
+  // DSH_HOME-only mount.
   const dataSockets = command('find', ['/data', '-type', 's', '-print']).split('\n').filter(Boolean)
   say(`sockets on /data: ${dataSockets.length ? dataSockets.join(', ') : 'none'}`)
-  const unexpected = dataSockets.filter((path) => path !== pocketSocket)
-  check(!unexpected.length, `Unix socket found on /data: ${unexpected.join(', ')}`)
+  check(!dataSockets.length, `Unix socket found on /data: ${dataSockets.join(', ')}`)
 
   // Capture the image's own raw shapes first, with its hc/am versions, so a failed
   // assertion shows the daemon's answer rather than our belief about it.

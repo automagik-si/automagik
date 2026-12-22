@@ -48,10 +48,6 @@ export const ART = [
   ...twins('team-step', 'team-step', [440, 0, 2000, 1560], 600),
   ...twins('omni-card', 'team-step', [500, 838, 940, 962], 400),
   ['code-tree', 'apps/landing/assets/screens/code-sidebar.png', [0, 0, 722, 668], 361],
-  ...['home', 'chat', 'code'].flatMap(screen => [
-    [`pocket-${screen}`, `apps/landing/assets/screens/pocket-${screen}-light.png`, [0, 0, 1179, 2556], 300],
-    [`pocket-${screen}-dark`, `apps/landing/assets/screens/pocket-${screen}-dark.png`, [0, 0, 1179, 2556], 300],
-  ]),
 ]
 
 function probe(path) {

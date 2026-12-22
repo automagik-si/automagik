@@ -181,6 +181,10 @@ test("self install: the store, the links and the briefing entry; doctor is healt
 
 test("update from a file:// am-lane: newer moves, a lower sequence is refused, rollback goes back, two copies kept", (t) => {
   const s = scratch(t);
+  const legacy = join(dirname(s.store), "pocket.link");
+  mkdirSync(legacy, { recursive: true });
+  writeFileSync(join(legacy, "record.json"), '{"legacy":true}');
+
   // Nothing posted yet: nothing to do, and that is not a failure.
   const none = s.am("update", "automagik.am", "--json");
   assert.equal(none.status, 0, none.stderr);
@@ -218,6 +222,8 @@ test("update from a file:// am-lane: newer moves, a lower sequence is refused, r
   assert.equal(back.status, 0, back.stderr);
   assert.equal(s.installed("--version").stdout.trim(), "am 3.70.2");
   assert.equal(record(s).seen, sequenceOf("3.71.0"), "a rollback keeps the newest sequence taken");
+  assert.deepEqual(readdirSync(legacy), ["record.json"]);
+  assert.equal(readFileSync(join(legacy, "record.json"), "utf8"), '{"legacy":true}');
   post(s, "3.71.0");
   assert.equal(json(s.installed("update", "automagik.am", "--json")).am.to, "3.71.0");
   assert.equal(s.installed("--version").stdout.trim(), "am 3.71.0");
@@ -421,7 +427,7 @@ test("a machine with no pack (work only): am update is am's alone, and herdr.pac
   const s = scratch(t);
   const all = s.am("update", "--json");
   assert.equal(all.status, 0, all.stderr);
-  assert.deepEqual(json(all), { am: { state: "none", from: null, to: null, detail: "nothing is posted on am-lane yet" }, pack: { state: "not-installed" }, pocket: { state: "not-installed", detail: "Pocket Link is not installed." } });
+  assert.deepEqual(json(all), { am: { state: "none", from: null, to: null, detail: "nothing is posted on am-lane yet" }, pack: { state: "not-installed" } });
   const pack = s.am("update", "herdr.pack");
   assert.equal(pack.status, 2);
   assert.match(pack.stderr, /the herdr pack is not installed on this machine/);
@@ -678,20 +684,15 @@ test("am dsh-tui doctor reports lead, captain, writer, and reviewer Antigravity 
   assert.ok(byName.Rev.agyPermissions.deny.includes("command(gh pr merge)"));
 });
 
-test("Pocket Link dispatch stays in am's own entry", (t) => {
+test("retired link commands cannot manage a service", (t) => {
   const s = scratch(t);
   const status = s.am("pocket", "link", "status", "--json");
-  assert.equal(status.status, 2);
-  assert.deepEqual(json(status), { installed: false, running: false });
+  assert.notEqual(status.status, 0);
+  assert.doesNotMatch(status.stdout, /"installed"/);
   for (const verb of ["install", "uninstall", "doctor"]) {
-    const r = s.am(verb, "another.part");
+    const r = s.am(verb, "pocket.link");
     assert.equal(r.status, 2);
     assert.match(r.stderr, /not a part am installs yet/);
-  }
-  for (const flag of ["--confirm", "--local-only"]) {
-    const r = s.am("pocket", "pair", flag);
-    assert.equal(r.status, 2);
-    assert.match(r.stderr, new RegExp(flag));
   }
   const pack = s.run(join(AM, "bin", "automagik-herdr"), ["pocket", "link", "status"]);
   assert.notEqual(pack.status, 0);

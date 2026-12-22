@@ -35,18 +35,12 @@ export function install(rt) {
     try { controller.enqueue(chunk) } catch { leave(controller) }
   }
   const publish = (event, data) => {
-    for (const tap of taps) {
-      try { tap(event, data) } catch { /* taps are isolated from the feed */ }
-    }
     if (clients.size === 0) return
     const chunk = encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)
     for (const controller of clients) send(controller, chunk)
   }
 
-  // Non-SSE listeners (the phone link) get every event through a tap; a tap is
-  // isolated so a slow or throwing listener never hurts SSE clients.
-  const taps = new Set()
-  const listening = () => clients.size > 0 || taps.size > 0
+  const listening = () => clients.size > 0
   let offInboxChanged = null
   let offInboxAdded = null
   const syncInboxListeners = () => {
@@ -65,14 +59,6 @@ export function install(rt) {
     offInboxChanged = null
     offInboxAdded?.()
     offInboxAdded = null
-  }
-  rt.feedTap = (listener) => {
-    taps.add(listener)
-    syncInboxListeners()
-    return () => {
-      taps.delete(listener)
-      syncInboxListeners()
-    }
   }
   const offSaved = rt.onSaved(() => {
     if (listening()) publish('revision', { revision: state.revision })

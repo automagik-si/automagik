@@ -534,7 +534,7 @@ for (const { provider, unverifiedSignout = false } of [
       const { confirmation } = (await view()).secretSources.rows.find(row => row.name === 'LEGACY')
       const approval = { provider, name: 'LEGACY', confirm: true, confirmation,
         ...service.connectionOf(provider), store: await reviewed() }
-      assert.equal((await call('secret-source-set', approval, { 'x-automagik-principal': 'fixture-pocket' })).ok, false)
+      assert.equal((await call('secret-source-set', approval, { 'x-automagik-principal': 'fixture-remote' })).ok, false)
       assert.equal((await call('secret-source-set', { ...approval, identity: 'bw:https://vault.bitwarden.com#' + randomUUID() })).ok, false)
       assert.equal((await call('secret-source-set', approval)).ok, true)
       const mapping = JSON.parse(readFileSync(legacyFile, 'utf8')).sources.LEGACY

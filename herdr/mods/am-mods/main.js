@@ -176,7 +176,7 @@ export default class ModManager extends View {
         await exec("rm", ["-rf", fetched.dir]);
         throw new Error(`${source} has no mods/<name>/main.js folder`);
       }
-      // Pocket Link belongs to automagik-pocket: refuse it before anything is planned or written.
+      // Legacy pairing data may still exist: refuse it before anything is planned or written.
       if (packages.some((p) => p.mods.some(core.isPocketLink))) throw new Error(core.POCKET_LINK_REFUSAL);
       this.review = { source, fetched, packages, at: 0, plan: null, pkg: null };
       if (packages.length === 1) await this.planFor(packages[0]);
@@ -399,9 +399,7 @@ export default class ModManager extends View {
       if (!pending.length) this.message = "everything is up to date (the pack's mods update with u)";
       else this.confirm = { text: `review ${pending.length} update(s), one at a time: ${pending.map((r) => r.mods.join("+")).join(", ")}? (y/n)`, run: (cx) => this.reviewUpdates(cx, pending) };
     } else if (!mod) return false;
-    else if (mod.name === core.POCKET_LINK && ch !== "o") {
-      // Read-only row: Pocket Link's pairing key lives in its own folder, and only its repo's
-      // installer may move or replace it.
+    else if (core.isPocketLink(mod.name)) {
       this.message = core.POCKET_LINK_REFUSAL;
     } else if (ch === "u") {
       if (mod.kind === "pack") {
@@ -430,9 +428,7 @@ export default class ModManager extends View {
         });
       }
     } else if (ch === "o") {
-      const url = mod.name === core.POCKET_LINK
-        ? "https://github.com/automagik-dev/automagik-pocket"
-        : mod.kind === "pack" ? `https://github.com/${core.PACK_REPO}`
+      const url = mod.kind === "pack" ? `https://github.com/${core.PACK_REPO}`
           : (mod.record && repoPage(mod.record.source)) || (this.origin(mod) && repoPage(this.origin(mod).fullName));
       if (url) exec("open", [url]);
       else this.message = "no known repository for this mod";
@@ -578,9 +574,7 @@ export default class ModManager extends View {
       const d = core.describeMod(m, this.origin(m));
       const update = m.record && this.updates[m.record.source];
       return this.row(`mod-${m.name}`, i === this.at, t, [
-        // Only a mod that may move gets a switch: Herdr's own come with the app, and Pocket Link's
-        // folder holds a pairing key another repo installs and repairs.
-        m.kind === "herdr" || m.name === core.POCKET_LINK
+        m.kind === "herdr" || core.isPocketLink(m.name)
           ? div().w(30).flex_none().text_size(11).text_color(t.dim).child("–")
           : h_flex().id(`sw-${m.name}`).w(30).h(17).flex_none().rounded(9).p(2).cursor_pointer()
             .bg(m.enabled ? t.accent : t.input).when(m.enabled, (el) => el.justify_end())
@@ -600,9 +594,8 @@ export default class ModManager extends View {
     const sel = this.selectedMod();
     const d = sel ? core.describeMod(sel, this.origin(sel)) : null;
     const entry = d?.origin;
-    const detail = sel?.name === core.POCKET_LINK
-      ? [`path: ${sel.path}`, "read-only: the mod, its LaunchAgent and the pairing key belong to automagik-dev/automagik-pocket",
-        "install, update or remove it with that installer (o opens it in the browser)"]
+    const detail = core.isPocketLink(sel?.name)
+      ? [`path: ${sel.path}`, core.POCKET_LINK_REFUSAL]
       : !sel ? (this.selectedRow()?.group?.key === "herdr" ? ["mods that come with Herdr: read-only (mod.clone to change one); enter or b shows or hides them"] : [])
       : this.checks[sel.name]?.ok === false ? [`path: ${sel.path}`, `herdr-app check failed: ${this.checks[sel.name].error}`,
         "the app keeps the last good version; the error also shows in herdr-app status"]
@@ -643,7 +636,7 @@ export default class ModManager extends View {
 
   // Off is a move: the folder leaves `mods/` for `mods-disabled/`, so the app stops loading it.
   toggle(mod, cx) {
-    if (mod.name === core.POCKET_LINK) {
+    if (core.isPocketLink(mod.name)) {
       // Read-only: off is a folder move, and its pairing key lives in that folder.
       this.message = core.POCKET_LINK_REFUSAL;
       cx.notify();

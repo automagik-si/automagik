@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { durationMs, pendingDialog, rateLimitDialog, rateLimitLine, resetTimeFrom, wakeWait } from "../mods/am-sidebar/restart.js";
 import { checkBots, onRateLimitProblem, parseBots, rateLimitModeOf } from "../mods/am-sidebar/model.js";
 
-const screenFixture = (name) => readFileSync(new URL(`../mods/pocket-link/chat/fixtures/screens/${name}`, import.meta.url), "utf8");
+const screenFixture = (name) => readFileSync(new URL(`../../apps/bots-dsh/src/host/live-chat/fixtures/screens/${name}`, import.meta.url), "utf8");
 
 // A fixed local noon, so a clock time in a dialog is the same day and the assertions are too.
 const NOW = new Date(2026, 10, 19, 12, 0, 0).getTime();

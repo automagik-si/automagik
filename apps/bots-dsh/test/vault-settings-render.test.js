@@ -53,7 +53,7 @@ test('only a registered provider shows its section, and insecure or read-only pa
   await insecure.openProvider('Bitwarden')
   assert.equal(insecure.input('Bitwarden master password'), undefined)
   assert.equal(text(insecure.render()).includes('Unlock the vault in Settings on this computer.'), true)
-  // RFC 0034 Q10: an HTTPS page on another host (Pocket, remote) may not unlock either.
+  // RFC 0034 Q10: an HTTPS page on another host (remote) may not unlock either.
   const remote = fixture({ hostname: 'fixture.example.test', protocol: 'https:' })
   await remote.openProvider('Bitwarden')
   assert.equal(remote.input('Bitwarden master password'), undefined)

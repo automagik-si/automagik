@@ -11,7 +11,7 @@ or a published release pushes it to `ghcr.io/automagik-si/automagik-server` as
 Pins: dsh `0.3.0-rc.2` (the desktop runtime's own lock) and the plugins at one release, the
 content. A dispatch takes `-f content=<tag>`, a release whose assets include `plugins.json`
 (e.g. `v3.161.3`); empty picks the newest stable release that carries it, within the last 30
-releases. A release event uses its own version as the content. A herdr, Pocket or am patch
+releases. A release event uses its own version as the content. A herdr or am patch
 carries no plugin tarballs: a dispatch whose content has none is refused, naming the tag, and a
 release event for such a version builds and pushes nothing. The `Dockerfile`'s
 `AUTOMAGIK_VERSION` is that plugin release (default `3.160.6` for a manual build); CI passes it as
@@ -94,7 +94,7 @@ Arca and other consumers discover the newest stable image at one URL:
 After the `record` job attests the pushed digest and records it on its content release, the
 `server-lane` job replaces that same record on `server-lane`. This rolling release is created as a prerelease,
 never marked Latest and never edited by hand. The lane job takes turns in a concurrency group (one waiting, an older waiting run dropped for a
-newer, as `pocket-lane`), compares all three version components numerically, and refuses an older content
+newer), compares all three version components numerically, and refuses an older content
 version. A rebuild of the same version may replace its digest. Prereleases never advance the
 lane. An unreadable or malformed existing pointer stops the update; only a confirmed missing
 release creates the lane.
@@ -222,8 +222,7 @@ The builder fetches am from that release's pinned tarball and verifies it before
 runs `hc --version` there. The in-image smoke checks the bundled versions of am, hc,
 herdr-core, pnpm and Node, and runs the shipped CLI store with a recording runner. It checks
 the briefing link and runs a scratch Bot with a fake agent. It also checks that the private
-socket answers `hc server status` and `hc ls`, and that the only socket on `/data` is
-bots-dsh's owner-only Pocket chat socket, which the gate cannot reach. The main smoke
+socket answers `hc server status` and `hc ls`, and that there are no Unix sockets on `/data`. The main smoke
 starts the container with networking and automatic CLI installation disabled.
 
 The context is the repository root because the builder reuses
@@ -886,7 +885,7 @@ The gate shares DSH's network namespace and has its own `gate-data` volume at `/
 publishes the launch credential and a profile health summary to `dsh-data`'s `gate-view/` folder,
 which the gate mounts read-only at `/dsh-view` (Docker Engine 26 and Compose 2.26 or later). The
 gate never mounts `DSH_HOME`, so DSH's own credential store stays out of its reach. The model key,
-agents' logins, team and Pocket's owner-only chat socket also stay outside the view. This isolation
+agents' logins and team data also stay outside the view. This isolation
 covers stored credentials. A key typed into Connect AI still passes through the gate in the proxied
 request because the gate fronts DSH's HTTPS traffic. With Access unset it connects only to the
 fixed loopback DSH listener and never follows a launch file's destination or any upstream

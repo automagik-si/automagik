@@ -8,7 +8,7 @@ import * as Jsonl from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { apply as registerDshScheduleTools } from '@deepseek-ai/dsh-tool-schedule'
 import { createRuntime } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
-import { install as installSchedules, reminderText } from '../src/host/schedules.js'
+import { reminderText } from '../src/host/schedules.js'
 
 const TEAM = {
   version: 1,
@@ -267,47 +267,6 @@ test('schedule creation refuses a code in the title without writing a task', asy
   assert.equal(schedule.tasks.size, 0)
   assert.equal((await call('schedule-create', { ...task, title: 'Briefing' })).ok, true)
   assert.equal(schedule.tasks.values().next().value.title, 'Briefing')
-})
-
-test('Pocket task rename refuses a code before editing the scheduler', async t => {
-  const code = '#fixture_schedule_state'
-  let entry = { id: 'test-task', title: 'Briefing', kind: 'every', scheduledAt: '2030-01-01T00:00:00Z', status: 'active', target: { kind: 'session', sessionId: 'm1' } }
-  const edits = []
-  const schedule = {
-    runtime: { requestDrive() {} },
-    catalog: async () => [entry],
-    async edit(request, _actor, signal) {
-      signal.throwIfAborted()
-      assert.equal(request.expectedUpdatedAt, null)
-      edits.push(request)
-      entry = { ...entry, ...request.patch, updatedAt: '2030-01-01T00:00:00.000Z' }
-      return entry
-    },
-  }
-  const ctx = fakeContext({ services: {
-    schedule,
-    sessionController: { follow() {}, events() {}, state() {}, observeState() {}, prompt() {}, cancel() {} },
-  } })
-  t.after(() => ctx.dispose())
-  const rt = {
-    ctx, home: '/unused', chatOwners: new Map([['m1', 'm1']]),
-    warn() {}, loginTextMatches: text => text.includes(code),
-  }
-  installSchedules(rt)
-  if (process.platform === 'win32') return t.skip('Pocket task writes are unavailable on Windows')
-  const args = {
-    botId: 'm1', controller: new AbortController(), refresh: async () => {},
-    allowed: available => available ? undefined : 'unavailable',
-  }
-  const { schedules: { tasks: [task] } } = await rt.pocketSchedules.list(args)
-  const rename = title => rt.pocketSchedules.rename({ ...args, id: task.id, rev: task.rev, title, controller: new AbortController() })
-  const refused = await rename(`Briefing ${code}`)
-  assert.equal(refused.reason, 'invalid')
-  assert.match(refused.message, /sign-in code/)
-  assert.deepEqual(edits, [])
-  assert.equal((await rename('Planning')).state, 'saved')
-  assert.deepEqual(edits.map(edit => edit.patch), [{ title: 'Planning' }])
-  assert.equal(entry.updatedAt, '2030-01-01T00:00:00.000Z')
 })
 
 test('tasks are created on the Bot’s current part, listed by Bot, and deleted', async (t) => {

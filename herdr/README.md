@@ -116,7 +116,7 @@ mv ~/.local/bin/usagemeter.prev ~/.local/bin/usagemeter
 
 (`am meter install` or an update would put the newer build back, so hold those until
 a fixed release.) It skips the download when that version is already there and never replaces a
-newer one (Pocket Link installs the same binary). While Herdr is open, the
+newer one. While Herdr is open, the
 sidebar runs `usagemeter sync` 30 seconds after it loads and then every 10 minutes, one run at a
 time; there is no LaunchAgent and no daemon. A dev build counts by its version number, so
 `3.108.17-dev` stays, and a file there that reports no version is left with a warning.
@@ -2651,11 +2651,6 @@ with its own `RECIPE.md`:
 | `am-mods` | `jacksonpires/herdr-app-mod-manager` (MIT) | The table over every installed mod — on/off, check result, version, source, drift — install, update, remove; `⌘⇧M`. |
 | `am-quota` | clean-room | **Accounts**, for people who run their own CLIProxyAPI: per tool (Claude Code or Codex), the account this computer uses and whether it lasts until its window resets, one button to switch to the next account on the proxy, and a restart of the bots still on the old one. **Ships switched off** (a fresh install puts it in `mods-disabled/`): turn it on in the Mods panel (*Automagik Accounts*), and the rail's Accounts tab then toggles it. An install that already has it keeps its state. |
 
-**Not in this pack, on purpose:** Pocket Link ([mods/pocket-link](mods/pocket-link/README.md)) sits
-beside the pack's mods but belongs to Pocket (`apps/pocket/`), which owns its mod, its LaunchAgent and
-its pairing state. Install it from its README; this pack never vendors, installs, updates, removes or
-restarts it.
-
 ## Add a sidebar button from your mod
 
 Any installed mod can put a button in the footer rail. Declare it in your own `mods/<name>/mod.json`:
@@ -2678,8 +2673,7 @@ An entry with no `id`, `label` or `command`, an `id` used twice, or a `mod.json`
 skipped (the reason goes to the console). The rail shows at most 4 contributed buttons in all, by
 mod name, then in the order each mod lists them, after the pack's own tabs and before Settings. They
 sit in their own group, which clips when the sidebar is too narrow: the rail's own tabs always show.
-A mod named `pocket-link` (in any case) cannot add buttons: the rail has its own Pocket Link tab and
-does not read that folder. The rail reads every installed mod's `mod.json` every 30 s, and at once
+The rail reads every installed mod's `mod.json` every 30 s, and at once
 when a `mod.json`, a mod folder or an SVG under `mods/` changes; it writes nothing.
 
 ## Wiring (your layout)

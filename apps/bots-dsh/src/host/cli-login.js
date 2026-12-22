@@ -23,8 +23,7 @@
 // A pasted code: acp-dsh keeps keyed hashes of the Claude states it showed, and of the states of
 // the Antigravity links it took (24 h), and answers only whether a text carries one
 // (`loginTextMatches`). The team's send endpoints, its
-// deliveries (rt.deliver), a group's running round (groups.js drainRoomInbox) and Pocket
-// (pocket-chat.js send) refuse such a text before anything records it, and a Bot's or a group's
+// deliveries (rt.deliver), a group's running round (groups.js drainRoomInbox) refuse such a text before anything records it, and a Bot's or a group's
 // step drops such a message before it reaches a model or a transcript row (`dropLoginCodes`, from
 // parts.js's pre-step).
 //

@@ -321,18 +321,17 @@ test('hook registrars fail closed on invalid inputs and groupCards sanitizes cha
     edit: async () => ({}),
     add: async () => ({}),
     news: () => ({}),
-    pocketMemory: { read: async () => ({}), edit: async () => ({}), add: async () => ({}) },
   })
   assert.throws(() => rt.hooks.memory({ ...validMemoryProvider(), preStep: 'bad' }), /preStep/)
   assert.throws(() => rt.hooks.memory({ ...validMemoryProvider(), enabled: 'yes' }), /boolean/)
-  assert.throws(() => rt.hooks.memory({ ...validMemoryProvider(), pocketMemory: null }), /pocketMemory/)
   const providerOne = validMemoryProvider()
   const offMem = rt.hooks.memory(providerOne)
   assert.equal(rt.extended.memoryProvider(), providerOne)
   assert.throws(() => rt.hooks.memory(validMemoryProvider()), /already registered/)
   offMem(); offMem()
   assert.equal(rt.extended.memoryProvider(), undefined)
-  const providerTwo = validMemoryProvider()
+  const providerTwo = { ...validMemoryProvider(), pocketMemory: { read() { throw new Error("retired") } } }
+  assert.equal(rt.pocketMemory, undefined)
   const offMemTwo = rt.hooks.memory(providerTwo)
   assert.equal(rt.extended.memoryProvider(), providerTwo)
   offMemTwo()

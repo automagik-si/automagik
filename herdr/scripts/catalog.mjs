@@ -58,6 +58,8 @@ const git = (args, cwd = ROOT) => {
 function remote() {
   const url = git(["remote", "get-url", "origin"]);
   const m = /github\.com[:/]([^/]+)\/([^/.]+)(?:\.git)?$/.exec(url);
+  // GitHub redirects this former origin to the same pack. Keep one catalog identity.
+  if (m?.[1] === "automagik-dev" && m[2] === "automagik") return { owner: "automagik-si", repo: "automagik" };
   return m ? { owner: m[1], repo: m[2] } : { owner: "", repo: "" };
 }
 
@@ -82,11 +84,6 @@ function titleOf(dir) {
   }
 }
 
-// Every folder under mods/ with a main.js is a mod the pack installs, but Pocket Link: it is Pocket's
-// (apps/pocket, the monorepo's AGENTS.md), never in PACK_MODS, and its catalog row stays the external
-// one in repos.json. Each pack mod must carry its own RECIPE.md and LICENSE, or the pack is not
-// publishable.
-const NOT_THE_PACKS = new Set(["pocket-link"]);
 function localMods() {
   const modsDir = join(ROOT, "mods");
   let names = [];
@@ -99,7 +96,7 @@ function localMods() {
   const problems = [];
   for (const name of names) {
     const dir = join(modsDir, name);
-    if (NOT_THE_PACKS.has(name) || !statSync(dir).isDirectory()) continue;
+    if (!statSync(dir).isDirectory()) continue;
     const has = (file) => existsSync(join(dir, file));
     if (!has("main.js")) {
       problems.push(`mods/${name}: no main.js`);

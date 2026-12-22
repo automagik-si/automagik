@@ -116,7 +116,7 @@ esac
     ...process.env, PATH: join(root, 'bin') + ':' + process.env.PATH,
     REAL_ROOT: extraRole ? root : ROOT, REAL_SHA: sourceSha, REAL_GIT: realGit, GH_TOKEN: 'fixture-token', GITHUB_REPOSITORY: REPO,
     VERSION: CUT, SHA: sha, GITHUB_OUTPUT: join(root, 'output'), RESTAMP_ROLES: 'false', HISTORY_READ: 'ok',
-    KIND: 'plugins', HERDR: 'no', POCKET: 'no', METER: 'no', PRERELEASE: 'false', REPLACE: 'false', ANCESTRY_REPO: '',
+    KIND: 'plugins', HERDR: 'no', METER: 'no', PRERELEASE: 'false', REPLACE: 'false', ANCESTRY_REPO: '',
   };
   delete (env as Record<string, string | undefined>).PLUGIN_LANE_KEY;
   function run(script: string, overrides: Record<string, string> = {}) {
@@ -180,7 +180,7 @@ test('the cut packs roles only on plugin cuts and keeps the signing key on its t
   };
   const release = fixture();
   try {
-    for (const kind of ['am', 'herdr', 'pocket', 'meter']) expect(allows(kind)).toBe(false);
+    for (const kind of ['am', 'herdr', 'meter']) expect(allows(kind)).toBe(false);
     expect(allows('plugins', '')).toBe(false);
     for (const [kind, prerelease] of [['plugins', 'false'], ['plugins', 'true'], ['full', 'false']]) {
       expect(allows(kind)).toBe(true);
@@ -214,7 +214,7 @@ test('selects the newest reachable published catalog including prereleases and s
     const prior = release.makeHistory(PREVIOUS);
     const priorVoice = catalogRole(prior);
     expect(prior.roles.indexOf(catalogRole(prior, extraRole))).toBeLessThan(prior.roles.indexOf(priorVoice));
-    const patchLanes = ['herdr', 'pocket', 'am', 'meter'];
+    const patchLanes = ['herdr', 'am', 'meter'];
     const branchTag = '3.160.25';
     release.makeHistory(branchTag);
     const graph = join(release.root, 'graph');

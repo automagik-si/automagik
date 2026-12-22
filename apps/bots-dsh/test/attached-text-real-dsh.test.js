@@ -10,7 +10,7 @@ import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { filesDenyMirror } from '../src/shared/computer-settings.js'
 import { fakeContext } from './fake-ctx.js'
-import { realAdmission } from './support/pocket-upload-admission.js'
+import { realAdmission } from './support/attachment-admission.js'
 
 test('a real DSH composer receipt inlines only in the recipient’s Session, before projection', async t => {
   const home = await mkdtemp(join(tmpdir(), 'attached-text-real-dsh-'))

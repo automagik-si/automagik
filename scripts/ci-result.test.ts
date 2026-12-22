@@ -77,12 +77,6 @@ describe('the CI workflow', () => {
     expect(step.run).toContain('args=(--import ./test/harness-resolve.mjs --test --test-shard="${TEST_SHARD}")');
     expect(step.run).toContain('node ../../scripts/test-guard.mjs "${args[@]}" "test/*.test.js"');
   });
-
-  test('uses the default Pocket debug key on merge groups', () => {
-    const debugKey = ci.jobs.pocket.steps.find((step: any) => step.id === 'debug_key');
-    expect(debugKey.name).toBe('Materialize the shared debug keystore');
-    expect(debugKey.if).toBe("github.event_name != 'merge_group'");
-  });
 });
 
 describe('the CI result job', () => {
@@ -112,12 +106,11 @@ describe('the CI result job', () => {
 
   test('passes a pull request that skips an unchanged area', () => {
     const result = runResult('pull_request', {
-      changes: { result: 'success', outputs: { link: 'false' } },
-      'pocket-link': { result: 'skipped' },
-      'pocket-link-required': { result: 'success' },
+      changes: { result: 'success', outputs: { meter: 'false' } },
+      'meter': { result: 'skipped' },
     });
     expect(result.status).toBe(0);
-    expect(result.summary).toContain('| pocket-link | skipped |');
+    expect(result.summary).toContain('| meter | skipped |');
   });
 
   test('passes a docs-only pull request with all gated jobs skipped', () => {
@@ -155,13 +148,13 @@ describe('the CI result job', () => {
   });
 
   test('fails a skipped area on a pull request without the string false', () => {
-    for (const outputs of [{ pocket: 'true' }, { pocket: false }, { herdr: 'false' }]) {
+    for (const outputs of [{ meter: 'true' }, { meter: false }, { herdr: 'false' }]) {
       const result = runResult('pull_request', {
         changes: { result: 'success', outputs },
-        pocket: { result: 'skipped' },
+        meter: { result: 'skipped' },
       });
       expect(result.status).toBe(1);
-      expect(result.stdout).toMatch(/::error::.*pocket \(skipped\)/);
+      expect(result.stdout).toMatch(/::error::.*meter \(skipped\)/);
     }
   });
 
@@ -178,10 +171,10 @@ describe('the CI result job', () => {
   test('fails a prerequisite failure and a skipped dependent', () => {
     const result = runResult('pull_request', {
       changes: { result: 'failure' },
-      pocket: { result: 'skipped' },
+      meter: { result: 'skipped' },
     });
     expect(result.status).toBe(1);
-    expect(result.stdout).toMatch(/::error::.*changes \(failure\).*pocket \(skipped\)/);
+    expect(result.stdout).toMatch(/::error::.*changes \(failure\).*meter \(skipped\)/);
   });
 
   test('fails on absent, empty or invalid results', () => {

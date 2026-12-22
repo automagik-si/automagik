@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -28,8 +28,6 @@ const outside = 'plugin:acp-dsh/bridge-outside-step'
 
 async function fixture(t, { assigned = true, selfOpened = false, allow = false, level = 'workspace-write', skillOnly = false } = {}) {
   const home = mkdtempSync(join(tmpdir(), '2164-skills-'))
-  mkdirSync(join(home, 'pocket'))
-  writeFileSync(join(home, 'pocket', 'chat.sock'), '')
   const root = new Context()
   const bridge = new Backchannel({ ctx: root })
   t.after(async () => {

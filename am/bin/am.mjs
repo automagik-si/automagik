@@ -17,8 +17,6 @@ import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { POCKET, pocketMain, updatePocket } from "../pocket/pocket.mjs";
-import { linkedUpdate } from "../machineUpdates.js";
 import { PART } from "../lib/lane.mjs";
 import { OWN_DIR, appHomeOf, doctorSelf, installExtract, installSigned, rollbackSelf, storeOf, uninstallSelf, updateSelf } from "../lib/self.mjs";
 
@@ -32,7 +30,7 @@ Usage: am <command> [options]
   update [automagik.am | herdr.pack] [--check] [--json]
                                 am first, from the signed am-lane (checksum and signature
                                 checked; never an older one), then the herdr pack where
-                                one is installed; automagik.am includes an installed Pocket Link;
+                                one is installed;
                                 herdr.pack updates the pack alone
   update --rollback | --retry-skipped | --auto on|off|status
                                 the herdr pack's own switches (update, below)
@@ -41,13 +39,6 @@ Usage: am <command> [options]
   self install [--signed <folder>] | uninstall [--purge] | doctor [--json]
                                 am's own part: install this copy and link am and
                                 automagik-herdr; hand the links back; check them
-
-  pocket pair [--minutes N] [--state DIR]
-                                pair from an interactive terminal
-  pocket link status|on|off|forget|reset|install|uninstall|doctor
-                                manage Pocket Link on this computer
-  install | uninstall | doctor pocket.link
-                                Pocket Link's part entries; --purge erases pairings
 
 Update and rollback exit 1 when any part failed.
 
@@ -147,11 +138,6 @@ async function update(args) {
     out.pack = r.value;
     code = worst(code, r.code);
   }
-  if (id !== PACK && !flags.check && !linkedUpdate(process.env)) {
-    out.pocket = await updatePocket();
-    if (out.pocket.state !== "not-installed" && !flags.json) say(out.pocket.detail);
-    code = worst(code, out.pocket.state === "failed" ? 1 : 0);
-  }
   if (flags.json) say(JSON.stringify(out));
   return code;
 }
@@ -167,13 +153,11 @@ async function rollback(args) {
   }
   try {
     const r = rollbackSelf();
-    const pocket = await updatePocket();
-    if (flags.json) say(JSON.stringify({ part: PART, ok: true, changed: true, detail: r, pocket }));
+    if (flags.json) say(JSON.stringify({ part: PART, ok: true, changed: true, detail: r }));
     else {
       say(`Rolled am back ${r.from} → ${r.to}. am update moves it forward again.`);
-      if (pocket.state !== "not-installed") say(pocket.detail);
     }
-    return pocket.state === "failed" ? 1 : 0;
+    return 0;
   } catch (e) {
     if (flags.json) say(JSON.stringify({ part: PART, ok: false, changed: false, detail: e.message }));
     else process.stderr.write(`am rollback: ${e.message}\n`);
@@ -226,7 +210,7 @@ async function forward(args) {
 async function main(args) {
   const [verb, ...rest] = args;
   const partVerb = ["install", "uninstall", "doctor"].includes(verb);
-  const ownVerb = partVerb || ["update", "rollback", "self", "help", "--help", "-h", "pocket"].includes(verb);
+  const ownVerb = partVerb || ["update", "rollback", "self", "help", "--help", "-h"].includes(verb);
   if (ownVerb
     && rest.some((word) => word === "--local-only" || word.startsWith("--local-only="))) {
     const error = "--local-only goes with am start <bot-id> --project DIR only.";
@@ -243,11 +227,9 @@ async function main(args) {
     }
     if (verb === "update") return await update(rest);
     if (verb === "rollback") return await rollback(rest);
-    if (verb === "pocket") return await pocketMain(rest);
     if (partVerb) {
       const id = rest.find(arg => !arg.startsWith("--"));
-      if (id !== POCKET) throw new Usage(`${id ?? "This command needs a part id"} is not a part am installs yet (RFC 0012 delivery 3)`);
-      return await pocketMain(["link", verb, ...rest.filter((_, i) => i !== rest.indexOf(id))]);
+      throw new Usage(`${id ?? "This command needs a part id"} is not a part am installs yet (RFC 0012 delivery 3)`);
     }
     if (verb === "self") return self(rest);
     if (verb === undefined || verb === "help" || verb === "--help" || verb === "-h") {

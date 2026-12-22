@@ -222,7 +222,7 @@ test('request_tools true shows a person-only card; one click allows exactly the 
   assert.ok(rt.isFolderApproval(open.id), 'a group member never answers it for the person')
   // Neither DSH's approval service nor a non-click client answers it.
   assert.deepEqual(asked, [])
-  for (const client of ['im', 'system', 'dsh', 'sdk', 'relay']) assert.throws(() => rt.answerApproval(open.id, 'allow', client), /Automagik window or Pocket/)
+  for (const client of ['im', 'system', 'dsh', 'sdk', 'relay']) assert.throws(() => rt.answerApproval(open.id, 'allow', client), /Automagik window/)
   rt.answerApproval(open.id, 'allow', 'desktop')
   assert.match(await pending, /^Created Maker\./)
   // Once: the card is gone, a second click is stale.
@@ -283,14 +283,14 @@ test('a rejected, expired or cancelled card creates no Bot', async (t) => {
   }
 })
 
-test('the card\'s view hands out no way to answer it; Pocket\'s reject closes it', async (t) => {
+test('the card\'s view hands out no way to answer it; a desktop rejection closes it', async (t) => {
   const { rt, card, createBot, named } = start(t, { chief: operator() })
   await rt.load()
   const pending = createBot({ name: 'Maker', kind: 'dsh', preset: 'cordis', request_tools: true })
   const open = await card()
   const ask = rt.approvalsView().find(entry => entry.id === open.id)
   assert.equal(ask.answer, undefined, 'the view hands out no answer function')
-  rt.answerApproval(open.id, 'reject', 'pocket')
+  rt.answerApproval(open.id, 'reject', 'desktop')
   await pending
   assert.equal(named('Maker'), undefined)
 })

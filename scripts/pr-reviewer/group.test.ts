@@ -14,7 +14,7 @@ const rebuiltSha = 'c'.repeat(40);
 const runId = 42;
 const releasePath = '.github/workflows/release.yml';
 const followOmniPath = '.github/workflows/follow-omni.yml';
-const linuxLink = 'Pocket Link bridge (ubuntu-24.04)';
+const linuxMeter = 'usagemeter (ubuntu-24.04)';
 const bootCheck = "Boot / Boot with Omni's plugins";
 
 // The check-run names for every job in ci.yml, including every matrix leg
@@ -23,9 +23,7 @@ const matrixJobs = [
   ...nodeVersions.ci.flatMap(node =>
     [1, 2, 3].map(shard => `herdr pack (Node ${node}, shard ${shard}/3)`)),
   ...nodeVersions.ci.map(node => `am (Node ${node})`),
-  linuxLink,
-  'Pocket Link bridge (macos-latest)',
-  'usagemeter (ubuntu-24.04)',
+  linuxMeter,
   'usagemeter (macos-latest)',
   ...[
     'alex-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', 'vault-bitwarden-dsh',
@@ -45,8 +43,6 @@ const ciJobs = [
   'Automagik ID (local Workers runtime)',
   'Privacy (whole repository)',
   'Scheduler (Go)',
-  'Pocket (build, test, lint)',
-  'Pocket Link bridge',
   'Meter status line',
   'dsh-sandbox runner',
   'acp-dsh (real Codex image reads) · required integration',
@@ -136,7 +132,7 @@ test.each([
   { headSha: rebuiltSha },
 ])('fails a single CI job bound to other evidence (%j)', fields => {
   const input = snapshot();
-  input.jobs = input.jobs.map(job => job.name === linuxLink ? { ...job, ...fields } : job);
+  input.jobs = input.jobs.map(job => job.name === linuxMeter ? { ...job, ...fields } : job);
   expect(verifyGroup(input).state).toBe('fail');
 });
 
@@ -159,7 +155,7 @@ test('a bare workflow name cannot satisfy the reusable Boot check', () => {
 test('waits while a dependent job has yet to be scheduled in an active CI run', () => {
   const input = snapshot();
   input.run.status = 'in_progress';
-  input.jobs = input.jobs.filter(job => job.name !== linuxLink)
+  input.jobs = input.jobs.filter(job => job.name !== linuxMeter)
     .map(job => job.name === 'CI result' ? { ...job, conclusion: null, status: 'queued' } : job);
   expect(verifyGroup(input).state).toBe('wait');
 });
@@ -181,12 +177,12 @@ test.each([
   const input = snapshot();
   input.run.attempt = attempt;
   input.jobs = input.jobs.map(job => {
-    if (job.name === linuxLink) return { ...job, conclusion };
+    if (job.name === linuxMeter) return { ...job, conclusion };
     if (job.name === 'CI result') return { ...job, attempt };
     return job;
   });
   expect(verifyGroup(input)).toEqual({
-    state: 'fail', reasons: [`merge group job ${linuxLink} concluded ${conclusion}`],
+    state: 'fail', reasons: [`merge group job ${linuxMeter} concluded ${conclusion}`],
   });
 });
 
@@ -196,13 +192,13 @@ test.each([
 ] as const)('checks both same-name jobs in the newest attempt in either order (%s)', (status, conclusion, reason) => {
   const input = snapshot();
   input.run.attempt = 2;
-  const success: Job = { ...input.jobs.find(job => job.name === linuxLink)!, id: 100, attempt: 2 };
+  const success: Job = { ...input.jobs.find(job => job.name === linuxMeter)!, id: 100, attempt: 2 };
   const bad: Job = { ...success, id: 101, status, conclusion };
   const firstAttempt = input.jobs;
   for (const rows of [[success, bad], [bad, success]]) {
     input.jobs = [...firstAttempt, ...rows];
     expect(verifyGroup(input)).toEqual({
-      state: 'fail', reasons: [`merge group job ${linuxLink} ${reason}`],
+      state: 'fail', reasons: [`merge group job ${linuxMeter} ${reason}`],
     });
   }
 });
@@ -210,8 +206,8 @@ test.each([
 test('allows a newer successful attempt to replace an older failure of the same name', () => {
   const input = snapshot();
   input.run.attempt = 2;
-  const success: Job = { ...input.jobs.find(job => job.name === linuxLink)!, id: 100, attempt: 2 };
-  input.jobs = [success, ...input.jobs.map(job => job.name === linuxLink ? { ...job, conclusion: 'failure' } : job)];
+  const success: Job = { ...input.jobs.find(job => job.name === linuxMeter)!, id: 100, attempt: 2 };
+  input.jobs = [success, ...input.jobs.map(job => job.name === linuxMeter ? { ...job, conclusion: 'failure' } : job)];
   expect(verifyGroup(input)).toEqual({ state: 'pass', reasons: [] });
 });
 
@@ -296,15 +292,15 @@ test('waits with no known Release invocation', () => {
 
 test('waits when job rows are newer than the run header (Astra round 2)', () => {
   const input = snapshot();
-  input.jobs = input.jobs.map(job => job.name === linuxLink ? { ...job, conclusion: 'cancelled' } : job);
-  input.jobs = [...input.jobs, { id: 900, runId, headSha: groupSha, name: linuxLink, attempt: 2, status: 'completed', conclusion: 'success' }];
+  input.jobs = input.jobs.map(job => job.name === linuxMeter ? { ...job, conclusion: 'cancelled' } : job);
+  input.jobs = [...input.jobs, { id: 900, runId, headSha: groupSha, name: linuxMeter, attempt: 2, status: 'completed', conclusion: 'success' }];
   expect(verifyGroup(input).state).toBe('wait');
 });
 
 test('waits when one job id appears under two names', () => {
   const input = snapshot();
-  const mac = input.jobs.find(job => job.name === 'Pocket Link bridge (macos-latest)')!;
-  const linux = input.jobs.find(job => job.name === linuxLink)!;
+  const mac = input.jobs.find(job => job.name === 'usagemeter (macos-latest)')!;
+  const linux = input.jobs.find(job => job.name === linuxMeter)!;
   mac.id = linux.id;
   expect(verifyGroup(input).state).toBe('wait');
 });
@@ -329,7 +325,7 @@ test('waits when a genuine release has no readable createdAt', () => {
 
 test('waits when a rerun has fewer rows of a name than an earlier attempt (Astra round 3)', () => {
   const input = snapshot();
-  const linux = input.jobs.find(job => job.name === linuxLink)!;
+  const linux = input.jobs.find(job => job.name === linuxMeter)!;
   input.jobs = [
     ...input.jobs,
     { ...linux, id: 901, conclusion: 'cancelled' },

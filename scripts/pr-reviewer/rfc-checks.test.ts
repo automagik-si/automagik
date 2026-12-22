@@ -473,8 +473,6 @@ describe('release lane', () => {
     input.head = { readme: realReadme, files: { ['docs/rfcs/' + file]: contents } };
     input.lane = { ships: true, kind };
     expect(rfcChecks(input)).toEqual({ ...emptyReport, lane: input.lane });
-    input.lane = { ships: true, kind: 'pocket' };
-    expect(rfcChecks(input)).toEqual({ ...emptyReport, lane: input.lane });
   });
 
   test('reports an unknown shipping result or kind and skips kind for non-shipping changes', () => {

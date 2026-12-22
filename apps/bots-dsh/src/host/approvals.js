@@ -26,9 +26,9 @@ export async function claimGrant(rt, ticket) {
 const OUTCOMES = { allow: 'allowed-once', reject: 'rejected' }
 // The kinds of client that can decide an approval here. A request body's kind is trusted
 // only when it is one of these; anything else is the ordinary web client.
-const CLIENT_KINDS = new Set(['web', 'desktop', 'im', 'pocket', 'relay', 'sdk', 'dsh', 'system'])
+const CLIENT_KINDS = new Set(['web', 'desktop', 'im', 'relay', 'sdk', 'dsh', 'system'])
 // The clients a person clicks in. A person-only ask (askPersonOnly) is allowed from these alone.
-const PERSON_CLIENTS = new Set(['web', 'desktop', 'pocket'])
+const PERSON_CLIENTS = new Set(['web', 'desktop'])
 
 // RFC 0039 delivery 3: the Live rail's "Just finished" window (task-card.js), and the bounds of what is kept.
 const ENDED_FOR_MS = 6 * 60 * 60 * 1000
@@ -462,7 +462,7 @@ export function install(rt) {
       throw Object.assign(new Error(message), { code: 'bot/refused' })
     }
     if (personDecision !== undefined) {
-      if (!PERSON_CLIENTS.has(client)) throw Object.assign(new Error('Answer this approval in the Automagik window or Pocket.'), { code: 'bot/local-approval' })
+      if (!PERSON_CLIENTS.has(client)) throw Object.assign(new Error('Answer this approval in the Automagik window.'), { code: 'bot/local-approval' })
       const outcome = OUTCOMES[choice]
       if (outcome === undefined) throw Object.assign(new Error('Choose allow or reject'), { code: 'bot/invalid' })
       personDecision(outcome, client)

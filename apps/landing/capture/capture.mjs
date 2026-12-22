@@ -244,8 +244,8 @@ async function manifest(sources) {
   const images = {}
   for (const file of (await import('node:fs')).readdirSync(shots).filter(name => name.endsWith('.png')).sort()) images[file] = createHash('sha256').update(await readFile(join(shots, file))).digest('hex')
   const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
-  // The records of the captures other scripts made (the theme, Pocket, the pack's share image) stay.
-  const { additionalCaptures, themeCapture, pocketCapture } = JSON.parse(await readFile(join(shots, 'manifest.json'), 'utf8').catch(() => '{}'))
+  // The records of the captures other scripts made (the theme, the pack's share image) stay.
+  const { additionalCaptures, themeCapture } = JSON.parse(await readFile(join(shots, 'manifest.json'), 'utf8').catch(() => '{}'))
   await writeFile(join(shots, 'manifest.json'), `${JSON.stringify({
     capturedBy: 'node apps/landing/capture/capture.mjs --run',
     checkout: git('rev-parse', 'HEAD'),
@@ -253,7 +253,7 @@ async function manifest(sources) {
     runtime: { package: '@deepseek-ai/dsh', version: runtimeVersion },
     model: 'apps/landing/capture/scripted-model.mjs (scripted replies; no AI provider was called)',
     plugins: Object.fromEntries(Object.entries(sources).map(([name, source]) => [name, { version: source.version, repository: source.url, commit: source.commit, path: source.path, tree: source.tree }])),
-    images, additionalCaptures, themeCapture, pocketCapture,
+    images, additionalCaptures, themeCapture,
   }, null, 2)}\n`)
   check(Object.keys(images).length >= 7, 'Manifest records every capture', { images: Object.keys(images) })
 }

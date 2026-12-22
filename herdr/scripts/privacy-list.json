@@ -69,31 +69,6 @@
       "why": "a branch name: wish group 10, not a machine"
     },
     {
-      "file": "apps/pocket/android/app/src/test/java/ai/namastex/automagik/ProjectsTest.kt",
-      "text": "git@github.com",
-      "why": "a deliberate ProjectsTest fixture: a git remote URL"
-    },
-    {
-      "file": "apps/pocket/android/app/src/test/java/ai/namastex/automagik/ProjectsTest.kt",
-      "text": "secret@github.com",
-      "why": "a deliberate ProjectsTest fixture: a git remote URL with a placeholder credential"
-    },
-    {
-      "file": "apps/pocket/android/app/src/test/java/ai/namastex/automagik/ProjectsTest.kt",
-      "text": "/home/brain",
-      "why": "a deliberate ProjectsTest fixture: a project path"
-    },
-    {
-      "file": "apps/pocket/android/app/src/main/java/ai/namastex/automagik/PocketViewModel.kt",
-      "text": "this@PocketViewModel.modes",
-      "why": "a Kotlin receiver expression, not an email address"
-    },
-    {
-      "file": "apps/pocket/android/app/src/test/java/ai/namastex/automagik/SpendTest.kt",
-      "text": "git@github.com",
-      "why": "a deliberate SpendTest fixture: a git remote URL"
-    },
-    {
       "file": "docs/rfcs/0012-am-cli-and-parts.md",
       "text": "/home/automagik",
       "why": "the documented home of the WSL container guest, a public product path"

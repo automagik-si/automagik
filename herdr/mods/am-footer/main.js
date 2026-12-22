@@ -1,34 +1,9 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout, panes, readTextFile, appHome, home, exec, openOverlay, closeOverlay, watchFolder } from "herdr";
+import { theme, run, props, window, shared, setShared, updates, layout, panes, readTextFile, appHome, exec, openOverlay, closeOverlay, watchFolder } from "herdr";
 import { badgeCount, oneAtATime, scanFooter, touchesFooter } from "./contributions.js";
 import { notify } from "herdr";
 import { openWork } from "./work.js";
-
-// Where Pocket Link publishes whether a phone is connected (automagik-pocket's "For other mods"
-// contract, schema 1). Resolved as its bridge/state.mjs does: $POCKET_LINK_STATE_DIR, else
-// ${XDG_STATE_HOME:-~/.local/state}/automagik-pocket-link[-<first 8 hex of sha256(app home)>].
-// A mod sees neither the environment nor a hash function, so node answers, once.
-const POCKET_DIR = `
-const { createHash } = require("node:crypto"), { isAbsolute, join, resolve } = require("node:path");
-const abs = (p) => (typeof p === "string" && p !== "" && isAbsolute(p) ? p : null);
-const [appHome, home] = process.argv.slice(1), env = process.env;
-let dir = abs(env.POCKET_LINK_STATE_DIR) && resolve(env.POCKET_LINK_STATE_DIR);
-if (!dir) {
-  const base = abs(env.XDG_STATE_HOME) ?? join(home, ".local/state");
-  dir = resolve(appHome) !== resolve(home, ".config/herdr-app")
-    ? join(base, "automagik-pocket-link-" + createHash("sha256").update(resolve(appHome)).digest("hex").slice(0, 8))
-    : join(base, "automagik-pocket-link");
-}
-process.stdout.write(join(dir, "public-status.json"));`;
-
-// The dot's rule, from the contract: a missing, stale (90 s) or other-schema file means no dot.
-function phoneConnected(text) {
-  try {
-    const s = JSON.parse(text);
-    return s?.schema === 1 && s.running === true && s.phones_connected > 0 && Date.now() - s.updated < 90000;
-  } catch { return false; }
-}
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -113,22 +88,15 @@ function openBotsMenu() {
 }
 
 export default class WorkspaceChrome extends View {
-  // Pocket Link belongs to automagik-pocket, not this pack: its tab shows only while that mod is
-  // installed, looked up again every 30 s (a read of its mod.json; nothing of it is written).
-  // Its dot shows while a phone is connected, from the status file Pocket Link publishes.
   init(_given, cx) {
     // The Bots popup is its own copy of this mod: it draws two lines and looks nothing up.
     if (props()?.botsMenu) return;
     carryShared();
-    this.pocket = false;
     this.bots = false;     // the Bots tab: only while the sidebar mod (am-sidebar) is installed
     // The Automations and Accounts tabs (PANELS): only while their mod is installed and on. Off
     // means no tab at all, and a block of it left showing is hidden too, so an open panel doesn't
     // outlive the mod.
     this.on = Object.fromEntries(PANELS.map((p) => [p.mod, false]));
-    this.phone = false;
-    this.statusPath = null;
-    this.standaloneStatusPath = null;
     this.hovered = null;   // the name of the tab under the pointer, shown dim in the rail
     this.contributed = []; // buttons other mods declare in their mod.json (contributions.js)
     const footer = Boolean(props()?.footer);
@@ -143,31 +111,6 @@ export default class WorkspaceChrome extends View {
       const on = { "am-automations": automations, "am-quota": quota };
       if (PANELS.some((p) => on[p.mod] !== this.on[p.mod])) { this.on = on; cx.notify(); }
       for (const p of PANELS) if (footer && !on[p.mod] && panelShown(layout(), p.node)) run("layout.hide", { id: p.node });
-      let found = false;
-      try { found = (await readTextFile(`${appHome()}/mods/pocket-link/mod.json`)) !== null; } catch { found = false; }
-      let phone = false;
-      if (found) {
-        this.pocketStore ??= exec("printenv", ["AM_HOME"])
-          .then(r => r.code === 0 ? r.stdout.trim() : "", () => "")
-          .then(dir => `${(dir || home() + "/.automagik").replace(/\/+$/, "")}/parts/pocket.link`);
-        const store = await this.pocketStore;
-        let state;
-        try { state = JSON.parse(await readTextFile(`${store}/record.json`))?.state; } catch {}
-        if (typeof state === "string" && state.startsWith("/")) {
-          this.statusPath = `${state.replace(/\/+$/, "")}/public-status.json`;
-        } else {
-          if (this.standaloneStatusPath === null) {
-            const r = await exec("node", ["-e", POCKET_DIR, appHome(), home()]).catch(() => null);
-            if (r?.code === 0 && r.stdout.startsWith("/")) this.standaloneStatusPath = r.stdout;
-            else console.log("pocket dot: could not resolve the status file", r?.stderr ?? "node did not start");
-          }
-          this.statusPath = this.standaloneStatusPath;
-        }
-        if (this.statusPath) {
-          try { phone = phoneConnected(await readTextFile(this.statusPath)); } catch { phone = false; }
-        }
-      }
-      if (found !== this.pocket || phone !== this.phone) { this.pocket = found; this.phone = phone; cx.notify(); }
       if (footer) await scan(cx);
     });
     // Contributed buttons: every installed mod's mod.json, read only; redrawn only when they change.
@@ -246,8 +189,6 @@ export default class WorkspaceChrome extends View {
             () => openWork({ exec, notify, platform: window()?.platform }))
             .tooltip("Open Automagik"))
           .when(panels.length > 0, el => el.children(panels))
-          .when(this.pocket, el => el.child(tab("pocket", "smartphone", "Pocket Link", false, false, () => run("mod.open", { name: "pocket-link" }))
-            .when(this.phone, el => el.child(div().size(6).rounded_full().bg(t.done)))))
           // Their own group, which gives up its width first and clips: the rail's own tabs never do.
           .when(this.contributed.length > 0, el => el.child(h_flex().id("footer-contributed").gap(3).items_center()
             .flex_shrink(1).min_w(0).overflow_hidden().children(this.contributed.map(contributed))))

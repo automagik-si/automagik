@@ -26,8 +26,6 @@ const GATED: Record<string, string> = {
   herdr: 'herdr',
   scheduler: 'scheduler',
   am: 'am',
-  pocket: 'pocket',
-  'pocket-link': 'link',
   meter: 'meter',
   usagemeter: 'usagemeter',
   'dsh-sandbox': 'sandbox',
@@ -57,8 +55,6 @@ const RULES: Record<string, [string, string, string]> = {
   herdr: ['HERDR_CHANGED_PATHS', 'herdr/x', 'apps/x'],
   scheduler: ['SCHEDULER_CHANGED_PATHS', 'herdr/scheduler/x', 'herdr/x'],
   am: ['AM_CHANGED_PATHS', 'am/x', 'apps/x'],
-  pocket: ['POCKET_CHANGED_PATHS', 'apps/pocket/x', 'apps/x'],
-  link: ['POCKET_LINK_CHANGED_PATHS', 'herdr/mods/pocket-link/x', 'herdr/x'],
   meter: ['METER_CHANGED_PATHS', 'meter/statusline/x', 'meter/usagemeter/x'],
   usagemeter: ['USAGEMETER_CHANGED_PATHS', 'meter/usagemeter/x', 'meter/statusline/x'],
   sandbox: ['SANDBOX_CHANGED_PATHS', 'apps/dsh-sandbox/x', 'apps/x'],
@@ -92,13 +88,12 @@ const CROSS = [
   ['SCRIPTS_CHANGED_PATHS', 'meter/schema/query/v1/envelope.schema.json'],
   ['SCRIPTS_CHANGED_PATHS', 'server/fetch-plugins.mjs'],
   ['HERDR_CHANGED_PATHS', 'herdr-layout/layouts/automagik.json'],
+  ['HERDR_CHANGED_PATHS', 'apps/bots-dsh/src/host/live-chat/fixtures/screens/claude.txt'],
   ['HERDR_CHANGED_PATHS', 'scripts/lane.ts'],
   ['HERDR_CHANGED_PATHS', '.github/node-versions.json'],
   ['SCHEDULER_CHANGED_PATHS', '.github/workflows/ci.yml'],
   ['AM_CHANGED_PATHS', 'herdr/mods/am-sidebar/bin/run.sh'],
   ['AM_CHANGED_PATHS', '.github/node-versions.json'],
-  ['POCKET_CHANGED_PATHS', 'package.json'],
-  ['POCKET_LINK_CHANGED_PATHS', 'herdr/test/fixtures/transcript-folder-rule.json'],
   ['USAGEMETER_CHANGED_PATHS', 'meter/schema/query/v1/envelope.schema.json'],
   ['METER_CHANGED_PATHS', '.github/workflows/ci.yml'],
   ['SANDBOX_CHANGED_PATHS', '.github/workflows/ci.yml'],
@@ -191,12 +186,10 @@ const CROSS = [
   ['PLUGINS_CHANGED_PATHS', 'herdr/mods/am-sidebar/model.js'],
   ['PLUGINS_CHANGED_PATHS', 'herdr/mods/am-sidebar/models.js'],
   ['PLUGINS_CHANGED_PATHS', 'herdr/mods/am-sidebar/retired.js'],
-  ['PLUGINS_CHANGED_PATHS', 'herdr/mods/pocket-link/chat/package.json'],
   ['PLUGINS_CHANGED_PATHS', 'herdr/test/fixtures/transcript-folder-rule.json'],
   ['PLUGINS_CHANGED_PATHS', 'herdr/scripts/privacy-list.json'],
   ['PLUGINS_CHANGED_PATHS', 'am/runner/proto.mjs'],
   ['PLUGINS_CHANGED_PATHS', 'docs/brand/tokens/tokens.json'],
-  ['PLUGINS_CHANGED_PATHS', 'docs/rfcs/fixtures/0033-document-names.json'],
   ['PLUGINS_CHANGED_PATHS', 'docs/cloud/0024-reservations-setup.md'],
   ['PLUGINS_CHANGED_PATHS', 'package.json'],
   ['PLUGINS_CHANGED_PATHS', 'scripts/test-guard.mjs'],
@@ -285,8 +278,6 @@ describe('the changes job', () => {
     for (const area of AREAS) {
       expect(changes.outputs[area]).toBe(`\${{ steps.paths.outputs.${area} }}`);
     }
-    // The old Linux-only Pocket Link detector is this job's `link` output now.
-    expect(ci.jobs['pocket-link-changes']).toBeUndefined();
     // `git diff BASE...HEAD` needs the base commit locally, so the checkout keeps its history.
     expect(changes.steps[0].with['fetch-depth']).toBe(0);
   });
@@ -415,7 +406,7 @@ describe('the changes job', () => {
   test('reads only the pull request, not base commits newer than its base.sha', () => {
     // GitHub checks out a merge with today's base, while the event's base.sha can be the
     // older base the pull request was opened on: a release bump on the base since then must
-    // not mark herdr, am, Pocket or usagemeter as changed on a docs-only pull request.
+    // not mark herdr, am or usagemeter as changed on a docs-only pull request.
     const { dir, commits: [base] } = scratchRepo([{ 'README.md': 'first\n' }]);
     try {
       git(dir, 'checkout', '-q', '-b', 'pr');
@@ -445,7 +436,6 @@ describe('the changes job', () => {
       const herdrHead = git(dir, 'rev-parse', 'HEAD');
       const herdr = decide({ base, head: herdrHead, cwd: dir });
       expect(herdr.outputs.herdr).toBe('true');
-      expect(herdr.outputs.pocket).toBe('false');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -470,14 +460,13 @@ describe('the changes job', () => {
     expect(assert.run).toContain('git diff --no-renames --name-only');
   });
 
-  test('a schema-only pull request checks Pocket and usagemeter', () => {
+  test('a schema-only pull request checks usagemeter', () => {
     const { dir, commits: [base, head] } = scratchRepo([
       { 'README.md': 'first\n' },
       { 'meter/schema/fixtures/full.json': '{}\n' },
     ]);
     try {
       const { outputs } = decide({ base, head, cwd: dir });
-      expect(outputs.pocket).toBe('true');
       expect(outputs.usagemeter).toBe('true');
       expect(outputs.meter).toBe('false');
     } finally {
@@ -530,7 +519,7 @@ describe('a gated job', () => {
     const historical = ['am', 'desktop', 'herdr', 'repo'];
     const blobless = [
       'brand-font', 'changes', 'dsh-sandbox', 'id', 'landing', 'meter', 'pets',
-      'plugin', 'pocket', 'runner-vm', 'scheduler', 'usagemeter',
+      'plugin', 'runner-vm', 'scheduler', 'usagemeter',
     ];
     const fullHistory: string[] = [];
     for (const [id, job] of Object.entries<any>(ci.jobs)) {
@@ -614,7 +603,6 @@ describe('a gated job', () => {
       'herdr pack (Node ${{ matrix.node }}, shard ${{ matrix.shard }}/3)',
     );
     expect(ci.jobs.herdr.strategy.matrix.shard).toEqual([1, 2, 3]);
-    expect(ci.jobs['pocket-link'].name).toBe('Pocket Link bridge (${{ matrix.os }})');
     expect(ci.jobs.usagemeter.name).toBe('usagemeter (${{ matrix.os }})');
     expect(ci.jobs.meter.name).toBe('Meter status line');
     expect(ci.jobs.id.name).toBe('Automagik ID (local Workers runtime)');
@@ -733,44 +721,6 @@ describe('the brand font gate', () => {
     expect(assert.run).toContain('grep -E "${BRAND_FONT_CHANGED_PATHS}"');
     expect(steps.some((step: any) => step.id === 'rebuild')).toBe(true);
     expect(assert.env.OUTCOMES).toBe('rebuild=${{ steps.rebuild.outcome }}');
-  });
-});
-
-test('Pocket CI runs the full Gradle gate with separate dependency and build caches', () => {
-  const steps = ci.jobs.pocket.steps;
-  const caches = steps.filter((step: any) => step.uses?.startsWith('actions/cache@'));
-  expect(caches.map((step: any) => step.with.path.trim().split('\n'))).toEqual([
-    ['~/.gradle/caches', '~/.gradle/wrapper'],
-    ['${{ runner.temp }}/pocket-gradle-build-cache'],
-  ]);
-  expect(caches[1].with.key).toContain("hashFiles('apps/pocket/android/**', 'package.json',");
-  expect(caches[1].with.key).not.toContain('github.sha');
-  expect(caches[1].with['restore-keys'].trim()).toBe('pocket-gradle-build-v1-${{ runner.os }}-${{ runner.arch }}-');
-  expect(steps.find((step: any) => step.uses?.startsWith('gradle/actions/setup-gradle@')).with['cache-disabled']).toBe(true);
-  expect(steps.find((step: any) => step.id === 'debug_key').run).toContain('store="$RUNNER_TEMP/pocket-debug.keystore"');
-
-  const build = steps.find((step: any) => step.id === 'build').run;
-  expect(build.match(/\bargs=\(([^)]*)\)/)?.[1].trim().split(/\s+/)).toEqual([
-    '--no-daemon', '--max-workers=4', '--build-cache', '--stacktrace',
-    '--init-script', '"$RUNNER_TEMP/pocket-cache.init.gradle"',
-    ':app:assembleGithubDebug', ':app:testGithubDebugUnitTest', ':app:lintGithubDebug',
-    ':app:testPlayDebugUnitTest', ':app:lintPlayDebug',
-  ]);
-  expect(build).toContain("new File(System.getenv('RUNNER_TEMP'), 'pocket-gradle-build-cache')");
-  expect(build).toContain("name.startsWith('signingConfigWriter')");
-  expect(build).toContain('tasks.withType(Test).configureEach');
-});
-
-describe('the Pocket Link aggregate', () => {
-  test('still fails when detection or coverage is missing, and still skips a safe skip', () => {
-    const required = ci.jobs['pocket-link-required'];
-    expect(required.needs).toEqual(['changes', 'pocket-link']);
-    expect(required.if).toBe('always()');
-    const step = required.steps[0];
-    expect(step.env.DETECTION).toBe('${{ needs.changes.result }}');
-    expect(step.env.CHANGED).toBe('${{ needs.changes.outputs.link }}');
-    expect(step.env.TESTS).toBe('${{ needs.pocket-link.result }}');
-    expect(step.run).toContain('false:skipped');
   });
 });
 

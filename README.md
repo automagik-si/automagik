@@ -41,7 +41,6 @@ Each block in this repository is usable on its own:
 
 - **[Desktop & Team mode](apps/desktop/README.md)** ([`apps/bots-dsh`](apps/bots-dsh/README.md)): the Bot team on DeepSeek Harness — long-lived Bots with their own name, role, model and memory, group chats, schedules and the Bot browser.
 - **[Code mode (Herdr)](herdr/README.md)** & **[`am`](am/README.md)**: your code agents in the real Herdr window with the Automagik pack (nothing in Herdr is rebuilt), plus `am` for standalone or headless hosts.
-- **[Mobile / Pocket](apps/pocket/README.md)**: your coding agents on your Android phone (Android 8.0+), paired to your own machines over Pocket Link (no Cloud account needed).
 - **[Usage meter (`usagemeter`)](meter/usagemeter/README.md)**: the local Rust token meter that records usage and cost on the machine and answers `usagemeter query`.
 - **[Automagik ID](apps/id/README.md)**: one passkey and OAuth identity (`id.automagik.si`, live and enabled by default in Desktop) shared across Automagik tools.
 - **[Automagik Cloud](https://automagik.si/cloud/)**: private hosted workspaces and organisations with one sign-in — invite-only early access, not open for public sign-up yet (not Apache-2.0; no prices or dates published; public contracts in [RFC 0024](docs/rfcs/0024-automagik-cloud.md) and [RFC 0032](docs/rfcs/0032-automagik-id.md)).
@@ -54,6 +53,8 @@ Each block in this repository is usable on its own:
 - **It asks before it acts as you.** Before a Bot sends a message as you to a person, deletes something or disconnects a channel, it shows you exactly what it will do and asks first. The exceptions: your Main Bot and an Omni Bot read your chats and post to a group, a WhatsApp channel or your own chat with yourself without asking. Any other Bot reads and posts only where you allow: the first time it wants a chat it asks, and you answer **Once**, **Always** or **No**; after **Always** it posts to that group without asking again.
 
 ## Install
+
+Upgrading from Pocket or Pocket Link? Read the [retirement notes](docs/pocket-retirement.md) first.
 
 The current release is always at [Releases](https://github.com/automagik-si/automagik/releases/latest).
 
@@ -71,7 +72,7 @@ The current release is always at [Releases](https://github.com/automagik-si/auto
 
 On another Linux, use the [AppImage](https://github.com/automagik-si/automagik/releases/latest/download/Automagik-Linux.AppImage). On Windows, use [the plugins in your own DSH Desktop](#install-into-your-own-dsh).
 
-The app has two things to connect when you are ready: an Omni and an AI account. Both can wait. The full guide, updates, your data and uninstall are in [apps/desktop](apps/desktop/README.md). Code mode installs separately: [herdr](herdr/README.md#install). Mobile (Android): [apps/pocket](apps/pocket/README.md#install). `am` alone on a host without the Herdr app (install, verify, update, roll back): [am/README.md](am/README.md).
+The app has two things to connect when you are ready: an Omni and an AI account. Both can wait. The full guide, updates, your data and uninstall are in [apps/desktop](apps/desktop/README.md). Code mode installs separately: [herdr](herdr/README.md#install). `am` alone on a host without the Herdr app (install, verify, update, roll back): [am/README.md](am/README.md).
 
 **For your code agent**: `npx skills add automagik-si/automagik --skill am` adds the skill that teaches it `am`, Automagik's one command.
 
@@ -81,7 +82,7 @@ Automagik is a modular family — start with one project or bring them together:
 
 | Project | What it does | Repository | Website |
 |---|---|---|---|
-| **Automagik** | Desktop & Mobile agent team, Herdr Code mode pack, `am`, `usagemeter`, Automagik ID & DSH plugins | **this repo** | [automagik.si](https://automagik.si) |
+| **Automagik** | Desktop agent team, Herdr Code mode pack, `am`, `usagemeter`, Automagik ID & DSH plugins | **this repo** | [automagik.si](https://automagik.si) |
 | **[Genie](https://github.com/automagik-si/genie)** | Turn a wish into a branch, a test run and a report you approve (`genie desktop` opens on the team) | [automagik-si/genie](https://github.com/automagik-si/genie) | [automagik.si/genie](https://automagik.si/genie/) |
 | **[Omni](https://github.com/automagik-si/omni)** | Connect WhatsApp, Telegram, Slack, Discord and other channels to your Bot team (`omni desktop`) | [automagik-si/omni](https://github.com/automagik-si/omni) | [automagik.si/omni](https://automagik.si/omni/) |
 | **[Arca](https://github.com/automagik-si/arca)** | Be your own cloud — self-host Automagik, Omni, Postgres, NATS & agent sandboxes over an Iroh QUIC P2P mesh with passkey approvals | [automagik-si/arca](https://github.com/automagik-si/arca) | [automagik.si/arca](https://automagik.si/arca/) |
@@ -96,7 +97,7 @@ Also in the family:
 
 ## This repository
 
-Automagik's plugins for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), the Automagik desktop and mobile apps, the Herdr pack (`herdr/`), standalone `am` (`am/`), the usage meter (`meter/`), and Automagik ID (`apps/id/`).
+Automagik's plugins for [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH), the Automagik desktop app, the Herdr pack (`herdr/`), standalone `am` (`am/`), the usage meter (`meter/`), and Automagik ID (`apps/id/`).
 
 | Folder | Package | What it is |
 |---|---|---|
@@ -111,7 +112,6 @@ Automagik's plugins for [DeepSeek Harness](https://github.com/deepseek-ai/deepse
 | [`apps/vault-bitwarden-secrets-dsh`](apps/vault-bitwarden-secrets-dsh/README.md) | `@automagik/vault-bitwarden-secrets-dsh` | Bitwarden Secrets Manager import into Vault. |
 | [`apps/vault-onepassword-dsh`](apps/vault-onepassword-dsh/README.md) | `@automagik/vault-onepassword-dsh` | 1Password service account import into Vault. |
 | [`apps/desktop`](apps/desktop/README.md) | (the app) | The Automagik desktop app: DSH of its own with the Bot team, the welcome, Automagik ID, and Omni's channels and canvases. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. |
-| [`apps/pocket`](apps/pocket/README.md) | (Android app) | Automagik Mobile (Pocket): Android companion paired to your machines via Pocket Link. |
 | [`apps/id`](apps/id/README.md) | `@automagik/id` | Automagik ID: shared passkey and OAuth identity service (`id.automagik.si`). |
 | [`herdr`](herdr/README.md) | (Herdr pack) | Automagik Herdr pack: autonomous teams of coding agents across harnesses inside Herdr. |
 | [`am`](am/README.md) | (CLI) | `am`, Automagik's one command for standalone or headless hosts. |

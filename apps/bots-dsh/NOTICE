@@ -71,7 +71,7 @@ Additional third-party artwork is attributed in the sections below. At run time 
 plugin uses the @deepseek-ai/* packages of the DeepSeek Harness install it
 runs in; they are not bundled. esbuild is a build tool only.
 
-Live chat projection (src/host/live-chat, from herdr/mods/pocket-link/chat)
+Live chat projection (src/host/live-chat)
 MIT License, Copyright (c) 2026 Lovecast Inc.
 
   The copy is byte-equal to the herdr pack's chat folder (RFC 0015, RFC 0022

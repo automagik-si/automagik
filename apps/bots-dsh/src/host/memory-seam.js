@@ -90,7 +90,6 @@ const UP_SEGMENT = /(?:^|[\\/])\.\.(?:$|[\\/]|,|})/
 class MemoryWriteError extends HarnessError {}
 
 const refused = message => new MemoryWriteError(message, REFUSED)
-const pocketRefusal = (reason, extra) => ({ ok: false, state: 'refused', reason, ...extra })
 
 function withTimeout(promise, ms, code = 'memory/timeout') {
   let timer
@@ -326,11 +325,7 @@ export function install(rt) {
     if (admitted !== undefined) return admitted.role !== 'owner'
     if (!multiuserActive()) return false
     // In multiuser mode with no captured principal proof, fail closed
-    // unless an authenticated Pocket phone request explicitly carried no via.
-    if (source.owner === true) return false
-    const reqId = typeof source.rpcId === 'string' ? source.rpcId
-      : typeof source.requestId === 'string' ? source.requestId : undefined
-    return !(reqId !== undefined && reqId.startsWith('pocket-') && viaOf(source) === undefined && !source.via)
+    return source.owner !== true
   }
 
   function isExternalSource(source) {
@@ -1706,60 +1701,6 @@ export function install(rt) {
     return mode.backend.news()
   }
 
-  const checkPocketGates = async (body, { write = false } = {}) => {
-    if (!isRecordObject(body)) return pocketRefusal('bad-request')
-    if (write && !rt.holdsLock?.()) return pocketRefusal('unavailable')
-    if (write && rt.readOnly?.() !== undefined) return pocketRefusal('read-only')
-    try {
-      await body.refresh?.()
-      const reason = body.allowed?.()
-      if (reason !== undefined) return pocketRefusal(reason)
-    } catch {
-      return pocketRefusal('unavailable')
-    }
-    if (rt.isPrivate?.(body.botId) || (body.scope === 'bot' && typeof body.id === 'string' && rt.isPrivate?.(body.id))) {
-      return pocketRefusal('private')
-    }
-    return undefined
-  }
-
-  const runExternalPocket = async (provider, method, body) => {
-    try {
-      return await withTimeout(Promise.resolve(provider.pocketMemory[method](body)), PANEL_TIMEOUT_MS, 'memory/pocket-timeout')
-    } catch {
-      return pocketRefusal('unavailable')
-    }
-  }
-
-  const runPocket = (method, { write }) => (body) => {
-    const mode = activeMode()
-    if (mode.kind === 'off') return Promise.resolve(pocketRefusal('unavailable'))
-    if (!isRecordObject(body)) return Promise.resolve(pocketRefusal('bad-request'))
-    if (mode.kind === 'external') {
-      return checkPocketGates(body, { write }).then(denied => (denied ?? runExternalPocket(mode.provider, method, body)))
-    }
-    return mode.backend.pocketMemory[method]({
-      ...body,
-      refresh: body.refresh ?? (() => {}),
-      allowed: () => {
-        const reason = body.allowed?.()
-        if (reason !== undefined) return reason
-        if (write && !rt.holdsLock?.()) return 'unavailable'
-        if (write && rt.readOnly?.() !== undefined) return 'read-only'
-        if (rt.isPrivate?.(body.botId) || (body.scope === 'bot' && typeof body.id === 'string' && rt.isPrivate?.(body.id))) {
-          return 'private'
-        }
-        return undefined
-      },
-    })
-  }
-
-  const pocketMemory = {
-    read: runPocket('read', { write: false }),
-    edit: runPocket('edit', { write: true }),
-    add: runPocket('add', { write: true }),
-  }
-
   const memorySeam = {
     setBuiltin(backend) { builtin = backend },
     registerTools,
@@ -1810,6 +1751,5 @@ export function install(rt) {
     memoryEdit,
     memoryAdd,
     memoryNews,
-    pocketMemory,
   })
 }

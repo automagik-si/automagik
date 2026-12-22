@@ -3,7 +3,6 @@ import { grantModelFields, grantTeamModels, withGrantHold } from './grants.js'
 // only in its settings or by a Main Bot. The team's first Main Bot has none until the
 // user picks one in its chat. The Session keeps the selection durably.
 import { BlockAssembler, resolveRetryPolicy } from '@deepseek-ai/dsh-llm'
-import { AsyncLocalStorage } from 'node:async_hooks'
 import { cliRoute, commandCapableAgent, leavesCli, piAiRoutes, routeOf } from '../shared/routes.js'
 import { hasSolverSetup, isUnofferedSolverModel } from '../shared/solver-agent.js'
 import { CHOOSE_CONCRETE, CHOOSE_DIFFERENT, chosenIdentityOf } from '../shared/solver-model.js'
@@ -12,7 +11,6 @@ import { failoverCrosses } from './failover-crossing.js'
 import { normalize, splitRef } from './text.js'
 import { install as installHostModels } from './host-models.js'
 import { PI_AI_CLAUDE, claudeFamilyOf, supersededClaude } from './claude-models.js'
-import { SettingsSelectionRejected } from './pocket-settings.js'
 import { readableRoute } from './session-route.js'
 import { ALWAYS_AUX_RETRY_MAX, ALWAYS_RETRY_MAX } from './constants.js'
 import { isContentBlockedFailure, normalizeFailureCode } from './overload.js'
@@ -24,7 +22,6 @@ const CLAUDE_PIN_REFS = new Set([
   'acp-claude/claude-haiku-5-5',
 ])
 const CATALOG_TTL_MS = 10_000
-const quiet = new AsyncLocalStorage()
 // What a refused model says, by case; `{connection}` is the agent's name and route. The client
 // words each template in the interface language (i18n.js hostText).
 export const ACCESS_MESSAGES = Object.freeze({
@@ -284,14 +281,7 @@ export function install(rt) {
   // and nothing chooses it again until that provider serves different models.
   const refused = new Map()
   const answerable = entries => (refused.size === 0 ? entries : entries.filter(entry => !refused.has(entry.ref)))
-  // `held`: the snapshot as last listed, whatever its age, or undefined when none is held
-  // (never listed, or dropped by a key, sign-in or route change). Pocket reads only this:
-  // the desktop lists models when its menus need them, so a phone could wait a long time
-  // for one listed in the last few seconds (RFC 0036, Models).
-  const cachedCatalog = ({ held = false } = {}) => {
-    if (held && catalogCache.at === 0) return undefined
-    return answerable(catalogCache.value)
-  }
+  const cachedCatalog = () => answerable(catalogCache.value)
   // The models a ref's provider serves, as a string to compare; undefined when it
   // cannot be listed, e.g. the provider is not registered.
   async function servedModels(ref) {
@@ -433,9 +423,6 @@ export function install(rt) {
   // command-capable adapters or changing the owner's catalog cache.
   async function catalog({ fresh = false, remember = true, noCommands = false } = {}) {
     const visible = entries => noCommands ? entries.filter(entry => !commandCapableAgent(entry.provider)) : entries
-    // Pocket's work can use the existing snapshot. Even a module-local catalog call
-    // must leave desktop enumeration, cache population and unblocking to the desktop.
-    if (quiet.getStore() === rt) return visible(cachedCatalog({ held: true }) ?? [])
     if (!fresh && Date.now() - catalogCache.at < CATALOG_TTL_MS && catalogCache.value.length > 0) return answerable(visible(catalogCache.value))
     const epoch = catalogEpoch
     const listed = []
@@ -609,7 +596,7 @@ export function install(rt) {
   }
 
   // A ChatGPT or Claude plan runs a Bot only through its CLI (D-a, D-c), whoever picks the model
-  // (the menu, a tool, the API, Pocket): a covered sign-in route is read as the closest model on
+  // (the menu, a tool, the API): a covered sign-in route is read as the closest model on
   // that plan's agent (cliPeerOf, as the one-time move maps it), signed in or not, so the
   // agent's own sign-in answers. `keep`, the model the Bot is on now, stays as it is. With no
   // model of that agent served (its CLI off), the pick is refused.
@@ -893,7 +880,7 @@ export function install(rt) {
   const sessionSelections = new Map()
   const sessionSelectGen = new Map()
   const sessionSelectGenOf = sessionId => sessionSelectGen.get(sessionId) ?? 0
-  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, pocket, guard) {
+  function selectSessionModel(sessionId, { provider, model, reasoningEffort }, guard) {
     const release = rt.holdGrants?.({ sessionIds: [sessionId] }, () => {
       const selected = sessionSelections.get(sessionId)
         ?? readableRoute(ctx.sessions?.get?.(sessionId)?.requestHeader?.()?.config)
@@ -920,7 +907,6 @@ export function install(rt) {
         }
       }
       if (guard?.superseded?.()) return undefined
-      pocket?.check()
       guard?.check?.()
       rt.assertShellChoice?.(sessionId)
       const defaults = ctx.get?.('agentDefaultModel')
@@ -956,27 +942,20 @@ export function install(rt) {
       }
       let result
       let direct = false
-      try {
-        const applied = await selectOnAgent(sessionId, route)
-        if (applied !== undefined) {
-          direct = true
-          result = applied
-        } else {
-          const controller = ctx.sessionController
-          const select = controller?.selectModel
-          if (pocket !== undefined && typeof select !== 'function') throw new Error('Model selection is unavailable.')
-          result = await select.call(controller, {
-            sessionId, provider, model,
-            ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
-          })
-        }
-      } catch (error) {
-        if (pocket !== undefined) throw new SettingsSelectionRejected()
-        throw error
+      const applied = await selectOnAgent(sessionId, route)
+      if (applied !== undefined) {
+        direct = true
+        result = applied
+      } else {
+        const controller = ctx.sessionController
+        const select = controller?.selectModel
+        result = await select.call(controller, {
+          sessionId, provider, model,
+          ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
+        })
       }
       const gen = (sessionSelectGen.get(sessionId) ?? 0) + 1
       sessionSelectGen.set(sessionId, gen)
-      pocket?.selected?.()
       const saved = result?.selected ?? route
       const to = readableRoute(result?.selected) ?? route
       guard?.selected?.({ sessionId, prior, gen, to, before: observedBefore })
@@ -1083,9 +1062,8 @@ export function install(rt) {
     if (!from?.provider || !failoverCrosses(from, splitRef(ref))) return false
     return catalogCache.value.some(entry => entry.provider === from.provider)
   }
-  async function applyModelHeld(bot, { force = false, background = false, requireSave = false, modelEntry, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
-    const pinned = modelEntry !== undefined
-    const guard = !pinned && (typeof checkChoice === 'function' || typeof superseded === 'function')
+  async function applyModelHeld(bot, { force = false, background = false, requireSave = false, checkChoice, selected, preview, applyDraft, commit, confirmOptimistic, superseded } = {}) {
+    const guard = (typeof checkChoice === 'function' || typeof superseded === 'function')
       ? { check: checkChoice, selected, superseded }
       : undefined
     const subject = preview ?? bot
@@ -1111,22 +1089,13 @@ export function install(rt) {
         },
       })
     }
-    const expectedChat = pinned ? rt.chatOf(bot.id) : undefined
     const live = () => modelTargetLive(bot) && !rt.switchingChat?.(bot.id)
-    const check = () => {
-      if (!live() || rt.hostOwned(bot) || rt.chatOf(bot.id) !== expectedChat) {
-        throw new Error('The Bot changed during model selection.')
-      }
-      checkChoice()
-    }
-    const accept = () => { check(); selected?.() }
-    if (pinned) check()
-    else guard?.check?.()
+    guard?.check?.()
     if (!live() || superseded?.()) return undefined
     // The Bot's own part is in a route switch: selecting the new model there would move the
     // old conversation, and restore() would then leave that Session on the target route. A
     // plain fresh part has no target and keeps taking the pick on the old part.
-    const ref = pinned ? modelEntry.ref : await desiredModel(subject, { aside: true })
+    const ref = await desiredModel(subject, { aside: true })
     if (ref === undefined) {
       guard?.check?.()
       if (!modelTargetLive(bot) || superseded?.()) return undefined
@@ -1164,12 +1133,12 @@ export function install(rt) {
       }
       return undefined
     }
-    const effort = await desiredEffort(subject, ref, modelEntry)
+    const effort = await desiredEffort(subject, ref)
     const ownChanged = force || staying.size > 0 || bot.appliedModel !== ref || (bot.appliedEffort ?? undefined) !== effort
     const route = { ...splitRef(ref), ...(effort === undefined ? {} : { reasoningEffort: effort }) }
     const applyOwn = ownChanged && !staying.has(chat)
     if (applyOwn) {
-      await selectSessionModel(chat, route, pinned ? { check, selected: accept } : undefined, guard)
+      await selectSessionModel(chat, route, guard)
     }
     for (const sessionId of rt.groupSessionsOf(bot.id)) {
       if (staying.has(sessionId)) continue
@@ -1185,14 +1154,10 @@ export function install(rt) {
         continue
       }
       keptGroupRoutes.delete(sessionId)
-      await selectSessionModel(sessionId, route, pinned ? { check: () => {
-        check()
-        if (!rt.groupSessionsOf(bot.id).includes(sessionId)) throw new Error('The group Session changed.')
-      } } : undefined, guard)
+      await selectSessionModel(sessionId, route, guard)
         .catch(error => {
           if (guard !== undefined && typeof error?.code === 'string' && error.code.startsWith('bot/')) throw error
-          if (pinned) rt.warn('pocket settings: group selection unavailable')
-          else rt.warn('omni-ui: model for %s in a group not applied: %s', bot.name, error)
+          rt.warn('omni-ui: model for %s in a group not applied: %s', bot.name, error)
         })
     }
     // Some Sessions moved and some stayed, so no one model is applied to all of them. The
@@ -1200,8 +1165,7 @@ export function install(rt) {
     // took, or, when it is the chat that stayed, nothing unless the record already names that
     // model. A record left naming the CLI would skip the selection when the CLI is served
     // again, and the Sessions moved here would stay off it. Nothing is returned as applied.
-    if (pinned) check()
-    else guard?.check?.()
+    guard?.check?.()
     if (!modelTargetLive(bot) || superseded?.()) return undefined
     if (deferSave) {
       if (staying.size > 0 && staying.has(chat)) {
@@ -1243,7 +1207,7 @@ export function install(rt) {
     bot.appliedModel = ref
     if (effort === undefined) delete bot.appliedEffort
     else bot.appliedEffort = effort
-    await rt.save(pinned || requireSave ? { required: true } : undefined)
+    await rt.save(requireSave ? { required: true } : undefined)
     return staying.size > 0 ? undefined : ref
   }
 
@@ -1354,7 +1318,7 @@ export function install(rt) {
   Object.assign(rt, {
     assembleLlm,
     modelsEpoch: () => catalogEpoch,
-    catalog, cachedCatalog, quietCatalog: run => quiet.run(rt, run), cachedDefault: () => pickDefault(catalogCache.value),
+    catalog, cachedCatalog, cachedDefault: () => pickDefault(catalogCache.value),
     defaultRef, defaultModel, defaultBotModel, defaultEffort, isUsable, resolveModel, checkSolverModel, modelAccess, assertModelAccess, desiredModel, taskAskerState, taskAskerModel, assertNotOffCli, reasoningOf, speedOf, resolveEffort, desiredEffort,
     backgroundModel, cachedBackground: () => pickBackground(catalogCache.value), answersAside: answersAsideRef,
     memoryModel, memoryBackground, quotaUntil,

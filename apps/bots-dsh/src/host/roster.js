@@ -1018,7 +1018,7 @@ export function install(rt) {
     return copy
   }
 
-  // Pocket, Solver identity, and chief/Bot commits take the model-change slot exclusively.
+  // Solver identity and chief/Bot commits take the model-change slot exclusively.
   // Desktop owner picks can still validate concurrently. A nested switchRoute uses its update's slot.
   const modelChanges = new Map()
   const modelChange = new AsyncLocalStorage()
@@ -1027,13 +1027,13 @@ export function install(rt) {
     if (parent?.id === id && parent.active) return run()
     let slot = modelChanges.get(id)
     if (slot === undefined) {
-      slot = { desktop: new Set(), phone: undefined }
+      slot = { desktop: new Set(), exclusive: undefined }
       modelChanges.set(id, slot)
     }
     const waiting = exclusive ? [...slot.desktop] : []
-    if (slot.phone !== undefined) waiting.push(slot.phone)
+    if (slot.exclusive !== undefined) waiting.push(slot.exclusive)
     const { promise, resolve } = Promise.withResolvers()
-    if (exclusive) slot.phone = promise
+    if (exclusive) slot.exclusive = promise
     else slot.desktop.add(promise)
     const scope = { id, active: true }
     try {
@@ -1041,9 +1041,9 @@ export function install(rt) {
       return await modelChange.run(scope, run)
     } finally {
       scope.active = false
-      if (slot.phone === promise) slot.phone = undefined
+      if (slot.exclusive === promise) slot.exclusive = undefined
       slot.desktop.delete(promise)
-      if (slot.phone === undefined && slot.desktop.size === 0) modelChanges.delete(id)
+      if (slot.exclusive === undefined && slot.desktop.size === 0) modelChanges.delete(id)
       resolve()
     }
   }
@@ -1252,14 +1252,11 @@ export function install(rt) {
   }
 
   // `stopReply`: the person agreed to stop a running reply for an agent switch (parts.js).
-  async function updateBotHeld(id, patch, actorId, fromSessionId, { admit, modelEntry, stopReply = false, checkedAvatar } = {}) {
+  async function updateBotHeld(id, patch, actorId, fromSessionId, { admit, stopReply = false, checkedAvatar } = {}) {
     if (['permissionAuto', 'permissionRev', 'autoStamp'].some(key => Object.hasOwn(patch, key))) throw refusal('Only the person turns Auto on, from the Bot\'s permission choice.')
     const bot = rt.botOf(id)
     if (bot === undefined) throw refusal('Unknown Bot')
     const commit = (model, checkOnly = false) => admit?.({ bot, model, checkOnly })
-    if (modelEntry !== undefined && typeof ctx.sessionController?.selectModel !== 'function') {
-      throw new Error('Model selection is unavailable.')
-    }
     const needsChief = actorId !== undefined && (id !== actorId || patch.section !== undefined || patch.sectionId !== undefined)
     const assertActor = () => {
       if (actorId === undefined) return
@@ -1356,8 +1353,7 @@ export function install(rt) {
       return bot
     }
     let modelRef = patch.model === '' ? null : patch.model
-    if (modelEntry !== undefined) modelRef = modelEntry.ref
-    else if (modelRef != null) {
+    if (modelRef != null) {
       try {
         modelRef = await rt.resolveModel(patch.model, { remember: false, keep: bot.model })
       } catch (error) {
@@ -1488,28 +1484,24 @@ export function install(rt) {
     if (patch.permission !== undefined) rt.checkPreset(patch.permission)
     assertActor()
     checkSolverChange()
-    if (modelEntry === undefined) commit(modelRef)
+    commit(modelRef)
     // The model goes first: checked above, applied to the Session now, and only then part of
     // the record. A model selection DSH turns down can still have cleared Auto.
     const markBefore = markOf(bot.model)
     const revBefore = bot.permissionRev
-    let beforeClear = modelEntry === undefined ? undefined : modelFields(bot)
-    // A rejected pinned ref can leave an unmarked Bot's permission revision untouched.
-    const deferEmptyRev = modelEntry !== undefined && bot.permissionAuto === undefined
     const clearsAuto = patch.permission !== undefined || (patch.model !== undefined && (bot.permissionAuto
       ? markOf(String(patch.model)) !== bot.permissionAuto
       : String(patch.model).split('/')[0] !== 'acp-codex'))
-    const autoCleared = clearsAuto && await rt.clearAuto?.(bot, () => {
+    if (clearsAuto) await rt.clearAuto?.(bot, () => {
       assertActor()
       if (admit !== undefined) {
         commit(modelRef)
-        if (modelEntry !== undefined) beforeClear = modelFields(bot)
       }
-    }, !deferEmptyRev)
+    }, true)
     assertActor()
     const advanceModelRev = () => {
       if (!bot.permissionAuto && bot.permissionRev === revBefore
-        && (markOf(bot.model) !== markBefore || (clearsAuto && deferEmptyRev))) rt.movePermissionRev(bot)
+        && markOf(bot.model) !== markBefore) rt.movePermissionRev(bot)
     }
     if (denyTools !== undefined && bot.permissionRev === revBefore) rt.movePermissionRev(bot)
     const modelChanged = patch.model !== undefined || patch.effort !== undefined || patch.speed !== undefined
@@ -1525,12 +1517,6 @@ export function install(rt) {
       }
     }
     switchState.restoreBlocked = restoreBlocked
-    if (modelEntry !== undefined) {
-      if (!autoCleared) commit(modelRef)
-      if (rt.botOf(id) !== bot || !ownsModelFields(bot, beforeClear)) {
-        throw new Error('The Bot changed while clearing Auto.')
-      }
-    }
     const roleBefore = bot.role
     const instructionsBefore = bot.instructions
     let unapplied
@@ -1553,7 +1539,7 @@ export function install(rt) {
         assertActor()
         checkSolverChange()
       }
-      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkBeforeSwitch, needsChief, switchState)
+      if (modelChanged) await switchModel(bot, patch, modelRef, effortId, checkBeforeSwitch, needsChief, switchState)
       try {
         assertActor()
       } catch (error) {
@@ -1670,8 +1656,8 @@ export function install(rt) {
                 const draft = { ...(optimisticModelOf(bot.id, bot) ?? bot) }
                 if (nextName !== undefined) draft.name = nextName
                 applyActorTailFields(draft)
-                if (modelEntry === undefined && !draft.permissionAuto && draft.permissionRev === revBefore
-                  && (markOf(draft.model) !== markBefore || (clearsAuto && deferEmptyRev))) {
+                if (!draft.permissionAuto && draft.permissionRev === revBefore
+                  && markOf(draft.model) !== markBefore) {
                   draft.permissionRev = (Number.isInteger(draft.permissionRev) ? draft.permissionRev : 0) + 1
                 }
                 return draft
@@ -1685,7 +1671,7 @@ export function install(rt) {
                 const extrasChanged = extraDirs !== undefined && extraDirs.join('\n') !== (bot.extraDirs ?? []).join('\n')
                 applyActorTailFields(bot)
                 if (moving || extrasChanged) rt.dropGrantsForBot?.(bot.id)
-                if (modelEntry === undefined) advanceModelRev()
+                advanceModelRev()
               },
             })
             if (nextName !== undefined) {
@@ -1751,7 +1737,7 @@ export function install(rt) {
               if (value === null) delete bot[key]
               else bot[key] = value
             }
-            if (modelEntry === undefined) advanceModelRev()
+            advanceModelRev()
             const toolSettingsChanged = shell !== undefined || denyTools !== undefined
             await rt.save({ required: toolSettingsChanged || admit !== undefined, durable: toolSettingsChanged })
           }
@@ -1870,8 +1856,6 @@ export function install(rt) {
   // If DSH turns the selection down, the record is as it was and the update is refused.
   const MODEL_FIELDS = ['model', 'effort', 'speed', 'previousModel', 'appliedModel', 'appliedEffort']
   const modelFields = bot => Object.fromEntries(MODEL_FIELDS.filter(key => Object.hasOwn(bot, key)).map(key => [key, bot[key]]))
-  const ownsModelFields = (bot, fields) => MODEL_FIELDS.every(key =>
-    Object.hasOwn(bot, key) === Object.hasOwn(fields, key) && bot[key] === fields[key])
   function putModelFields(bot, before) {
     for (const key of MODEL_FIELDS) {
       if (Object.hasOwn(before, key)) bot[key] = before[key]
@@ -2114,7 +2098,7 @@ export function install(rt) {
         const target = prior?.provider && prior?.model ? prior : fallback
         if (!target) continue
         try {
-          await rt.selectSessionModel?.(sessionId, target, undefined,
+          await rt.selectSessionModel?.(sessionId, target,
             moved?.gen === undefined ? undefined : { expectedGen: moved.gen, ...(moved.to ? { expectedCurrent: moved.to } : {}), ...(moved.before ? { expectedBefore: moved.before } : {}) })
         } catch (error) {
           firstError ??= error
@@ -2162,9 +2146,8 @@ export function install(rt) {
     })
   }
 
-  async function switchModel(bot, patch, modelRef, effortId, modelEntry, advanceModelRev, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, confirmedWriteToken: undefined, movedSessions: new Map() }) {
+  async function switchModel(bot, patch, modelRef, effortId, checkSolverChange, deferCommit = false, switchState = { clearedBlocked: undefined, clearedBlockedToken: undefined, modelWriteToken: undefined, confirmedWriteToken: undefined, movedSessions: new Map() }) {
     let before = optimisticModels.has(bot.id) ? { ...optimisticModels.get(bot.id).before } : modelFields(bot)
-    const blockedBefore = bot.blocked
     const choose = (target = bot, note = true, meta) => {
       if (patch.model !== undefined) {
         const useDrafted = note && meta !== undefined
@@ -2193,34 +2176,6 @@ export function install(rt) {
       if (note) switchState.modelWriteToken = bumpModelWrite(bot.id)
     }
     return whilePicking(bot, async () => {
-      if (modelEntry !== undefined) {
-        let selected = false
-        const checkChoice = () => {
-          if (rt.botOf(bot.id) !== bot || (selected ? bot.model !== modelRef
-            : !ownsModelFields(bot, before) || bot.blocked !== blockedBefore)) {
-            throw new Error('The Bot changed during model selection.')
-          }
-          // The live list, before DSH selects anything (#2026).
-          if (!selected && patch.model !== undefined && modelRef != null) {
-            rt.assertOwnToolsModel?.(bot, { next: modelRef, denyTools: bot.denyTools })
-          }
-          if (!selected) checkSolverChange()
-        }
-        try {
-          await rt.applyModel(bot, { force: true, modelEntry, checkChoice, selected: () => {
-            // The store saves the whole team. Publish the pick and its revision
-            // together once the own chat has accepted the route.
-            choose()
-            switchState.confirmedWriteToken = bumpConfirmedModelWrite(bot.id)
-            advanceModelRev()
-            selected = true
-          } })
-        } catch (error) {
-          if (!selected) checkChoice()
-          throw error
-        }
-        return
-      }
       const modelWriteBefore = modelWriteOf(bot.id)
       // The live list, right before the pick is written (#2026).
       if (patch.model !== undefined && modelRef != null) {

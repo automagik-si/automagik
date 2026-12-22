@@ -33,16 +33,6 @@
       "license": "MIT",
       "headCommit": "ae95ce54c1780e495a6772b3d06c4a51d2a16081",
       "recipeBytes": 17712
-    },
-    {
-      "fullName": "automagik-dev/automagik-pocket",
-      "external": true,
-      "name": "Pocket Link",
-      "blurb": "Pair a phone with this computer so Herdr Pocket reaches its agents from anywhere. The mod, its LaunchAgent and its pairing state live in automagik-pocket and are installed by that repo, never by this pack.",
-      "defaultBranch": "dev",
-      "stars": 0,
-      "pushedAt": "",
-      "license": "Apache-2.0"
     }
   ]
 }

@@ -1,14 +1,14 @@
 # automagik.si
 
-RFC 0027, revised by the owner on 2026-11-11: the umbrella home plus Desktop, Mobile,
+RFC 0027, revised by the owner on 2026-11-11: the umbrella home plus Desktop,
 Omni, Genie, Cloud and Mykes pages. Arca's page at `/arca/` is Arca's own, served by Arca's
 Worker: this site links to it and builds no page there. The app's current default Stage theme supplies
 the colours, type and component treatment. Every product screen is a provenance-backed
 capture; brand/font licences are in `assets/brand/LICENSES.md`.
 
 Each block has its own visual: the home's stage with Genie and Omni behind the real app's
-window; a bento of blocks (the app's review view, Pocket on a phone, the octopus, Genie on
-plum, Cloud on the stage); the real Pocket app in its own preview; the three-step wish flow
+window; a bento of blocks (the app's review view, the octopus, Genie on
+plum, Cloud on the stage); the three-step wish flow
 from real captures. Light and dark both follow the visitor's system, and every app picture
 has a dark capture of the same view for the dark theme. Pages show WebP art from `assets/art/`, built at 1x and 2x
 by `scripts/build-art.mjs` from Automagik's own art and crops of the captures, each recorded
@@ -154,13 +154,13 @@ and `landing.test.mjs` pins them. Never edit a copy: a change is asked of the pi
 author and arrives as a new issue, which is a file swap with new digests.
 
 - **What it shows**, top to bottom: where you are (Automagik, with its lockup and line),
-  with Desktop and Mobile right under it; then Products: Arca by its own logo, and Omni,
+  with Desktop right under it; then Products: Arca by its own logo, and Omni,
   Genie and Mykes, each as its word in the lettering with no mark, "Coming soon." under
   Mykes; Support and Close. No pet, no Genie head, and the triskle beside nothing but
   Automagik.
 - **The host is Automagik** (the package's own rule for this case): Automagik appears once,
   as the "You are here" block, never again lower down. So the piece's Automagik row is left
-  out, its Desktop and Mobile buttons move into the top block, and Arca, which the piece
+  out, its Desktop button moves into the top block, and Arca, which the piece
   has in the top block on Arca's site, is the first row of Products, by its logo
   (`arca-logo-b.svg`, written into the page so it takes the text colour). The two style
   rules this needs are in the piece's own `family.css`.
@@ -397,8 +397,7 @@ drawer the same way at 1440, 390 and 320 px: the button at the window's edge wit
 lines in this ground's colours, the logo clear of it; a click, Enter or Space opens it, and
 it pushes the page aside without widening the window; the page behind is inert and only the
 drawer is offered to assistive technology; the lockup, shown once, and the three words are
-the files for this ground, at one letter size, and no other picture is fetched; Desktop and
-Mobile stand in the top block under its link; Arca is the first product, by its logo, with
+the files for this ground, at one letter size, and no other picture is fetched; Desktop stands in the top block under its link; Arca is the first product, by its logo, with
 its line in the names' column; Tab stays inside;
 Escape, Close, a press beside it or on the button shut it and the focus returns to the
 button; a product goes to its page, and a place on the page being read shuts the drawer
@@ -420,23 +419,18 @@ an AI model or live chat. Set `LANDING_CHROME` to an installed matching Chrome/h
 binary; install the declared Bot harness/dependencies and the desktop runtime's pinned
 pnpm first. The app screens come from `capture/capture.mjs --run` (the Northwind scenario,
 each view in light and dark; `LANDING_FIXTURE_BASE` names a scratch folder other than
-`/tmp`). The Pocket
-screens come from `capture/pocket/PocketDemoShotsTest.kt`, run in a scratch copy of Pocket
-(steps in `assets/CAPTURES.md`), never inside `apps/pocket`.
+`/tmp`).
 
 ## Downloads and hosting
 
-Desktop uses the repository's release aliases. Mobile links directly to the APK named by
-Pocket's rolling release manifest. Its verified URL/digest/date are in `assets/releases.json`;
-refresh from that manifest before publishing. Windows and iPhone are soon text without links.
+Desktop uses the repository's release aliases.
 
 ### The download hook
 
 The home's hero has one action: a tray of platforms (`getHook` in `scripts/build-pages.mjs`,
-from the one `platforms` table). The Desktop and Mobile pages open with the same tray for
-their own platforms. Mac, Linux and Android are live: each is a button that opens that
-platform's sheet through the browser's popover, with no script. Windows and iPhone say Soon
-and are labels: not a link, not a button, and no file is named for them. A platform moves
+from the one `platforms` table). The Desktop page opens with the same tray for
+its platforms. Mac and Linux are live: each is a button that opens that
+platform's sheet through the browser's popover, with no script. Windows has a Soon label without a download link. A platform moves
 from soon to live in `platforms`, with a real file, and never before that file exists.
 
 A sheet says what you get, the exact file, what it needs, how to install it, and carries one

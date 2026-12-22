@@ -22,7 +22,6 @@ import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { Context } from '@deepseek-ai/cordis'
 import * as approvals from '../src/host/approvals.js'
-import { DshChatSource } from '../src/host/pocket-chat.js'
 
 const FULL = 'danger-full-access'
 const WRITE = 'workspace-write'
@@ -177,7 +176,7 @@ async function world(t, model = 'deepseek/v4') {
   const pre = w.ctx.listeners.get('tools/pre-execute').filter(listener => listener.name === '').at(-1)
   const request = () => ({ agent: exec.agent, toolName: 'bash', callId: exec.callId, reason: `escalate sandbox to ${FULL}: needed` })
   // The team's approval/request listeners as cordis runs them: all are prepended, so the newest runs first (Auto's judge, then
-  // approvals.js; Pocket's is not installed here). `last` stands for DSH's own dialog: the person.
+  // approvals.js). `last` stands for DSH's own dialog: the person.
   const approve = (req, last = () => 'person') => {
     const hooks = [...w.ctx.listeners.get('approval/request')].reverse()
     const step = i => () => (i < hooks.length ? hooks[i](req, step(i + 1)) : last())
@@ -551,25 +550,18 @@ for (const [name, decide, judged] of [
   ['an ask', () => Promise.resolve(undefined), undefined],
   ['no judging', () => undefined, undefined],
   ['a judge that fails', () => Promise.reject(new Error('x')), undefined],
-]) test(`Pocket and the computer's card see only what the judge passes on: ${name}`, async () => {
+]) test(`the computer's card sees only what the judge passes on: ${name}`, async () => {
   const ctx = new Context()
-  const phone = []
   const rt = { ctx, groupOwners: new Map(), chatOwners: new Map([['x', 'ada']]), state: { tasks: {} }, botOf: id => (id === 'ada' ? { id: 'ada' } : undefined), noteApproval() {}, callDetail: () => ({}), autoDecide: decide }
   approvals.install(rt)
-  const source = new DshChatSource({ adapter: { prompt() {}, cancel() {} }, bots: async () => [], writable: true, chatOwner: id => rt.chatOwners.get(id) })
-  source.entries.set('ada', { botId: 'ada', sessionId: 'x', gone: false, cursor: 0, scope: { turn: 1, calls: new Map() }, rows: [], listeners: new Set([event => phone.push(event)]) })
-  // In the order createRuntime installs them: approvals.js, Pocket's race (pocket-chat.js install), then the judge.
-  ctx.on('approval/request', (request, next) => source.raceApproval(request, next), { prepend: true })
   installAhead(rt)
   let cards = -1
   const outcome = await ctx.waterfall('approval/request', { agent: { id: 'x', session: { id: 'x' } }, toolName: 'acp_tool', callId: 'x', reason: 'x', signal: new AbortController().signal }, () => { cards = rt.approvalsView().length; return 'person' })
   if (judged) {
     assert.equal(outcome, judged)
-    assert.deepEqual(phone, [])
     assert.equal(cards, -1)
   } else {
     assert.equal(outcome, 'person')
-    assert.equal(phone[0]?.row?.answerable, true)
     assert.equal(cards, 1)
   }
   assert.deepEqual(rt.approvalsView(), [])
