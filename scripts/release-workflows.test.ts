@@ -57,7 +57,7 @@ function fakeGh(options: { feeds?: string[]; assets?: string[]; missing?: boolea
   const script = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    `echo "$*" >> "${log}"`,
+    `echo "\${*//$'\\n'/ }" >> "${log}"`,
     'case "$*" in',
     '  *"release view v9.9.9"*)',
     options.missing || options.failView ? `    echo ${JSON.stringify(options.failView ?? 'release not found')} >&2; exit 1` : '    :',
@@ -100,6 +100,8 @@ const linuxBuilt = { name: 'Release / Desktop / Build (linux)', conclusion: 'suc
 const macUntaken = { name: 'Release / Desktop / Build (mac)', conclusion: 'cancelled', steps: [] };
 const macFailed = { ...macUntaken, conclusion: 'failure', steps };
 const macStopped = { ...macUntaken, steps };
+const linuxFailed = { ...linuxBuilt, conclusion: 'failure' };
+const windowsUntaken = { ...macUntaken, name: 'Release / Desktop / Build (windows)' };
 const inRun = { GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1' };
 
 // A job's `if`, answered for given results. The ones tested here use only operators JavaScript shares.
@@ -137,7 +139,7 @@ describe('the desktop publish refusing a second feed', () => {
     expect(publish.indexOf('latest(-mac|-linux)')).toBeLessThan(publish.indexOf('gh release upload'));
     const step = lines.findIndex(line => line.trim() === '- name: Add the builds to the release');
     expect(lines.slice(step, step + 8).map(line => line.trim())).toContain('REPLACE: ${{ inputs.replace }}');
-    expect(parsed.jobs.release.concurrency).toEqual({ group: 'desktop-publish-${{ needs.version.outputs.version }}', 'cancel-in-progress': false });
+    expect(parsed.jobs.release.concurrency).toEqual({ group: 'desktop-publish', queue: 'max', 'cancel-in-progress': false });
     expect(parsed.on.workflow_call.inputs.replace.default).toBe(false);
     expect(parsed.on.workflow_dispatch.inputs.replace.default).toBe(false);
   });
@@ -231,6 +233,12 @@ describe('the desktop publish marking the release Latest', () => {
     }
   });
 
+  test('an unreadable Latest creates no release', () => {
+    const { status, calls } = published({ missing: true, failLatest: 1 });
+    expect(status).not.toBe(0);
+    expect(calls.some(call => call.startsWith('release create'))).toBe(false);
+  });
+
   test('a prerelease is never Latest', () => {
     const { calls } = published({ assets: [] }, { PRERELEASE: 'true' });
     expect(calls.at(-1)).toBe('release edit v9.9.9 --prerelease --repo owner/repo');
@@ -260,14 +268,16 @@ describe('repeating a build no runner took', () => {
     `workflow run desktop-build.yml --repo owner/repo --ref dev -f ref=v9.9.9 -f publish=true -f replace=false -f prerelease=false -f attempt=${attempt}`;
 
   test('only after an automatic retry whose build did not succeed', () => {
-    const runs = ({ attempt = 1, build = 'cancelled', release = 'failure', publish = true, cancelled = false } = {}) =>
-      jobRuns(job.if, { cancelled, inputs: { attempt, publish }, needs: { version: { result: 'success' }, build: { result: build }, release: { result: release } } });
+    const runs = ({ attempt = 1, build = 'cancelled', release = 'failure', publish = true, replace = false, windows = false, cancelled = false } = {}) =>
+      jobRuns(job.if, { cancelled, inputs: { attempt, publish, replace, windows }, needs: { version: { result: 'success' }, build: { result: build }, release: { result: release } } });
     expect(runs()).toBe(true);
     expect(runs({ attempt: 0 })).toBe(false); // A person's dispatch, or release.yml's own call.
     expect(runs({ build: 'failure' })).toBe(true); // The step reads the jobs to tell why.
     expect(runs({ build: 'success' })).toBe(false);
     expect(runs({ release: 'success' })).toBe(false);
     expect(runs({ publish: false })).toBe(false);
+    expect(runs({ replace: true })).toBe(false); // By hand only: the next attempt would drop them.
+    expect(runs({ windows: true })).toBe(false);
     expect(runs({ cancelled: true })).toBe(false);
     for (const trigger of ['workflow_call', 'workflow_dispatch']) expect(parsed.on[trigger].inputs.attempt.default).toBe(0);
   });
@@ -284,7 +294,8 @@ describe('repeating a build no runner took', () => {
   });
 
   test('a build that ran is not repeated, whatever it ended as; unreadable jobs fail', () => {
-    for (const [jobs, status] of [[[linuxBuilt, macFailed], 0], [[linuxBuilt, macStopped], 0], [undefined, 1]] as const) {
+    for (const [jobs, status] of [[[linuxBuilt, macFailed], 0], [[linuxBuilt, macStopped], 0], [[linuxFailed, macUntaken], 0],
+      [[linuxBuilt, { ...macUntaken, conclusion: 'skipped' }], 0], [[linuxBuilt, macFailed, windowsUntaken], 0], [undefined, 1]] as const) {
       const gh = fakeGh({ feeds: [], jobs: jobs as object[] | undefined });
       try {
         const run = gh.run(repeat, { ATTEMPT: '1', ...inRun });
@@ -321,6 +332,16 @@ describe('repeating a build no runner took', () => {
       expect(last.calls()).toHaveLength(1);
     } finally {
       last.cleanup();
+    }
+  });
+
+  test('a prerelease stays one', () => {
+    const gh = fakeGh({ feeds: [], jobs: [linuxBuilt, macUntaken] });
+    try {
+      expect(gh.run(repeat, { ATTEMPT: '1', PRERELEASE: 'true', ...inRun }).status).toBe(0);
+      expect(gh.calls().at(-1)).toContain('-f prerelease=true -f attempt=2');
+    } finally {
+      gh.cleanup();
     }
   });
 
@@ -435,6 +456,8 @@ describe('the desktop publish retry', () => {
       expect(run.status).toBe(0);
       expect(gh.calls().at(-1)).toBe(dispatch);
       expect(run.out).toContain('dispatched desktop-build.yml for v9.9.9');
+      expect(gh.run(retry, { PRERELEASE: 'true' }).status).toBe(0);
+      expect(gh.calls().at(-1)).toContain('-f prerelease=true -f attempt=1');
     } finally {
       gh.cleanup();
     }

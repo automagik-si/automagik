@@ -17,7 +17,7 @@ name: Desktop build
 # already is: release.yml cuts it without that. release.yml dispatches a failed build again with
 # attempt=1. From there, a build no runner took is dispatched again after 1 and 2 hours and then
 # every 4, eight attempts over about a day, and the last one fails saying what to run. Add
-# --field attempt=1 to a dispatch by hand for the same.
+# --field attempt=1 to a dispatch by hand for the same; one with replace or windows is not repeated.
 #
 # macOS signing and notarization are optional: with the MAC_CSC_LINK and
 # MAC_CSC_KEY_PASSWORD secrets (the Developer ID Application certificate as a base64 .p12)
@@ -408,10 +408,12 @@ jobs:
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 15
-    # One publish at a time per version: the guard below reads the release, so a second run that
-    # starts after the first must see its feed and refuse it.
+    # One publish at a time, whatever the version: the guard below reads the release, so a second run
+    # that starts after the first must see its feed and refuse it, and two versions that publish
+    # together must not both read the old Latest. Every waiting one gets its turn (queue: max).
     concurrency:
-      group: desktop-publish-${{ needs.version.outputs.version }}
+      group: desktop-publish
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: write
@@ -600,12 +602,12 @@ jobs:
           fi
 
   # GitHub gives up on a job no runner takes after about 15 minutes, and a shortage of Mac runners
-  # can last most of a day. A build that ran and failed is not repeated: it would fail again. The
-  # jobs of this run tell the two apart; the wait holds one Linux runner, never a Mac.
+  # can last most of a day. When a Mac or Linux build ran and failed, nothing is repeated: it would
+  # fail again. This run's jobs tell the two apart; the wait holds one Linux runner, never a Mac.
   repeat:
     name: Repeat a build no runner took
     needs: [version, build, release]
-    if: ${{ !cancelled() && inputs.attempt > 0 && inputs.publish != false && needs.version.result == 'success' && needs.build.result != 'success' && needs.release.result != 'success' }}
+    if: ${{ !cancelled() && inputs.attempt > 0 && inputs.publish != false && !inputs.replace && !inputs.windows && needs.version.result == 'success' && needs.build.result != 'success' && needs.release.result != 'success' }}
     runs-on: >-
       ${{
         (
@@ -643,8 +645,10 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${VERSION}"
+          # Empty unless a Mac or Linux build got no runner and neither ran without succeeding.
           untaken=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
-            --jq '.jobs[] | select((.name | contains("Build (")) and .conclusion == "cancelled" and (.steps | length) == 0) | .name')
+            --jq '[.jobs[] | select((.name | test("Build \\((mac|linux)\\)$")) and .conclusion != "success")]
+              | if all(.[]; .conclusion == "cancelled" and (.steps | length) == 0) then .[].name else empty end')
           if [[ -z "${untaken}" ]]; then
             echo "::warning ::a build of ${tag} ran and did not succeed; it is not repeated"
             exit 0
