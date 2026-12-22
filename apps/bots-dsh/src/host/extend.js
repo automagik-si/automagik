@@ -347,9 +347,10 @@ export function install(rt) {
       return rt.botOf?.(botId) === undefined ? undefined : botId
     },
     // What an ACP agent is told in an external run Session, as { botId, instructions }. The text
-    // comes from the declarations checked here, and is sent only if the hooks, what they declare,
-    // the Bot and the team are still the same once it is read. An owner that cannot be read, two
-    // texts, or a text that is not one sends nothing. The text and a hook's error are never logged.
+    // is read once, from the declarations checked here, and is sent only if the hooks, the Bot and
+    // label they name, the Bot's record, name and role, and the team are still the same after it.
+    // An owner that cannot be read, two texts, or a text that is not one sends nothing. The text
+    // and a hook's error are never logged.
     sessionInstructions(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return undefined
       const revision = sessionOwnersRevision
@@ -358,11 +359,14 @@ export function install(rt) {
       const { botId } = owners[0]
       const bot = rt.botOf?.(botId)
       if (bot === undefined || owners.some(owner => owner.botId !== botId)) return undefined
+      // The team edits a Bot in place, so its record alone does not show a new name or role.
+      const { name, role } = bot
       const unchanged = () => {
         const again = readSessionOwners(sessionId)
         return again?.length === owners.length
           && owners.every(({ hook, label }, i) => again[i].hook === hook && again[i].botId === botId && again[i].label === label)
-          && rt.teamCurrent?.() === true && rt.botOf(botId) === bot && sessionOwnersRevision === revision
+          && rt.teamCurrent?.() === true && rt.botOf(botId) === bot && bot.name === name && bot.role === role
+          && sessionOwnersRevision === revision
       }
       if (!unchanged()) return undefined
       const found = []

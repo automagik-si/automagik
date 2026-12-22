@@ -1,7 +1,11 @@
 // #2643: the identity an ACP agent gets in a Session another plugin runs for a Bot (an Omni
 // thread, an Answer Mode child). Every Bot, Session and text here is made up.
 import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { createRuntime } from '../index.js'
 import { install as installExtend } from '../src/host/extend.js'
 import { install as installPrompt } from '../src/host/prompt.js'
 import { fakeContext } from './fake-ctx.js'
@@ -107,11 +111,22 @@ test('an unknown, unreadable or disputed owner sends no identity', t => {
     add(h)
     assert.equal(h.read('thread-1'), undefined, name)
   }
-  // An owner that names another Bot after its first answer.
-  const h = host(t)
-  let named = 'ada'
-  h.rt.hooks.sessionOwner(() => { const botId = named; named = 'bia'; return { botId, ...text } })
-  assert.equal(h.read('thread-1'), undefined)
+})
+
+test('a refusal known before the text is read never reads it', t => {
+  // Whether the team is current, the Bot the owner names after its first answer, and the reads.
+  for (const [current, later, expected] of [[true, 'ada', 1], [false, 'ada', 0], [true, 'bia', 0]]) {
+    const h = host(t)
+    h.rt.teamCurrent = () => current
+    let botId = 'ada', reads = 0
+    h.rt.hooks.sessionOwner(() => {
+      const owner = { botId, get instructions() { reads += 1; return THREAD } }
+      botId = later
+      return owner
+    })
+    assert.equal(h.read('thread-1')?.instructions, expected ? THREAD : undefined, `${current} ${later}`)
+    assert.equal(reads, expected, `${current} ${later}`)
+  }
 })
 
 // Each case changes one thing while the identity is being resolved. `change` runs once, when the
@@ -125,6 +140,8 @@ test('a text is sent only if its hook, the registrations, the Bot and the team s
     'the owner has another label': ({ owner }) => { owner.label = 'Other' },
     'the Bot is removed': ({ h }) => h.bots.delete('ada'),
     'the Bot is replaced': ({ h }) => h.bots.set('ada', { ...h.bots.get('ada'), name: 'Ada Two' }),
+    'the Bot is renamed in place': ({ h }) => { h.bots.get('ada').name = 'Ada Two' },
+    'the Bot gets another role in place': ({ h }) => { h.bots.get('ada').role = 'Writer' },
     'the team is no longer current': ({ h }) => { h.rt.teamCurrent = () => false },
   }
   const asks = { identity: h => h.read('thread-1'), runtime: h => h.rt.extended.sessionInstructions('thread-1') }
@@ -148,6 +165,50 @@ test('a text is sent only if its hook, the registrations, the Bot and the team s
     for (const [name, change] of Object.entries(cases)) if (resolve(ask, change) !== undefined) sent.push(`${asked}: ${name}`)
   }
   assert.deepEqual(sent, [])
+})
+
+test('a Session the team host comes to know while the text is read gets no external identity', t => {
+  const known = {
+    'a chat': rt => { rt.selfOf = () => 'ada' },
+    'a live task': rt => rt.taskOwners.set('thread-1', { botId: 'ada' }),
+    'a saved task': rt => { rt.state.tasks['thread-1'] = { from: 'ada' } },
+    'an earlier part': rt => rt.pastOwners.set('thread-1', { botId: 'ada' }),
+    'a schedule': rt => { rt.scheduledNativeOwner = () => 'ada' },
+    'a group': rt => { rt.roomOf = () => ({ id: 'room' }) },
+  }
+  const resolve = change => {
+    const h = host(t)
+    h.own('thread-1', { botId: 'ada', get instructions() { change(h.rt); return THREAD } })
+    return h.read('thread-1')?.instructions
+  }
+  assert.equal(resolve(rt => rt.taskOwners.set('other', { botId: 'ada' })), THREAD, 'another Session changes nothing')
+  assert.deepEqual(Object.keys(known).filter(name => resolve(known[name]) !== undefined), [])
+})
+
+test('with the real team store, an unrelated save does not stop the text', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'external-identity-'))
+  const file = join(home, 'state.json')
+  writeFileSync(file, JSON.stringify({ version: 2, revision: 1, mainBotIds: ['ada'],
+    bots: { ada: { id: 'ada', name: 'Ada', role: 'Reviewer', sessionId: 'ada' } } }))
+  let read
+  const ctx = fakeContext({ services: { acpAgents: { botIdentity(fn) { read = fn; return () => {} } } } })
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
+  const rt = createRuntime(ctx, { home })
+  await rt.load()
+  let saved, during = () => {}
+  rt.hooks.sessionOwner(id => (id === 'thread-1'
+    ? { botId: 'ada', get instructions() { during(); return THREAD } } : undefined))
+  const sent = () => { const { name, role, instructions } = read('thread-1') ?? {}; return [name, role, instructions] }
+  assert.deepEqual(sent(), ['Ada', 'Reviewer', THREAD])
+  during = () => { rt.state.prefs.sample = 'unrelated'; saved = rt.save() }
+  assert.deepEqual(sent(), ['Ada', 'Reviewer', THREAD], 'saved while the text is read')
+  during = () => {}
+  await saved
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).prefs.sample, 'unrelated')
+  assert.deepEqual(sent(), ['Ada', 'Reviewer', THREAD], 'saved before the text is read')
+  during = () => { rt.botOf('ada').role = 'Writer' }
+  assert.deepEqual(sent(), [undefined, undefined, undefined], 'the stored Bot is edited in place')
+  assert.deepEqual(sent(), ['Ada', 'Writer', THREAD])
 })
 
 test('two hooks that take turns for one Bot send neither text', t => {

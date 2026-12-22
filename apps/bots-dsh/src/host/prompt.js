@@ -48,16 +48,20 @@ export function install(rt) {
   // default.
   const roleToolsInDsh = (bot, sessionId) =>
     rt.taskOwners?.has(sessionId) !== true && (bot.kind === 'genie' || rt.isBotSession?.(sessionId) === true)
+  const hostKnows = (sessionId) => {
+    const { direct, self, taskOwner, scheduledOwner, past } = sessionOwnerClaims(rt, sessionId)
+    return [direct, self, taskOwner, scheduledOwner, past].some(claim => claim !== undefined)
+      || rt.taskOwners?.has(sessionId) === true || rt.roomOf?.(sessionId) !== undefined
+  }
   // A Session another plugin runs for a Bot (an Omni thread, an Answer Mode child): ACP agents read
   // no system prompt section, so its owner's text reaches them here (#2643). Never a Session this
   // host knows as a Bot's, a task's, a schedule's or a group's. It opens no tool: the agent's own
   // tools stay blocked, and no folder, role, speed or DSH tool request goes with it.
   const externalIdentity = (sessionId) => {
-    const { direct, self, taskOwner, scheduledOwner, past } = sessionOwnerClaims(rt, sessionId)
-    if ([direct, self, taskOwner, scheduledOwner, past].some(claim => claim !== undefined)
-      || rt.taskOwners?.has(sessionId) || rt.roomOf?.(sessionId) !== undefined) return undefined
+    if (hostKnows(sessionId)) return undefined
     const given = rt.extended?.sessionInstructions?.(sessionId)
-    const bot = given === undefined ? undefined : rt.botOf(given.botId)
+    // Asked again: the other plugin's code just ran, and the host may know the Session now.
+    const bot = given === undefined || hostKnows(sessionId) ? undefined : rt.botOf(given.botId)
     if (bot === undefined) return undefined
     return {
       name: bot.name, role: bot.role, instructions: given.instructions,
