@@ -224,6 +224,8 @@ The latest release comes from the GitHub API, never a hardcoded version:
 gh api repos/automagik-si/automagik/releases/latest --jq .tag_name
 ```
 
+A new full release becomes the latest once its desktop downloads are on it, not when it is cut.
+
 `--to <tag>` (with or without the `v`) overrides it. A prerelease target is refused.
 
 ### 2. Verify the release before touching the host
