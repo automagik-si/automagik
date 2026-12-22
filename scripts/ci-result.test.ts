@@ -54,7 +54,7 @@ describe('the CI workflow', () => {
     expect(ci.on.pull_request === null || ci.on.pull_request === '').toBe(true);
     expect(ci.on.push.branches).toEqual(['dev', 'main']);
     expect(ci.concurrency).toEqual({
-      group: 'ci-${{ github.ref }}',
+      group: "ci-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}",
       'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     });
   });
@@ -142,6 +142,27 @@ describe('the CI result job', () => {
       expect(result.status).toBe(event === 'pull_request' ? 0 : 1);
       expect(result.stdout).toContain('| boot | skipped |');
       if (event !== 'pull_request') expect(result.stdout).toMatch(/::error::.*boot \(skipped\)/);
+    });
+  }
+
+  const MAC_ONLY = Object.keys(GATED).filter((id) => String(ci.jobs[id]['runs-on']).startsWith('macos'));
+  test('every Mac-only job has an area of its own', () => {
+    expect(MAC_ONLY).toHaveLength(4);
+    expect(new Set(MAC_ONLY.map((id) => GATED[id])).size).toBe(4);
+  });
+
+  for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch', 'merge_group']) {
+    test.each(MAC_ONLY)(`accepts a skip of unchanged %s only on a pull request or push (event: ${event})`, (id) => {
+      const needs = Object.fromEntries(JOBS.map((job) => [job, { result: 'success' }]));
+      const skip = (output: string) => runResult(event, {
+        ...needs,
+        changes: { result: 'success', outputs: { [GATED[id]]: output } },
+        [id]: { result: 'skipped' },
+      });
+      expect(skip('false').status).toBe(event === 'pull_request' || event === 'push' ? 0 : 1);
+      const changed = skip('true');
+      expect(changed.status).toBe(1);
+      expect(changed.stdout).toContain(`${id} (skipped)`);
     });
   }
 
