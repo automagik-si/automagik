@@ -323,14 +323,17 @@ provisioning stop, Studio requires its reviewed callback and public JWKS,
 and device login awaits its separate grant delivery. [Local P1a evidence](docs/brain-p1a-evidence.md)
 
 The pages live in `pages/` and follow [PAGES-CONTRACT.md](PAGES-CONTRACT.md):
-`sign-in.html`, `consent.html`, `device.html`, `signed-in.html`, one stylesheet (`id.css`), one script (`id.js`) and
+`sign-in.html`, `consent.html`, `device.html`, `signed-in.html`, one stylesheet (`id.css`), one script (`id.js`), the
+pages' words in the other two languages (`i18n.js`) and
 `assets/` (fonts, wordmark, Genie and Omni face artwork, the app icon and licences).
 They are plain files with no build step; nothing is loaded from another origin,
 and a meta Content-Security-Policy allows same-origin files only. Passkey is the
 main action. When enabled, WhatsApp lets the person send the prefilled message
 from a link or QR code; the sign-in page has no phone-number or code-entry fields
 (only the device page has one field, for the code a terminal shows). Copy
-is English only, in one table in `id.js`.
+is written in English and shown in English, Brazilian Portuguese or Latin American
+Spanish: `i18n.js` holds the translations under the English phrase itself, and a test
+fails when a phrase lacks one.
 
 The Worker serves a page only at `/sign-in`, `/consent`, `/device` and `/signed-in`, with
 `cache-control: no-store`. Any direct `.html` path answers 404, so there is one

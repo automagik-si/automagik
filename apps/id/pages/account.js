@@ -1,6 +1,7 @@
 'use strict';
 
 (() => {
+  const { t, speak, locale: pageLocale } = window.idWords;
   const byId = id => document.getElementById(id);
   const card = byId('card');
   const name = byId('account-name');
@@ -27,17 +28,17 @@
   const allowedTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
   const maxBytes = 256 * 1024;
   const maxInputBytes = 25 * 1024 * 1024;
-  const invalidPhoto = 'Choose a valid PNG, JPEG or WebP image.';
-  const largePhoto = 'Choose a photo no larger than 256 KiB.';
-  const endedMessage = 'Your session ended. Sign in again.';
-  const switchedMessage = 'That passkey is for another account. You’re signed in to it now.';
-  const confirmSpeech = 'Quick check first: use a passkey you already have.';
-  const googleOld = 'Sign in again before adding a passkey.';
-  const phases = {
-    confirming: ['Waiting for your passkey…', 'Follow the prompt on your device.'],
-    creating: ['Follow the prompt…', 'Follow the prompt to save your new passkey.'],
-    saving: ['Saving…', 'Checking…'],
-  };
+  const invalidPhoto = () => t('Choose a valid PNG, JPEG or WebP image.');
+  const largePhoto = () => t('Choose a photo no larger than 256 KiB.');
+  const endedMessage = () => t('Your session ended. Sign in again.');
+  const switchedMessage = () => t('That passkey is for another account. You’re signed in to it now.');
+  const confirmSpeech = () => t('Quick check first: use a passkey you already have.');
+  const googleOld = () => t('Sign in again before adding a passkey.');
+  const phases = mode => ({
+    confirming: [t('Waiting for your passkey…'), t('Follow the prompt on your device.')],
+    creating: [t('Follow the prompt…'), t('Follow the prompt to save your new passkey.')],
+    saving: [t('Saving…'), t('Checking…')],
+  })[mode];
   const supported = window.isSecureContext && typeof window.PublicKeyCredential === 'function' &&
     typeof navigator.credentials?.get === 'function' && typeof navigator.credentials?.create === 'function';
   let generation = 0;
@@ -45,8 +46,16 @@
   let photoTimer;
   let picture = null;
   let language = null;
+  let person = '';
   let busy = false;
   let waiting = false;
+
+  function personName(given) {
+    person = given;
+    const display = given || t('Automagik user');
+    name.textContent = display;
+    monogram.textContent = Array.from(display)[0].toLocaleUpperCase();
+  }
 
   function safePath(value) {
     const origin = window.location.origin;
@@ -93,7 +102,7 @@
     } else {
       fallback();
     }
-    choose.textContent = picture ? 'Change photo' : 'Choose photo';
+    choose.textContent = picture ? t('Change photo') : t('Choose photo');
     remove.hidden = !picture;
     controls();
   }
@@ -106,7 +115,8 @@
     language = locale && languageName(locale) ? locale : null;
     for (const choice of choices) choice.setAttribute('aria-pressed', String(choice.dataset.locale === (language ?? '')));
     const meaning = detected && languageName(detected);
-    byId('language-auto').textContent = meaning ? `Automatic (${meaning})` : 'Automatic';
+    byId('language-auto').textContent = meaning
+      ? t('Automatic ({language})', { language: meaning }) : t('Automatic');
   }
 
   async function call(path, options) {
@@ -183,16 +193,17 @@
     return Number.isFinite(age) ? age >= 0 && age < 300000 - margin : null;
   }
 
-  function passkeyDate(value) {
+  function passkeyDate(value, language = 'en') {
     if (typeof value !== 'string' && typeof value !== 'number') return '';
     const date = new Date(value);
     if (!Number.isFinite(+date)) return '';
-    const parts = new Intl.DateTimeFormat('en', {
+    const parts = new Intl.DateTimeFormat(language, {
       day: 'numeric', month: 'short', year: 'numeric',
     }).formatToParts(date);
     return ['day', 'month', 'year'].map(type => parts.find(part => part.type === type).value).join(' ');
   }
 
+  // Stored with the passkey, so always in English; `passkeyLabel` shows it.
   function passkeyName(attachment, agent) {
     if (attachment === 'cross-platform') return 'Security key or phone';
     const browser = /Edg(?:A|iOS)?\//.test(agent) ? 'Edge'
@@ -206,6 +217,14 @@
       : /Windows/.test(agent) ? 'Windows'
       : /Linux/.test(agent) ? 'Linux' : '';
     return browser && platform ? `${browser} on ${platform}` : undefined;
+  }
+
+  // A name this page gave is shown in the page's language, anything else as it is.
+  function passkeyLabel(name) {
+    if (typeof name !== 'string' || !name) return t('Passkey');
+    if (name === passkeyName('cross-platform')) return t('Security key or phone');
+    const [, browser, platform] = /^(Edge|Firefox|Chrome|Safari) on (iPhone|iPad|Android|Mac|Windows|Linux)$/.exec(name) || [];
+    return browser ? t('{browser} on {platform}', { browser, platform }) : name;
   }
 
   function say(text, mood, tone) {
@@ -279,7 +298,7 @@
         end = node('button', 'key-plus');
         end.id = 'key-plus';
         end.type = 'button';
-        end.setAttribute('aria-label', 'Add a passkey');
+        end.setAttribute('aria-label', t('Add a passkey'));
         const plus = node('span', '', '+');
         plus.setAttribute('aria-hidden', 'true');
         end.append(plus);
@@ -301,14 +320,14 @@
     tick.append(keyIcon.cloneNode(true));
     const detail = node('div', 'ask');
     const label = node('div', 'key-name');
-    label.append(node('strong', '', typeof key.name === 'string' && key.name ? key.name : 'Passkey'));
-    if (account.newIds.has(key.id)) label.append(node('span', 'new-key', 'New'));
+    label.append(node('strong', '', passkeyLabel(key.name)));
+    if (account.newIds.has(key.id)) label.append(node('span', 'new-key', t('New')));
     const description = node('span');
     const dot = node('i', key.backedUp ? 'key-status synced' : 'key-status');
     dot.setAttribute('aria-hidden', 'true');
-    description.append(dot, key.backedUp ? 'Synced' : 'On one device');
-    const date = passkeyDate(key.createdAt);
-    if (date) description.append(' ', node('i', 'key-date', `· Added ${date}`));
+    description.append(dot, key.backedUp ? t('Synced') : t('On one device'));
+    const date = passkeyDate(key.createdAt, pageLocale());
+    if (date) description.append(' ', node('i', 'key-date', t('· Added {date}', { date })));
     detail.append(label, description);
     row.append(tick, detail);
     return row;
@@ -333,12 +352,13 @@
     else keys.removeAttribute('aria-hidden');
     keys.hidden = !loading && !rows?.length;
     keySky.hidden = !rows;
-    byId('keys-count').textContent = rows ? `${rows.length} ${rows.length === 1 ? 'passkey' : 'passkeys'}` : '';
+    byId('keys-count').textContent = !rows ? ''
+      : rows.length === 1 ? t('{count} passkey', { count: 1 }) : t('{count} passkeys', { count: rows.length });
     byId('ways-callout').hidden = rows?.length !== 1;
     if (rows?.length === 1) {
       byId('ways-warning').textContent = rows[0].backedUp
-        ? 'It’s synced to your other devices. Add a backup somewhere else in case you lose access to your password manager.'
-        : 'It lives on one device. If that device is lost or reset, you can’t sign in. Add a backup on another device.';
+        ? t('It’s synced to your other devices. Add a backup somewhere else in case you lose access to your password manager.')
+        : t('It lives on one device. If that device is lost or reset, you can’t sign in. Add a backup on another device.');
     }
     if (loading) {
       const placeholder = node('li', 'key-skeleton');
@@ -354,40 +374,40 @@
   function renderWays(account) {
     const { rows, loading, mode, cooldown, feedback, session } = account;
     const confirm = mode === 'confirm';
-    const phase = phases[mode];
+    const phase = phases(mode);
     const available = canAdd(account);
     const count = loading ? undefined : rows?.length;
     // Only the zero-key Google exception changes the shape of a populated chart without changing rows.
     if (count < 3 && !!byId('key-plus') !== available) chart(count, available, false);
     const googleStale = supported && !loading && googleFirst(account) && !available;
     const method = session.signInMethod;
-    const empty = method === 'google' ? 'No passkeys yet. You sign in with Google.'
-      : method === 'whatsapp' ? 'No passkeys yet. You sign in with WhatsApp.' : 'No passkeys yet.';
-    const note = loading ? '' : !rows ? 'Couldn’t load your passkeys.'
-      : confirm ? 'First, confirm it’s you with a passkey you already have.'
-      : !supported ? 'Open this page in an up-to-date Safari, Chrome, Edge or Firefox to add a passkey.'
+    const empty = method === 'google' ? t('No passkeys yet. You sign in with Google.')
+      : method === 'whatsapp' ? t('No passkeys yet. You sign in with WhatsApp.') : t('No passkeys yet.');
+    const note = loading ? '' : !rows ? t('Couldn’t load your passkeys.')
+      : confirm ? t('First, confirm it’s you with a passkey you already have.')
+      : !supported ? t('Open this page in an up-to-date Safari, Chrome, Edge or Firefox to add a passkey.')
       : count === 0 ? empty : '';
     const defaultSpeech = loading ? ['', 'work'] : !rows ? ['', 'hmm']
-      : !supported ? ['This browser can’t use passkeys.', 'hmm']
-      : googleStale ? [googleOld, 'work']
+      : !supported ? [t('This browser can’t use passkeys.'), 'hmm']
+      : googleStale ? [googleOld(), 'work']
       : count === 0 ? ['', 'wave']
-      : count > 1 ? [`You have ${count} ways in.`, 'wave']
+      : count > 1 ? [t('You have {count} ways in.', { count }), 'wave']
       : account.arrived && session.signInMethod === 'passkey' && freshSession(session.createdAt, 20000)
-        ? ['You just made your passkey, so this takes one step.', 'wave']
-        : ['One passkey is one way in. Let’s add a backup.', 'wave'];
-    const speech = phase ? [phase[1], 'work'] : feedback || (confirm ? [confirmSpeech, 'work'] : defaultSpeech);
+        ? [t('You just made your passkey, so this takes one step.'), 'wave']
+        : [t('One passkey is one way in. Let’s add a backup.'), 'wave'];
+    const speech = phase ? [phase[1], 'work'] : feedback || (confirm ? [confirmSpeech(), 'work'] : defaultSpeech);
     say(...speech);
     byId('ways-note').textContent = note;
     byId('ways-note').hidden = !note;
     byId('ways-actions').hidden = !available;
-    byId('add-label').textContent = phase?.[0] || (confirm ? 'Confirm with a passkey'
-      : count === 1 ? 'Add a backup passkey' : 'Add a passkey');
+    byId('add-label').textContent = phase?.[0] || (confirm ? t('Confirm with a passkey')
+      : count === 1 ? t('Add a backup passkey') : t('Add a passkey'));
     add.toggleAttribute('data-busy', !!phase);
     byId('add-spin').hidden = !phase;
     byId('not-now').hidden = !confirm;
     byId('create-hint').hidden = mode !== 'creating';
     byId('add-wait').hidden = !cooldown;
-    byId('add-wait').textContent = cooldown ? `Try again in ${cooldown} s` : '';
+    byId('add-wait').textContent = cooldown ? t('Try again in {seconds} s', { seconds: cooldown }) : '';
     byId('retry-list').hidden = loading || !!rows;
     controls();
   }
@@ -414,11 +434,13 @@
     preview(null);
   }
 
-  function signedOut(message = '', focus = false) {
+  // `message` is a function: it is said in the browser's language, once the page speaks it again.
+  function signedOut(message = () => '', focus = false) {
     generation++;
     clearAccount();
+    speak();
     show('signed-out', focus);
-    announce(message);
+    announce(message());
   }
 
   function userId(details) {
@@ -429,9 +451,9 @@
   function accountNotice() {
     const feedback = new URLSearchParams(window.location.search).get('google');
     const notices = new Map([
-      ['connected', ['Google connected.', 'wave']],
-      ['conflict', ['That Google account could not be linked.', 'fail', 'oops']],
-      ['failed', ['Could not connect Google. Try again.', 'fail', 'oops']],
+      ['connected', [t('Google connected.'), 'wave']],
+      ['conflict', [t('That Google account could not be linked.'), 'fail', 'oops']],
+      ['failed', [t('Could not connect Google. Try again.'), 'fail', 'oops']],
     ]);
     if (!notices.has(feedback)) return null;
     const url = new URL(window.location.href);
@@ -448,16 +470,17 @@
     try {
       const details = await read(await call('/api/auth/get-session'));
       if (generation !== turn) return;
-      if (details === null) return signedOut(expectedId ? endedMessage : '', focus);
+      if (details === null) return signedOut(expectedId ? endedMessage : undefined, focus);
       const id = userId(details);
       if (!id || !details.session || details.session.userId !== id) throw new Error();
-      const display = typeof details.user.name === 'string' && details.user.name.trim() || 'Automagik user';
-      name.textContent = display;
-      monogram.textContent = Array.from(display)[0].toLocaleUpperCase();
+      speak(details.user.locale);
+      const given = typeof details.user.name === 'string' && details.user.name.trim();
+      // Every new account starts with this name: the page's words for it, not the person's.
+      personName(given === 'Automagik user' ? '' : given);
       const account = {
         id, session: details.session, detectedLocale: details.user.detectedLocale, rows: null, loading: true, newIds: new Set(),
         arrived: window.location.hash === '#ways-in',
-        mode: 'ready', feedback: accountNotice() || (expectedId === id ? notice : null),
+        mode: 'ready', feedback: accountNotice() || (expectedId === id && notice ? [notice(), 'hmm'] : null),
         needsProof: false, cooldown: 0, settings: null, methods: null, uncertain: false,
       };
       current = account;
@@ -474,7 +497,7 @@
       if (error.status === 401) return signedOut(endedMessage, focus);
       clearAccount();
       show('retry');
-      announce('Could not load your account. Try again.', true);
+      announce(t('Could not load your account. Try again.'), true);
     }
   }
 
@@ -523,7 +546,7 @@
     const googleLinked = account.methods?.googleLinked === true;
     const domain = account.methods?.verifiedDomain ?? account.methods?.linkedVerifiedDomain;
     const google = byId('google-status');
-    google.textContent = googleLinked ? (domain ? `Google connected · ${domain}` : 'Google connected') : 'Google available';
+    google.textContent = googleLinked ? (domain ? t('Google connected · {domain}', { domain }) : t('Google connected')) : t('Google available');
     google.hidden = !enabled;
     connect.hidden = !enabled || googleLinked || account.session.signInMethod !== 'passkey';
     disconnect.hidden = !enabled || !googleLinked;
@@ -585,7 +608,7 @@
     if (current !== account) return;
     if (response.status === 401) return signedOut(endedMessage, true);
     if (response.status === 403) {
-      account.feedback = ['Sign in again with a passkey before connecting Google.', 'fail', 'oops'];
+      account.feedback = [t('Sign in again with a passkey before connecting Google.'), 'fail', 'oops'];
       return renderWays(account);
     }
     const url = new URL((await read(response)).url);
@@ -593,27 +616,27 @@
     if (url.protocol !== 'https:' || url.host !== 'accounts.google.com' || url.username ||
         url.password || url.pathname !== '/o/oauth2/v2/auth') throw new Error();
     window.location.assign(url.href);
-  }, 'Could not connect Google. Try again.'));
+  }, t('Could not connect Google. Try again.')));
 
   disconnect.addEventListener('click', () => changeGoogle(disconnect, async account => {
     const response = await post('/api/auth/google/unlink');
     if (current !== account) return;
     if (response.status === 401) return signedOut(endedMessage, true);
     if (response.status === 403 || response.status === 409) {
-      account.feedback = [response.status === 403 ? 'Sign in again before disconnecting Google.'
-        : 'Add a passkey before disconnecting Google.', 'fail', 'oops'];
+      account.feedback = [response.status === 403 ? t('Sign in again before disconnecting Google.')
+        : t('Add a passkey before disconnecting Google.'), 'fail', 'oops'];
       return renderWays(account);
     }
     await read(response);
     if (current !== account) return;
-    account.feedback = ['Google disconnected.', 'wave'];
+    account.feedback = [t('Google disconnected.'), 'wave'];
     if (account.methods) account.methods = {
       ...account.methods, googleLinked: false, verifiedDomain: null, linkedVerifiedDomain: null,
       linkedDomainVerifiedAt: null,
     };
     renderMethods(account);
     await loadMethods(account);
-  }, 'Could not disconnect Google. Try again.'));
+  }, t('Could not disconnect Google. Try again.')));
 
   function rateLimit(account, seconds) {
     const until = Date.now() + seconds * 1000;
@@ -671,7 +694,7 @@
         if (current !== account) return;
         if (!userId(confirmed)) throw new Error('Passkey confirmation has no account');
         if (confirmed.user.id !== startingUserId) {
-          return await load({ focus: true, expectedId: confirmed.user.id, notice: [switchedMessage, 'hmm'] });
+          return await load({ focus: true, expectedId: confirmed.user.id, notice: switchedMessage });
         }
         if (confirmed.session?.userId !== startingUserId || confirmed.session.signInMethod !== 'passkey') throw new Error();
         account.session = confirmed.session;
@@ -687,7 +710,7 @@
         if (!account.rows) throw new Error();
         if (account.rows.length && account.session.signInMethod !== 'passkey') {
           account.mode = 'confirm';
-          account.feedback = [confirmSpeech, 'work'];
+          account.feedback = [confirmSpeech(), 'work'];
           return;
         }
       }
@@ -709,8 +732,9 @@
       account.newIds.add(row.id);
       const count = account.rows.length;
       account.mode = 'ready';
-      account.feedback = [before === 0 ? 'Passkey added. Sign in with it when a device or app asks for a passkey.'
-        : `${before === 1 ? 'Backup' : 'Passkey'} saved. You have ${count} ways in now!`, 'jump'];
+      account.feedback = [before === 0 ? t('Passkey added. Sign in with it when a device or app asks for a passkey.')
+        : before === 1 ? t('Backup saved. You have {count} ways in now!', { count })
+        : t('Passkey saved. You have {count} ways in now!', { count }), 'jump'];
       drawRows(account, exists ? undefined : row.id);
       scheduleExpiry(account);
     } catch (error) {
@@ -722,20 +746,20 @@
       if (error.status === 403 && error.code === 'SESSION_NOT_FRESH' && creating) {
         account.needsProof = true;
         if (account.rows.length) account.mode = 'confirm';
-        account.feedback = account.rows.length ? ['It’s been a few minutes. Confirm it’s you first.', 'work'] : [googleOld, 'work'];
+        account.feedback = account.rows.length ? [t('It’s been a few minutes. Confirm it’s you first.'), 'work'] : [googleOld(), 'work'];
       } else if (error.status === 429) {
-        account.feedback = ['Too many tries. Take a short break.', 'fail', 'oops'];
+        account.feedback = [t('Too many tries. Take a short break.'), 'fail', 'oops'];
         rateLimit(account, error.wait);
       } else if (['NotAllowedError', 'AbortError'].includes(error.name)) {
-        account.feedback = ['Cancelled. Nothing was added.', 'hmm'];
+        account.feedback = [t('Cancelled. Nothing was added.'), 'hmm'];
       } else if (creating && error.name === 'InvalidStateError') {
-        account.feedback = ['This device already has your passkey. Save the backup somewhere else.', 'fail', 'oops'];
+        account.feedback = [t('This device already has your passkey. Save the backup somewhere else.'), 'fail', 'oops'];
       } else if (error.network) {
         account.uncertain ||= wasSaving;
-        account.feedback = ['Can’t reach Automagik. Check your connection.', 'fail', 'oops'];
+        account.feedback = [t('Can’t reach Automagik. Check your connection.'), 'fail', 'oops'];
       } else {
         account.uncertain ||= wasSaving && (!error.status || error.status >= 500);
-        account.feedback = [creating ? 'The passkey wasn’t saved. Try again.' : 'That passkey didn’t work here. Try again.', 'fail', 'oops'];
+        account.feedback = [creating ? t('The passkey wasn’t saved. Try again.') : t('That passkey didn’t work here. Try again.'), 'fail', 'oops'];
       }
     } finally {
       if (current === account) {
@@ -764,12 +788,13 @@
     const seconds = Number(response.headers.get('x-retry-after'));
     const wait = Number.isSafeInteger(seconds) && seconds > 0 ? Math.min(60, seconds) : 60;
     waiting = true;
-    announce(`Too many photo changes. Try again in ${wait} ${wait === 1 ? 'second' : 'seconds'}.`, true);
+    announce(wait === 1 ? t('Too many photo changes. Try again in {count} second.', { count: wait })
+      : t('Too many photo changes. Try again in {count} seconds.', { count: wait }), true);
     const message = status.textContent;
     photoTimer = window.setTimeout(() => {
       waiting = false;
       controls();
-      if (status.textContent === message) announce('You can try again now.');
+      if (status.textContent === message) announce(t('You can try again now.'));
     }, wait * 1000);
   }
 
@@ -828,18 +853,18 @@
   async function changePhoto(selected) {
     const account = current;
     if (!account || busy || waiting) return;
-    if (selected && (!allowedTypes.has(selected.type) || !selected.size)) return announce(invalidPhoto, true);
-    if (selected?.size > maxInputBytes) return announce(largePhoto, true);
+    if (selected && (!allowedTypes.has(selected.type) || !selected.size)) return announce(invalidPhoto(), true);
+    if (selected?.size > maxInputBytes) return announce(largePhoto(), true);
     busy = true;
     controls();
     try {
       if (selected?.size > maxBytes) {
-        announce('Shrinking photo…');
+        announce(t('Shrinking photo…'));
         let source;
         try {
           source = await decodePhoto(selected);
         } catch {
-          if (current === account) announce(invalidPhoto, true);
+          if (current === account) announce(invalidPhoto(), true);
           return;
         }
         let shrunk;
@@ -849,29 +874,29 @@
           source.close?.();
         }
         if (current !== account) return;
-        if (!shrunk) return announce(largePhoto, true);
+        if (!shrunk) return announce(largePhoto(), true);
         selected = shrunk;
       }
-      announce(selected ? 'Uploading photo…' : 'Removing photo…');
+      announce(selected ? t('Uploading photo…') : t('Removing photo…'));
       const response = await call('/api/id/avatar', selected ? {
         method: 'PUT', headers: { 'Content-Type': selected.type }, body: selected,
       } : { method: 'DELETE' });
       if (current !== account) return;
       if (response.status === 401) return signedOut(endedMessage, true);
       if (response.status === 429) return waitToRetry(response);
-      if (response.status === 413) return announce(largePhoto, true);
-      if ([400, 415].includes(response.status)) return announce(invalidPhoto, true);
+      if (response.status === 413) return announce(largePhoto(), true);
+      if ([400, 415].includes(response.status)) return announce(invalidPhoto(), true);
       if (!response.ok) throw new Error();
       const result = await response.json();
       if (current !== account) return;
       const path = safePath(result?.picture);
       if (selected ? !path : result?.picture !== null) throw new Error();
       preview(path);
-      announce(selected ? 'Profile picture updated.' : 'Profile picture removed.');
+      announce(selected ? t('Profile picture updated.') : t('Profile picture removed.'));
       return true;
     } catch {
       if (current === account) {
-        announce(selected ? 'Could not upload the photo. Try again.' : 'Could not remove the photo. Try again.', true);
+        announce(selected ? t('Could not upload the photo. Try again.') : t('Could not remove the photo. Try again.'), true);
       }
     } finally {
       if (current === account) {
@@ -881,6 +906,15 @@
     }
   }
 
+  // The same account in the page's new language. What the host said last is not said again.
+  function redraw(account) {
+    account.feedback = null;
+    personName(person);
+    preview(picture);
+    drawRows(account);
+    renderMethods(account);
+  }
+
   async function changeLanguage(choice) {
     const account = current;
     const wanted = choice.dataset.locale || null;
@@ -888,21 +922,23 @@
     busy = true;
     controls();
     languages.setAttribute('aria-busy', 'true');
-    announce('Saving language…');
+    announce(t('Saving language…'));
     try {
       const result = await read(await call('/api/id/locale', {
         method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ locale: wanted }),
       }));
       if (current !== account) return;
       if (result?.locale !== wanted) throw new Error();
+      if (speak(wanted)) redraw(account);
       showLanguage(wanted, account.detectedLocale);
-      announce(`Language set to ${choice.textContent}.`);
+      announce(t('Language set to {language}.', { language: choice.textContent }));
     } catch (error) {
       if (current !== account) return;
       if (error.status === 401) return signedOut(endedMessage, true);
       announce(error.status === 429
-        ? `Too many language changes. Try again in ${error.wait} ${error.wait === 1 ? 'second' : 'seconds'}.`
-        : 'Could not save your language. Try again.', true);
+        ? error.wait === 1 ? t('Too many language changes. Try again in {count} second.', { count: 1 })
+        : t('Too many language changes. Try again in {count} seconds.', { count: error.wait })
+        : t('Could not save your language. Try again.'), true);
     } finally {
       if (current === account) {
         busy = false;
@@ -931,16 +967,16 @@
     if (!account || busy) return;
     busy = true;
     controls();
-    announce('Signing out…');
+    announce(t('Signing out…'));
     try {
       const response = await call('/api/auth/sign-out', {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       });
       if (current !== account) return;
       if (!response.ok && response.status !== 401) throw new Error();
-      signedOut('Signed out.', true);
+      signedOut(() => t('Signed out.'), true);
     } catch {
-      if (current === account) announce('Could not sign out. Try again.', true);
+      if (current === account) announce(t('Could not sign out. Try again.'), true);
     } finally {
       if (current === account) {
         busy = false;

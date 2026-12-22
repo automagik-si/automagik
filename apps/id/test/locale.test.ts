@@ -1,7 +1,7 @@
 import { describe, expect, test, vi } from 'vitest';
 import { parseUserInput } from 'better-auth/db';
 import { createAuth, type Env } from '../src/auth';
-import { detectLocale, localeClaim, rememberDetectedLocale } from '../src/locale';
+import { detectLocale, localeClaim, pageInLanguage, rememberDetectedLocale } from '../src/locale';
 import { SoftwareAuthenticator } from './authenticator';
 import {
   code, cookie, exchange, expectError, jsonOK, nextIp, origin, request, runtime, setCookie, signup,
@@ -265,4 +265,29 @@ describe('locale claim', () => {
     await signIn(authenticator, { 'accept-language': 'en' });
     expect((await jsonOK(await request(SESSION))).user.locale).toBe('es');
   });
+});
+
+test('a page is served in the chosen language, else the browser\'s, and survives a failed lookup', async () => {
+  const html = '<!doctype html>\n<html lang="en">\n<p lang="en">x</p>';
+  const page = () => new Response(html, { headers: { etag: '"file"', 'content-type': 'text/html' } });
+  const lang = async (headers: Record<string, string>, preference: () => Promise<unknown>) => {
+    const answer = await pageInLanguage(page(), new Headers(headers), preference);
+    expect(answer.headers.get('cache-control')).toBe('no-store');
+    expect(answer.headers.get('etag')).toBe(null);
+    expect(answer.headers.get('content-type')).toBe('text/html');
+    const text = await answer.text();
+    expect(text).toContain('<p lang="en">x</p>');
+    return /<html lang="([^"]+)">/.exec(text)![1];
+  };
+  const spanish = { cookie: 'a=b', 'accept-language': 'es-MX' };
+  expect(await lang(spanish, async () => 'pt-BR')).toBe('pt-BR');
+  expect(await lang(spanish, async () => 'en')).toBe('en');
+  expect(await lang(spanish, async () => null)).toBe('es');
+  expect(await lang(spanish, async () => '"><script>')).toBe('es');
+  await expect(lang(spanish, async () => { throw new Error('database'); })).resolves.toBe('es');
+  expect(await lang({ cookie: 'a=b', 'accept-language': 'fr' }, async () => undefined)).toBe('en');
+  // Nobody signed in: nothing is looked up.
+  const lookup = vi.fn(async () => 'es');
+  expect(await lang({ 'accept-language': 'pt-PT' }, lookup)).toBe('pt-BR');
+  expect(lookup).not.toHaveBeenCalled();
 });

@@ -153,7 +153,22 @@ Discovery lists `locale` among the supported claims.
 The account page's **Language** control sits in the profile card and offers Automatic,
 English, Português and Español. Automatic names the detected language when there is
 one, as in `Automatic (Português)`. A choice shows as pressed only once the service has
-stored it, and feedback uses the profile card's status line.
+stored it, and feedback uses the profile card's status line. The page speaks the new
+language at once.
+
+All five pages speak these languages. A signed-in person sees the one they chose, or
+their browser's when they chose none; with nobody signed in it is the browser's, and
+English when the browser asks for none of the three. The Worker decides this for each
+page answer and writes it on `<html lang>`; a failed lookup counts as no choice.
+`/i18n.js` then puts the page's own text in that language, and `id.css` keeps a page
+that is not in English unseen until it has (for at most four seconds, and never when
+scripts are off). A page that learns who the person is after it loaded, as at sign-in,
+changes to their language there.
+
+Only what a person reads is translated. Codes, scopes, addresses, the prefilled
+WhatsApp message, app and account names, and the name stored with a new passkey stay
+as they are; the account page shows a passkey name it gave itself, such as
+`Chrome on Mac`, in the page's language.
 
 ### Picture claim
 

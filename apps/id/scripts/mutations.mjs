@@ -917,7 +917,23 @@ const mutations = [
     name: 'claim a language the service has not saved',
     test: 'each state says what it should',
     pages: 'account-language-03',
-    edits: [['pages/account.js', "    announce('Saving language…');", "    showLanguage(wanted, account.detectedLocale);\n    announce('Saving language…');"]],
+    edits: [['pages/account.js', "    announce(t('Saving language…'));", "    showLanguage(wanted, account.detectedLocale);\n    announce(t('Saving language…'));"]],
+  },
+  {
+    name: 'lose a page when its language cannot be looked up',
+    test: 'a page is served in the chosen language',
+    edits: [['src/locale.ts', 'supportedLocale(await preference()); } catch {}', 'supportedLocale(await preference()); } finally {}']],
+  },
+  {
+    name: 'serve the browser language over the choice',
+    test: 'a page is served in the chosen language',
+    edits: [['src/locale.ts', "chosen ?? detectLocale(headers.get('accept-language'))", "detectLocale(headers.get('accept-language')) ?? chosen"]],
+  },
+  {
+    name: 'show an untranslated page first',
+    test: 'a page in another language is not seen in English first',
+    pages: 'language',
+    edits: [['pages/id.css', 'body{animation:unworded 4s step-end}', 'body{}']],
   },
   {
     name: 'workload replay receipt bypass',

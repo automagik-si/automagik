@@ -91,3 +91,24 @@ export async function mutateLocale(request: Request, env: Env, sessionUserId: ()
     .bind(locale, new Date().toISOString(), userId).run();
   return Response.json({ locale }, { headers: NO_STORE });
 }
+
+/**
+ * A page (its HTML says English) in the person's language: the one they chose, else the
+ * browser's, else English. Only `<html lang>` changes here; pages/i18n.js puts the words in.
+ * A page is never lost to its language: a failed lookup counts as no choice.
+ */
+export async function pageInLanguage(page: Response, headers: Headers,
+  preference: () => Promise<unknown>): Promise<Response> {
+  let chosen: Locale | null = null;
+  // Without a cookie nobody is signed in: nothing to look up.
+  if (headers.has('cookie')) try { chosen = supportedLocale(await preference()); } catch {}
+  const locale = chosen ?? detectLocale(headers.get('accept-language')) ?? 'en';
+  const answer = new Headers(page.headers);
+  answer.set('cache-control', 'no-store');
+  // One address, several texts: the file's own validator and length describe only the English one.
+  answer.delete('etag');
+  answer.delete('content-length');
+  const body = locale === 'en' || !page.body ? page.body
+    : (await page.text()).replace('<html lang="en">', `<html lang="${locale}">`);
+  return new Response(body, { status: page.status, headers: answer });
+}
