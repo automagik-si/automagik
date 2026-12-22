@@ -163,7 +163,7 @@ export function install(rt) {
         if (owner === null || typeof owner !== 'object' || Array.isArray(owner)) return undefined
         const { botId, label } = owner
         if (typeof botId !== 'string' || (label !== undefined && typeof label !== 'string')) return undefined
-        owners.push({ botId, label })
+        owners.push({ hook: fn, declaration: owner, botId, label })
       } catch { return undefined }
     }
     return sessionOwnersRevision === revision ? owners : undefined
@@ -346,21 +346,29 @@ export function install(rt) {
       if (owners.some(owner => owner.botId !== botId)) return undefined
       return rt.botOf?.(botId) === undefined ? undefined : botId
     },
-    // What an ACP agent is told in an external run Session, as { botId, instructions }. Only the
-    // Session's one verified owner can supply it: an owner that cannot be read, two texts, or a
-    // text that is not one sends nothing. The text and a hook's error are never logged.
+    // What an ACP agent is told in an external run Session, as { botId, instructions }. The text
+    // comes from the declarations checked here, and is sent only if the hooks, what they declare,
+    // the Bot and the team are still the same once it is read. An owner that cannot be read, two
+    // texts, or a text that is not one sends nothing. The text and a hook's error are never logged.
     sessionInstructions(sessionId) {
       if (typeof sessionId !== 'string' || sessionId === '') return undefined
-      const botId = rt.extended.sessionBotOwner(sessionId)
-      if (typeof botId !== 'string') return undefined
+      const revision = sessionOwnersRevision
+      const owners = readSessionOwners(sessionId)
+      if (owners === undefined || owners.length === 0) return undefined
+      const { botId } = owners[0]
+      const bot = rt.botOf?.(botId)
+      if (bot === undefined || owners.some(owner => owner.botId !== botId)) return undefined
+      const unchanged = () => {
+        const again = readSessionOwners(sessionId)
+        return again?.length === owners.length
+          && owners.every(({ hook, label }, i) => again[i].hook === hook && again[i].botId === botId && again[i].label === label)
+          && rt.teamCurrent?.() === true && rt.botOf(botId) === bot && sessionOwnersRevision === revision
+      }
+      if (!unchanged()) return undefined
       const found = []
       try {
-        for (const fn of sessionOwners.slice()) {
-          const owner = fn(sessionId)
-          if (owner === undefined) continue
-          if (isPromise(owner)) void owner.catch(() => {})
-          if (owner.botId !== botId) return undefined
-          const { instructions } = owner
+        for (const { declaration } of owners) {
+          const { instructions } = declaration
           if (instructions === undefined) continue
           if (isPromise(instructions)) void instructions.catch(() => {})
           if (typeof instructions !== 'string' || instructions.trim() === '') return undefined
@@ -370,7 +378,7 @@ export function install(rt) {
         rt.warn?.('ds-bot: the instructions of an external Session could not be read')
         return undefined
       }
-      return found.length === 1 ? { botId, instructions: found[0] } : undefined
+      return found.length === 1 && unchanged() ? { botId, instructions: found[0] } : undefined
     },
     view: () => merged(views),
     live: () => merged(lives),

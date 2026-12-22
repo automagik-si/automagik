@@ -107,12 +107,66 @@ test('an unknown, unreadable or disputed owner sends no identity', t => {
     add(h)
     assert.equal(h.read('thread-1'), undefined, name)
   }
-  // An owner whose Bot changes between reads.
+  // An owner that names another Bot after its first answer.
   const h = host(t)
-  let reads = 0
-  h.rt.hooks.sessionOwner(() => ({ botId: ++reads > 2 ? 'bia' : 'ada', ...text }))
+  let named = 'ada'
+  h.rt.hooks.sessionOwner(() => { const botId = named; named = 'bia'; return { botId, ...text } })
   assert.equal(h.read('thread-1'), undefined)
-  assert.equal(reads, 3)
+})
+
+// Each case changes one thing while the identity is being resolved. `change` runs once, when the
+// text is read, and `h.read` and the runtime's own answer must both be nothing.
+test('a text is sent only if its hook, the registrations, the Bot and the team stay the same', t => {
+  const cases = {
+    'its hook is removed': ({ off }) => off(),
+    'another hook is added': ({ h }) => h.own('other', { botId: 'bia' }),
+    'the hook beside it is removed': ({ offBeside }) => offBeside(),
+    'the owner names another Bot': ({ owner }) => { owner.botId = 'bia' },
+    'the owner has another label': ({ owner }) => { owner.label = 'Other' },
+    'the Bot is removed': ({ h }) => h.bots.delete('ada'),
+    'the Bot is replaced': ({ h }) => h.bots.set('ada', { ...h.bots.get('ada'), name: 'Ada Two' }),
+    'the team is no longer current': ({ h }) => { h.rt.teamCurrent = () => false },
+  }
+  const asks = { identity: h => h.read('thread-1'), runtime: h => h.rt.extended.sessionInstructions('thread-1') }
+  const resolve = (ask, change) => {
+    const h = host(t)
+    const world = { h, offBeside: h.own('thread-1', { botId: 'ada', label: 'Beside' }) }
+    let changed = false
+    world.owner = { botId: 'ada', label: 'Sample', get instructions() {
+      if (!changed) { changed = true; change(world) }
+      return THREAD
+    } }
+    world.off = h.own('thread-1', world.owner)
+    const answer = ask(h)
+    assert.equal(changed, true)
+    assert.doesNotMatch(h.warnings.join(), /sample chat set/)
+    return answer
+  }
+  const sent = []
+  for (const [asked, ask] of Object.entries(asks)) {
+    assert.equal(resolve(ask, () => {})?.instructions, THREAD, `${asked}: nothing changes`)
+    for (const [name, change] of Object.entries(cases)) if (resolve(ask, change) !== undefined) sent.push(`${asked}: ${name}`)
+  }
+  assert.deepEqual(sent, [])
+})
+
+test('two hooks that take turns for one Bot send neither text', t => {
+  // Same Bot and label from both, so only the hook that answers tells them apart.
+  for (const when of ['after the first answer', 'when the text is read']) {
+    const h = host(t)
+    let turn = 'first'
+    const hook = (name, text) => h.rt.hooks.sessionOwner(() => {
+      if (turn !== name) return undefined
+      if (when === 'after the first answer') turn = 'second'
+      return { botId: 'ada', label: 'Sample', get instructions() { turn = 'second'; return text } }
+    })
+    // The later one is asked first, so one round never gets an answer from both.
+    hook('second', ANSWER)
+    hook('first', THREAD)
+    assert.equal(h.read('thread-1'), undefined, when)
+    // Once the second hook is the steady owner, its text is the one sent.
+    assert.equal(h.read('thread-1').instructions, ANSWER, when)
+  }
 })
 
 test('a second owner hook that names the same Bot without a text changes nothing', t => {

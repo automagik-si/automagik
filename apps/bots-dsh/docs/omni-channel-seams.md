@@ -40,8 +40,8 @@ A plugin that runs its own sessions (a channel thread, an Answer Mode child) put
 
 - Make `instructions` a getter: the hook is also read for approvals and stop notices, which never need the text.
 - It is read when a turn starts and reaches the agent when its process starts. Keep it the same from turn to turn.
-- It fails closed. Nothing is sent when the owner is unknown, unreadable or disputed, when two hooks supply a text, when the text is empty or not a string (a promise included), or when the team host already knows the session as a Bot's, a task's, a schedule's or a group's.
-- It opens nothing. The session keeps the toolset it has with no identity: the native-tools switch stays blocked, and no extra folder, role prompt, speed or DSH tool request goes with it. A Codex model that always keeps its own tools (`nativeKeptModels` in `apps/acp-dsh`) still runs with them and without DSH's tools, so do not count on `thread_say` there. The session's permissions and tool rules stay the plugin's and DSH's.
+- It fails closed. Nothing is sent when the owner is unknown, unreadable or disputed, when two hooks supply a text, when the text is empty or not a string (a promise included), when the hooks, what they declare, the Bot or the team change while the text is read, or when the team host already knows the session as a Bot's, a task's, a schedule's or a group's.
+- It opens nothing. The session keeps the toolset it has with no identity: the native-tools switch stays blocked, and no extra folder, role prompt, speed or DSH tool request goes with it. By default, a Codex model that keeps its own tools (`nativeKeptModels` in `apps/acp-dsh`) still runs with them and without DSH's tools; explicit configuration can change that. Do not count on `thread_say` there. The session's permissions and tool rules stay the plugin's and DSH's.
 - A child session does not inherit it: the hook must name each session itself.
 
 ### 1.2 Channel Turn & Card Settlement Seams (`src/host/channel.js`, `tools.js`, `approvals.js`, `parts.js`)
