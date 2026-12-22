@@ -96,6 +96,9 @@ describe('passkeys on an existing account', () => {
     await migrate(db, ['0001_auth.sql', '0002_whatsapp.sql', '0004_session_sign_in_method.sql']);
     for (const table of ['user', 'passkey']) {
       const record = (await source.prepare(`SELECT * FROM "${table}"`).first<Record<string, string | number | null>>())!;
+      // Columns a later migration adds.
+      delete record.locale;
+      delete record.detectedLocale;
       const columns = Object.keys(record);
       await db.prepare(`INSERT INTO "${table}" (${columns.join(',')}) VALUES (${columns.map(() => '?').join(',')})`)
         .bind(...Object.values(record)).run();
@@ -103,7 +106,7 @@ describe('passkeys on an existing account', () => {
     await migrate(db, [
       '0003_admission.sql', '0005_staff_recovery.sql', '0006_strict_oauth_grants.sql',
       '0007_whatsapp_admission_name.sql', '0008_user_avatar.sql', '0009_device_authorization.sql',
-      '0010_google_enterprise_domain.sql',
+      '0010_google_enterprise_domain.sql', '0013_user_locale.sql',
     ]);
     await createQueryLog(db);
     expect((await signIn(authenticator)).user.id).toBe(userId);

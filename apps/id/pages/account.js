@@ -9,6 +9,8 @@
   const file = byId('avatar-file');
   const choose = byId('choose-photo');
   const remove = byId('remove-photo');
+  const languages = byId('language');
+  const choices = [...languages.querySelectorAll('[data-locale]')];
   const signOut = byId('account-sign-out');
   const status = byId('account-status');
   const scene = byId('scene');
@@ -42,6 +44,7 @@
   let current = null;
   let photoTimer;
   let picture = null;
+  let language = null;
   let busy = false;
   let waiting = false;
 
@@ -68,6 +71,7 @@
   function controls() {
     choose.disabled = busy || waiting;
     remove.disabled = busy || waiting || !picture;
+    for (const choice of choices) choice.disabled = busy;
     for (const button of [signOut, connect, disconnect, byId('not-now')]) button.disabled = busy;
     add.disabled = busy || !!current?.cooldown;
     const plus = byId('key-plus');
@@ -92,6 +96,17 @@
     choose.textContent = picture ? 'Change photo' : 'Choose photo';
     remove.hidden = !picture;
     controls();
+  }
+
+  const languageName = locale => choices.find(choice => choice.dataset.locale === locale)?.textContent;
+
+  // The person's own choice, or null for Automatic, which says the language it means when the
+  // service has seen one: `detected` is what their browser asked for at the last sign-in.
+  function showLanguage(locale, detected) {
+    language = locale && languageName(locale) ? locale : null;
+    for (const choice of choices) choice.setAttribute('aria-pressed', String(choice.dataset.locale === (language ?? '')));
+    const meaning = detected && languageName(detected);
+    byId('language-auto').textContent = meaning ? `Automatic (${meaning})` : 'Automatic';
   }
 
   async function call(path, options) {
@@ -394,6 +409,8 @@
     say('', 'work');
     name.textContent = monogram.textContent = '';
     file.value = '';
+    languages.removeAttribute('aria-busy');
+    showLanguage(null);
     preview(null);
   }
 
@@ -438,13 +455,14 @@
       name.textContent = display;
       monogram.textContent = Array.from(display)[0].toLocaleUpperCase();
       const account = {
-        id, session: details.session, rows: null, loading: true, newIds: new Set(),
+        id, session: details.session, detectedLocale: details.user.detectedLocale, rows: null, loading: true, newIds: new Set(),
         arrived: window.location.hash === '#ways-in',
         mode: 'ready', feedback: accountNotice() || (expectedId === id ? notice : null),
         needsProof: false, cooldown: 0, settings: null, methods: null, uncertain: false,
       };
       current = account;
       preview(safePath(details.user.image));
+      showLanguage(details.user.locale, details.user.detectedLocale);
       show('profile', focus);
       byId('host').hidden = ways.hidden = byId('account-session').hidden = false;
       if (focus) window.scrollTo(0, 0);
@@ -863,6 +881,40 @@
     }
   }
 
+  async function changeLanguage(choice) {
+    const account = current;
+    const wanted = choice.dataset.locale || null;
+    if (!account || busy || wanted === language) return;
+    busy = true;
+    controls();
+    languages.setAttribute('aria-busy', 'true');
+    announce('Saving language…');
+    try {
+      const result = await read(await call('/api/id/locale', {
+        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ locale: wanted }),
+      }));
+      if (current !== account) return;
+      if (result?.locale !== wanted) throw new Error();
+      showLanguage(wanted, account.detectedLocale);
+      announce(`Language set to ${choice.textContent}.`);
+    } catch (error) {
+      if (current !== account) return;
+      if (error.status === 401) return signedOut(endedMessage, true);
+      announce(error.status === 429
+        ? `Too many language changes. Try again in ${error.wait} ${error.wait === 1 ? 'second' : 'seconds'}.`
+        : 'Could not save your language. Try again.', true);
+    } finally {
+      if (current === account) {
+        busy = false;
+        languages.removeAttribute('aria-busy');
+        controls();
+        // Disabling the pressed button dropped its focus; give it back unless the person moved on.
+        if (document.activeElement === document.body) choice.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  for (const choice of choices) choice.addEventListener('click', () => changeLanguage(choice));
   choose.addEventListener('click', () => file.click());
   file.addEventListener('change', () => {
     const selected = file.files?.[0];

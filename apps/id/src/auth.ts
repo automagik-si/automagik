@@ -18,6 +18,7 @@ import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL, DEVICE
 import { omniConnectScopeRules } from './omni-connect';
 import { alexMcpScopeRules } from './alex-mcp';
 import { avatarClaimUrl } from './avatar';
+import { localeClaim, rememberDetectedLocale } from './locale';
 import { googleEnabled, googlePlugin, type GoogleCallback } from './google';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
@@ -86,8 +87,17 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
     user: { additionalFields: {
       phoneNumber: { type: 'string', required: false, unique: true, input: false },
       phoneNumberVerified: { type: 'boolean', required: false, defaultValue: false, input: false },
+      // Written by src/locale.ts only: the person's choice, and what their browser last asked for.
+      locale: { type: 'string', required: false, input: false },
+      detectedLocale: { type: 'string', required: false, input: false },
     } },
     session: { cookieCache: { enabled: false } },
+    databaseHooks: { session: { create: { after: async (session, endpoint) => {
+      // Only a browser's own sign-in ceremony starts a session with a method. A device or
+      // server grant starts none, so nothing is detected for it.
+      if (!session.signInMethod) return;
+      ctx.waitUntil(rememberDetectedLocale(env.DB, session.userId, endpoint?.headers));
+    } } } },
     rateLimit: { enabled: true, storage: 'database', window: 60, max: 60 },
     advanced: {
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
@@ -154,8 +164,20 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
           const name = typeof user?.name === 'string' && !user.name.toLowerCase().includes('@id.invalid')
             ? user.name : undefined;
           const picture = avatarClaimUrl(user?.image, origin);
-          return { ...(name ? { name } : {}), ...(picture ? { picture } : {}) };
+          const locale = localeClaim(user);
+          return { ...(name ? { name } : {}), ...(picture ? { picture } : {}), ...(locale ? { locale } : {}) };
         },
+        // The provider resolves name and picture for UserInfo itself, but not locale. Same rule:
+        // the profile scope, or the claim asked for by name.
+        customUserInfoClaims({ user, scopes, requestedClaims }) {
+          const locale = scopes.includes('profile') || requestedClaims.includes('locale')
+            ? localeClaim(user) : undefined;
+          return locale ? { locale } : {};
+        },
+        // Replaces the provider's own list, which also bounds the claims a client may ask for by
+        // name: its claims for the scopes offered here, plus locale.
+        advertisedMetadata: { claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp',
+          'name', 'picture', 'given_name', 'family_name', 'locale'] },
         grantTypes: ['authorization_code', 'refresh_token', DEVICE_CODE_GRANT],
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,

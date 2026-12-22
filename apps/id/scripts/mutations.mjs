@@ -877,6 +877,49 @@ const mutations = [
     edits: [['src/avatar.ts', '  if (wait) {', '  if (false) {']],
   },
   {
+    name: 'skip the language same-origin check',
+    test: 'locale refuses missing sessions, other origins and other methods',
+    edits: [['src/locale.ts', 'if (!sameOrigin(request.headers, new URL(env.BETTER_AUTH_URL).origin))', 'if (false)']],
+  },
+  {
+    name: 'accept any language value',
+    test: 'locale refuses every other value and body, and keeps the choice',
+    edits: [['src/locale.ts', "  if (Object.keys(body).join() !== 'locale') return undefined;\n", '']],
+  },
+  {
+    name: 'let generic auth input set the language',
+    test: 'locale cannot be set through generic sign-up or update-user input',
+    edits: [['src/auth.ts', "locale: { type: 'string', required: false, input: false },\n      detectedLocale",
+      "locale: { type: 'string', required: false },\n      detectedLocale"]],
+  },
+  {
+    name: 'prefer the detected language over the choice',
+    test: 'locale claim is the choice, else the detected language, else absent',
+    edits: [['src/locale.ts', 'supportedLocale(user?.locale) ?? supportedLocale(user?.detectedLocale)',
+      'supportedLocale(user?.detectedLocale) ?? supportedLocale(user?.locale)']],
+  },
+  {
+    name: 'share the language with a client that has no profile scope',
+    test: 'locale claim needs the profile scope or an explicit UserInfo request',
+    edits: [['src/auth.ts', "scopes.includes('profile') || requestedClaims.includes('locale')", 'true']],
+  },
+  {
+    name: 'overwrite the language choice at sign-in',
+    test: 'each sign-in remembers the browser language, and only a supported one',
+    edits: [['src/locale.ts', 'SET "detectedLocale" = ?1 WHERE', 'SET "detectedLocale" = ?1, "locale" = ?1 WHERE']],
+  },
+  {
+    name: 'fail when a detected language cannot be stored',
+    test: 'a detection that cannot be stored never fails the sign-in',
+    edits: [['src/locale.ts', '  } catch {\n    // The previous value stays', '  } catch (error) {\n    throw error;\n    // The previous value stays']],
+  },
+  {
+    name: 'claim a language the service has not saved',
+    test: 'each state says what it should',
+    pages: 'account-language-03',
+    edits: [['pages/account.js', "    announce('Saving language…');", "    showLanguage(wanted, account.detectedLocale);\n    announce('Saving language…');"]],
+  },
+  {
     name: 'workload replay receipt bypass',
     test: 'replay guard allows one concurrent exchange across isolates and refuses later retries across types',
     edits: [['src/workload-identity.ts', 'if (!receipt.success || receipt.meta.changes !== 1)',

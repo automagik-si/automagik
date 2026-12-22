@@ -46,7 +46,7 @@ const GOOGLE_ACCOUNT_ROUTES = [
   '/api/auth/callback/google', '/api/auth/google/link', '/api/auth/google/unlink',
   '/api/auth/passkey/add/generate-register-options', '/api/auth/passkey/add/verify-registration',
   '/api/auth/passkey/account/list',
-  '/api/id/account/methods',
+  '/api/id/account/methods', '/api/id/locale',
 ];
 const PAGES = ['sign-in', 'consent', 'device', 'signed-in'] as const;
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -202,7 +202,7 @@ describe('pages: files', () => {
         '/api/auth/passkey/add/verify-registration',
         '/api/auth/passkey/generate-authenticate-options',
         '/api/auth/passkey/verify-authentication',
-        '/api/auth/sign-out', '/api/id/account/methods', '/api/id/avatar', '/api/id/config']);
+        '/api/auth/sign-out', '/api/id/account/methods', '/api/id/avatar', '/api/id/config', '/api/id/locale']);
   });
 
   // Run the shipped declarations in isolation and give them a controlled clock and timezone.
@@ -981,7 +981,7 @@ describe('pages: a real browser on the real Worker', () => {
   test('the account page signs in with a real passkey, uploads and removes a profile picture', async ({ skip }) => {
     if (!(await chromium())) return skip();
     const { origin, invite } = await world();
-    const { context, page, check } = await visitor(origin, '192.0.2.29');
+    const { context, page, check } = await visitor(origin, '192.0.2.29', { locale: 'en-GB' });
     // Enroll locally through the invitation flow, then start as a returning visitor.
     const accountUrl = `${origin}/account`;
     try {
@@ -1069,6 +1069,15 @@ describe('pages: a real browser on the real Worker', () => {
         if (type === 'image/webp') dimensions.sort((a, b) => a - b);
         expect(dimensions, name).toEqual([2, 3]);
       }
+      // The browser's own language was noted at sign-in; the choice is kept across a reload.
+      await page.getByRole('button', { name: 'Automatic (English)', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Português', exact: true }).click();
+      await page.getByText('Language set to Português.').waitFor();
+      await checkLayout();
+      await page.reload();
+      await page.locator('#language [data-locale="pt-BR"][aria-pressed=true]').waitFor();
+      await page.locator('#language-auto').click();
+      await page.getByText('Language set to Automatic (English).').waitFor();
       await page.getByRole('button', { name: 'Remove photo' }).click();
       await page.getByText('Profile picture removed.').waitFor();
       expect(await page.locator('#avatar-image').isHidden()).toBe(true);
@@ -1602,6 +1611,19 @@ const workspace = 'https://connections.example/';
 const alternatePhoto = '/avatars/1ebd875d-7e20-4bc5-ab0a-dfa105ce1350';
 const googleOn = { [CONFIG]: { json: { googleEnabled: true } } };
 const linked = { [METHODS]: { json: { googleLinked: true, verifiedDomain: 'northwind.example' } } };
+const LANGUAGE = '/api/id/locale';
+const spoken = (locale: string | null, detectedLocale: string | null) =>
+  sessionReply(0, 'passkey', { ...passkeyAccount.user, locale, detectedLocale } as typeof passkeyAccount.user);
+const pickLanguage = (name: string) => (page: any) => page.getByRole('button', { name, exact: true }).click();
+const expectLanguage = async (page: any, chosen: string, automatic = 'Automatic') => {
+  const group = page.getByRole('group', { name: 'Language', exact: true });
+  await expect.poll(() => group.locator('[aria-pressed=true]').allInnerTexts()).toEqual([chosen]);
+  expect(await group.getByRole('button').allInnerTexts()).toEqual([automatic, 'English', 'Português', 'Español']);
+};
+const languageStatus = async (page: any, text: string, error = false) => {
+  await expect.poll(() => textAt(page, '#account-status')).toBe(text);
+  expect(await page.locator('#account-status').getAttribute('data-error')).toBe(error ? '' : null);
+};
 const accountScene = (name: string, say: string, ways: NonNullable<Scene['ways']>, scene: Partial<Scene> = {}): Scene => ({
   name: `account-${name}`, page: 'account', title: 'Your account', view: 'profile', say, ways, passkey: 'ok',
   ...scene,
@@ -2401,6 +2423,71 @@ const scenes: Scene[] = [
       expect(await textAt(page, '#ways-warning')).toBe('It lives on one device. If that device is lost or reset, you can’t sign in. Add a backup on another device.');
       expect(await page.locator('#key-plus').isEnabled()).toBe(true);
     },
+  }),
+  accountScene('language-01-automatic', oneWay, { count: 1 }, {
+    more: async (page, calls) => {
+      await expectLanguage(page, 'Automatic');
+      const help = await page.locator('#language').getAttribute('aria-describedby');
+      expect(await textAt(page, `#${help}`))
+        .toBe('Apps use this the next time you sign in to them. Automatic follows your browser.');
+      expect(await page.locator('#language button').evaluateAll((buttons: HTMLElement[]) => buttons.map(button => button.lang)))
+        .toEqual(['', 'en', 'pt-BR', 'es']);
+      // The pressed choice is already set: nothing to save.
+      await pickLanguage('Automatic')(page);
+      expect(made(calls, LANGUAGE)).toEqual([]);
+    },
+  }),
+  accountScene('language-02-automatic-names-what-it-means', oneWay, { count: 1 }, {
+    api: { [SESSION]: spoken(null, 'pt-BR') },
+    more: page => expectLanguage(page, 'Automatic (Português)', 'Automatic (Português)'),
+  }),
+  accountScene('language-03-saving', oneWay, { count: 1 }, {
+    api: { [SESSION]: spoken('en', 'es'), [LANGUAGE]: { hang: true } }, act: pickLanguage('Português'),
+    more: async (page, calls) => {
+      await languageStatus(page, 'Saving language…');
+      expect(await page.locator('#language').getAttribute('aria-busy')).toBe('true');
+      expect(await page.locator('#language button:enabled').count()).toBe(0);
+      // Not claimed before the service has it.
+      await expectLanguage(page, 'English', 'Automatic (Español)');
+      expect(made(calls, LANGUAGE)).toHaveLength(1);
+    },
+  }),
+  accountScene('language-04-saved', oneWay, { count: 1 }, {
+    api: { [LANGUAGE]: [{ json: { locale: 'pt-BR' } }, { json: { locale: null } }], [SESSION]: spoken(null, 'es') },
+    act: async page => {
+      // By keyboard: the control keeps its place through the save.
+      await page.locator('#language-auto').focus();
+      for (const key of ['Tab', 'Tab', 'Enter']) await page.keyboard.press(key);
+    },
+    more: async (page, calls) => {
+      await languageStatus(page, 'Language set to Português.');
+      await expectLanguage(page, 'Português', 'Automatic (Español)');
+      expect(await page.locator('#language').getAttribute('aria-busy')).toBe(null);
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Português');
+      await pickLanguage('Automatic (Español)')(page);
+      await languageStatus(page, 'Language set to Automatic (Español).');
+      await expectLanguage(page, 'Automatic (Español)', 'Automatic (Español)');
+      expect(made(calls, LANGUAGE).map(call => [call.method, call.body]))
+        .toEqual([['PUT', '{"locale":"pt-BR"}'], ['PUT', '{"locale":null}']]);
+    },
+  }),
+  accountScene('language-05-not-saved', oneWay, { count: 1 }, {
+    api: { [SESSION]: spoken('en', null), [LANGUAGE]: [{ status: 500, body: '<b>raw</b>' }, { json: { locale: 'en' } },
+      { status: 429, headers: { 'X-Retry-After': '9' }, json: { code: 'RATE_LIMITED' } }] },
+    act: pickLanguage('Español'), refused: 2,
+    more: async page => {
+      for (const text of ['Could not save your language. Try again.', 'Could not save your language. Try again.',
+        'Too many language changes. Try again in 9 seconds.']) {
+        await languageStatus(page, text, true);
+        await expectLanguage(page, 'English');
+        expect(await page.locator('#language button:enabled').count()).toBe(4);
+        if (text.startsWith('Could')) await pickLanguage('Español')(page);
+      }
+    },
+  }),
+  accountScene('language-06-session-ended', '', { status: endedAccount }, {
+    api: { [LANGUAGE]: { status: 401, json: { code: 'UNAUTHORIZED' } } }, act: pickLanguage('Español'),
+    view: 'signed-out', refused: 1,
   }),
   accountScene('03-two', 'You have 2 ways in.', { count: 2, label: 'Add a passkey', mood: 'wave' }, {
     more: async page => {
