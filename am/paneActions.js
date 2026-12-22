@@ -8,8 +8,7 @@
 import { agentInForeground, bareShellInForeground, shellIdle } from "./launchArgs.js";
 import { agentKeyOfArgv } from "./models.js";
 import { pendingDialog, rateLimitDialog } from "./dialog.js";
-import { doomedHelpers, isPaneIdle, restartAnswer, restartArgs } from "./restart.js";
-import { menuError, stopRefusal } from "./menuCopy.js";
+import { doomedHelpers, isPaneIdle, restartArgs } from "./restart.js";
 import { UPDATES, askable, machineOf, questionText } from "./rowMenu.js";
 
 /** Shared: the requests waiting for a sidebar, by id. */
@@ -42,8 +41,9 @@ export function pinOf({ core, terminal, created_ms } = {}) {
 
 /** Whether `get` (hc get) is still the terminal `pin` names, in the same generation. */
 export function samePin(pin, get) {
-  const [created, id] = String(pin ?? "").split("/").reverse();
-  return Boolean(id) && /^\d+$/.test(created) && typeof get?.address === "string"
+  const parts = String(pin ?? "").split("/");
+  const [core, id, created] = parts;
+  return parts.length === 3 && Boolean(core) && Boolean(id) && /^\d+$/.test(created) && typeof get?.address === "string"
     && get.address.split("/").at(-1) === id && get.created_ms === Number(created);
 }
 
@@ -158,8 +158,8 @@ const toast = (r, body, level, action) => ({ title: `${TITLES[r.what]}: ${r.name
 const unsure = { restart: "restart", update: "update", close: "close", stop: "stop" };
 
 /** No proof either way: said as that, with the terminal one click away. */
-export const unconfirmed = (r, detail = null) => toast(r, r.what === "update" ? "Could not confirm the update."
-  : `Could not confirm the ${unsure[r.what]}. Check ${r.name}.${detail ? `\n${detail}` : ""}`, "warning", r.terminal ? show(r.terminal) : null);
+export const unconfirmed = (r) => toast(r, r.what === "update" ? "Could not confirm the update."
+  : `Could not confirm the ${unsure[r.what]}. Check ${r.name}.`, "warning", r.terminal ? show(r.terminal) : null);
 
 /** The reasons an answer gives: every one it lists, else its one code. */
 const reasonsOf = (out) => (Array.isArray(out?.reasons) && out.reasons.length ? out.reasons : out?.refused ? [out.refused] : [])
@@ -193,6 +193,63 @@ export function refusalText(code, r) {
   }
 }
 
+const machineName = (out, r) => out.machine ?? r.machine ?? machineOf(r.terminal) ?? "its machine";
+/** The pane an answer names in its own field, with its machine; `none` when it names none. */
+function paneName(out, r, none = "the pane") {
+  if (typeof out.terminal !== "string" || !out.terminal) return none;
+  const machine = r.machine ?? machineOf(r.terminal);
+  return `pane ${machine && !out.terminal.includes("/") ? `${machine}/${out.terminal}` : out.terminal}`;
+}
+const unreachable = (out, r) => `Herdr couldn't reach ${machineName(out, r)}. Check the connection and try again.`;
+const launchFolder = (out, r) => `Herdr couldn't confirm where ${paneName(out, r)} was started. Check the pane before trying again.`;
+
+/**
+ * What `am restart` and `am stop` refuse a bot with, by code: a text, or one made of the answer's
+ * own fields. Each is true wherever the CLI gives that code. A code left out (one of a newer CLI,
+ * "replacement", "stop-failed", "usage") says nothing sure: it is only "could not confirm".
+ */
+export const BOT_REFUSALS = Object.freeze({
+  restart: Object.freeze({
+    "app-home": "Herdr can't tell which app home or pane is this bot's. Check its panes and their links before restarting.",
+    attached: (out, r) => `This bot is already linked to ${paneName(out, r, "a pane")}. Check that pane before trying again.`,
+    attachment: (out, r) => `Herdr couldn't confirm that ${paneName(out, r)} is linked to this bot. Check its link before trying again.`,
+    "attachment-unconfirmed": "This bot is running in a pane this sidebar hasn't linked. Check the pane, then link it before restarting.",
+    "chosen-home": "A worker in this pane or under it uses a separate login. Let the worker finish before restarting the bot.",
+    duplicate: "More than one live pane is marked as this bot. Inspect those panes before restarting the bot.",
+    "launch-folder-unverified": launchFolder,
+    "linked-return-route": "A bot on another machine can't be restarted from inside a terminal. Nothing was done.",
+    login: (out, r) => `This restart can't confirm or keep the Claude login ${paneName(out, r)} was started with. Open Herdr with the app home that uses that login and restart the bot there.`,
+    "machine-unreachable": unreachable,
+    "model-unavailable": "The saved model is unavailable. Choose a different model or use the default in Edit bot.",
+    "opus-via-antigravity": "Antigravity can't run Claude Opus here. Choose a different agent or model in Edit bot.",
+    "start-deadline": "Herdr ran out of time before it could start the bot. Start it from a terminal.",
+    "target-ledger-mismatch": "The bot's link on its machine couldn't be confirmed. Check the pane on that machine before restarting.",
+  }),
+  stop: Object.freeze({
+    "app-home": "This bot is linked in two app homes. Check both before stopping it.",
+    "chosen-home": "A worker in this pane or under it uses a separate login. Let the worker finish before stopping the bot.",
+    "detach-failed": "Couldn't clear the bot's link. Check its pane before trying again.",
+    "helpers-unverified": "Couldn't verify the bot's helpers. Check the panes before trying again.",
+    "kill-failed": "Couldn't stop the bot's pane. Check it before trying again.",
+    "launch-folder-unverified": launchFolder,
+    "ledger-disagreement": "The two machines disagree about the pane's link. Check it on both machines before stopping.",
+    "machine-unreachable": unreachable,
+    "own-pane": "Stop the bot from a pane that will stay open.",
+    "pane-owner": "This pane or one of its helpers may belong to another bot. Check the panes before stopping.",
+    "roster-changed": "The bot list changed. Reopen the bot's menu to try again.",
+    "runtime-missing": "Install Node 22.7 or later or Bun on the bot's machine, then try again.",
+    "shell-children-unverified": "Couldn't check the shell's child processes. Check its pane before stopping.",
+    "unbound-pane": "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal.",
+  }),
+});
+const STOPPED_LINKED = "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again.";
+
+/** The text of a bot's refusal: its own by code, else the one every row shares, else null. */
+export function botRefusalText(what, out, r) {
+  const own = Object.hasOwn(BOT_REFUSALS[what], out?.refused) ? BOT_REFUSALS[what][out.refused] : null;
+  return typeof own === "function" ? own(out, r) : own ?? refusalText(out?.refused, r);
+}
+
 /** The one toast for a restart's answer ({ code, out }), of a pane or of a bot. */
 export function restartToast(r, { code, out } = {}) {
   if (code === 0 && r.bot && out?.queued) return toast(r, `${r.name} will restart when it is idle.`, "info");
@@ -216,12 +273,9 @@ export function restartToast(r, { code, out } = {}) {
     return toast(r, `${questionText("restart", facts)}\nNothing was done.`, "warning",
       r.bot && facts.reasons.includes("no-session") ? ask(r, "fresh") : ask(r));
   }
-  const text = out?.refused ? refusalText(out.refused, r) : null;
+  const text = r.bot ? botRefusalText("restart", out, r) : refusalText(out?.refused, r);
   if (text) return toast(r, `${text}${out.left ? `\nCheck ${out.left}: it may have been left running.` : ""}`, "warning");
-  // A bot's other refusals have the pack's own text for their code; with no code, its words are
-  // shown as they are, never read.
-  if (r.bot && out?.refused && out.error) return toast(r, menuError(restartAnswer({ code, out }).refused, "Restart", out.refused), "warning");
-  return unconfirmed(r, r.bot && typeof out?.error === "string" ? out.error : null);
+  return unconfirmed(r);
 }
 
 /** Whether an update's answer proves a new version: both were read, and they differ. */
@@ -325,10 +379,11 @@ async function stop(r, io) {
     return toast(r, out.stopped ? `Stopped ${r.name}.` : `${r.name} isn't running.`, "info");
   }
   const facts = askOf(out);
+  const text = botRefusalText("stop", out, r);
+  // The pane did stop, so "nothing was done" would be false. "stop-failed" is `am stop`'s word for no code.
+  if (out?.paneAction === "stopped" && (facts || text || out.refused === "stop-failed")) return toast(r, STOPPED_LINKED, "warning");
   if (facts) return toast(r, `${questionText("stop", facts)}\nNothing was done.`, "warning", ask(r));
-  const known = out?.refused ? refusalText(out.refused, r) : null;
-  if (known) return toast(r, known, "warning");
-  return out?.refused ? toast(r, stopRefusal(out), "warning") : unconfirmed(r);
+  return text ? toast(r, text, "warning") : unconfirmed(r);
 }
 
 /**

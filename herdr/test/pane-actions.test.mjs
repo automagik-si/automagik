@@ -35,10 +35,16 @@ function fakeIo({ panes = [live()], cli = { code: 0, out: null }, kill = { code:
 const run = async (request, options) => { const { io, calls } = fakeIo(options); return { toast: await A.runRequest(request, io), calls }; };
 const kills = (calls) => calls.filter((c) => c[0] === "hc" && c[1] === "kill");
 
-test("pure: no herdr or gpui import, and no text is chosen by reading a message", () => {
+test("pure: no herdr or gpui import, and nothing that reads a message is imported", () => {
   const text = readFileSync(new URL("../mods/am-sidebar/paneActions.js", import.meta.url), "utf8");
   assert.doesNotMatch(text, /from "(?:herdr|gpui|node:)/);
   assert.doesNotMatch(text, /\.test\((?:out|r|answer|result)\.(?:error|err|stderr|message|last)/);
+  // menuCopy.js, actionError.js and restart.js's restartAnswer choose their text by matching the CLI's.
+  const imports = new Map([...text.matchAll(/^import \{([^}]*)\} from "\.\/([^"]+)";$/gm)].map((m) => [m[2], m[1].split(",").map((n) => n.trim())]));
+  assert.equal(imports.size, (text.match(/^import\b/gm) ?? []).length, "every import is read here");
+  assert.doesNotMatch(text, /\bimport\s*\(/);
+  for (const file of ["menuCopy.js", "actionError.js"]) assert.ok(!imports.has(file), file);
+  for (const name of ["restartAnswer", "restartRefusal"]) assert.ok(!imports.get("restart.js").includes(name), name);
 });
 
 // ---- the shared requests ----
@@ -161,13 +167,57 @@ test("a bot's restart: am restart with the pin, refused while busy unless told t
   assert.deepEqual([reused.toast.body, reused.calls.length], [A.CHANGED, 1], "another program on that address: am restart isn't called");
   assert.equal((await run(req(bot), { cli: { code: 1, out: { refused: "binding", error: "x" } } })).toast.body, A.CHANGED);
   const own = await run(req(bot), { cli: { code: 1, out: { refused: "login", error: "t9: its login differs." } } });
-  assert.match(own.toast.body, /^Pane t9 uses a different Claude login and the restart can't keep it\./, "the bot form's own text for the code");
+  assert.match(own.toast.body, /Claude login the pane was started with\./, "the code's own text");
   const uncoded = await run(req(bot), { cli: { code: 1, out: { error: "Something new." } } });
-  assert.equal(uncoded.toast.body, "Could not confirm the restart. Check fix-login.\nSomething new.", "no code: the CLI's words are shown, never read");
+  assert.equal(uncoded.toast.body, "Could not confirm the restart. Check fix-login.", "no code: the CLI's words are neither read nor shown");
   // `am restart` names a lost conversation by its own code; the toast's button starts a new one.
   const lost = await run(req(bot), { cli: { code: 1, out: { refused: "session-unknown", error: "x" } } });
   assert.equal(lost.toast.body, "This agent cannot resume. Restart starts a new conversation.\nNothing was done.");
   assert.deepEqual(lost.toast.action.args, { terminal: "t9", step: "fresh" });
+});
+
+// ---- a bot's refusals ----
+
+const botReq = (what, more = {}) => req({ what, bot: "b-1", project: "/p", name: "Reviewer", ...more });
+/** Messages menuCopy.js would have matched, or shown: none may change a text or appear in one. */
+const TRAPS = ["hc get t7 failed: offline", "Something unexpected. Run am restart --force", "vm can't be reached: vm stopped answering",
+  "Reviewer has duplicate live labels in t7, t8; inspect those panes before restarting.", "t7: its launch gives no Claude login in the recovered app home."];
+
+test("a bot's unknown refusal is only \"could not confirm\", whatever its message says", async () => {
+  for (const what of ["restart", "stop"]) for (const refused of ["future-code", "toString", "stop-failed", "usage", undefined]) for (const error of [...TRAPS, undefined]) {
+    const { toast } = await run(botReq(what), { cli: { code: 1, out: { refused, error } } });
+    assert.deepEqual(toast, { title: `${what === "stop" ? "Stop bot" : "Restart"}: Reviewer`, body: `Could not confirm the ${what}. Check Reviewer.`,
+      level: "warning", timeout: 15_000, action: { name: "am-sidebar.show", args: { terminal: "t9" } } }, `${what} ${refused}: ${error}`);
+  }
+  const pane = await run(req(), { cli: { code: 1, out: { ok: false, refused: "future-code", error: TRAPS[0] } } });
+  assert.deepEqual([pane.toast.body, pane.toast.action.name], ["Could not confirm the restart. Check fix-login.", "am-sidebar.show"], "a plain agent too");
+});
+
+test("every code of a bot's Restart and Stop has one text, and its message is never read", async () => {
+  for (const what of ["restart", "stop"]) for (const refused of [...Object.keys(A.BOT_REFUSALS[what]), "pane-changed", "binding", "working", "helpers", "future-code"]) {
+    // A message that is read at all fails here, whatever is done with it.
+    const out = Object.defineProperty({ refused }, "error", { enumerable: true, get() { throw new Error(`${what} ${refused}: read the message`); } });
+    const { io } = fakeIo({ cli: { code: 1, out } });
+    const logged = [];
+    io.log = (e) => logged.push(e.message);
+    const toast = await A.runRequest(botReq(what), io);
+    assert.deepEqual(logged, []);
+    if (Object.hasOwn(A.BOT_REFUSALS[what], refused)) assert.doesNotMatch(toast.body, /Could not confirm the|undefined|null|--/, `${what} ${refused}`);
+    for (const error of TRAPS) assert.deepEqual((await run(botReq(what), { cli: { code: 1, out: { refused, error } } })).toast, toast, `${what} ${refused}: ${error}`);
+  }
+});
+
+test("a bot's refusal names the pane and the machine only from the answer's own fields", async () => {
+  const body = async (what, out, more) => (await run(botReq(what, more), { panes: [live({ address: more?.terminal ?? "t9" })], cli: { code: 1, out } })).toast.body;
+  const lab = { terminal: "lab/t9", machine: "lab" };
+  for (const what of ["restart", "stop"]) {
+    assert.equal(await body(what, { refused: "machine-unreachable", error: TRAPS[2] }, lab), "Herdr couldn't reach lab. Check the connection and try again.");
+    assert.equal(await body(what, { refused: "machine-unreachable", machine: "vm" }), "Herdr couldn't reach vm. Check the connection and try again.");
+    assert.equal(await body(what, { refused: "machine-unreachable" }), "Herdr couldn't reach its machine. Check the connection and try again.");
+    assert.equal(await body(what, { refused: "launch-folder-unverified", terminal: "t7" }, lab), "Herdr couldn't confirm where pane lab/t7 was started. Check the pane before trying again.");
+    assert.equal(await body(what, { refused: "launch-folder-unverified" }), "Herdr couldn't confirm where the pane was started. Check the pane before trying again.");
+  }
+  assert.match(await body("restart", { refused: "login", terminal: "t7" }), /Claude login pane t7 was started with\./);
 });
 
 // ---- close ----
@@ -239,8 +289,12 @@ test("Stop bot: each refusal's own copy, never its command", async () => {
     [{ refused: "pane-owner", error: "The pane may belong to another bot. Nothing was changed." }, "This pane or one of its helpers may belong to another bot. Check the panes before stopping."],
     [{ refused: "unbound-pane", error: "The pane is running without an attachment record." }, "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal."],
     [{ refused: "detach-failed", paneAction: "stopped", error: "The pane was stopped, but its attachment couldn't be closed." }, "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again."],
-    [{ refused: "machine-unreachable", error: "vm can't be reached: vm stopped answering" }, "Herdr couldn't reach vm (vm stopped answering). Check the connection and try again."],
-    [{ refused: "machine-unreachable", error: "vm can't be reached: ." }, "Herdr couldn't reach vm. Check the connection and try again."],
+    [{ refused: "pane-changed", paneAction: "stopped", error: "The pane was stopped, but its attachment couldn't be confirmed closed." }, "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again."],
+    [{ refused: "stop-failed", paneAction: "stopped", error: "The pane was stopped, but its attachment couldn't be confirmed closed." }, "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again."],
+    [{ refused: "future-code", paneAction: "stopped", error: "The pane was stopped." }, "Could not confirm the stop. Check Reviewer."],
+    [{ refused: "chosen-home", error: "t10 is a worker on a chosen agent home; it can't be a Bot's seat." }, "A worker in this pane or under it uses a separate login. Let the worker finish before stopping the bot."],
+    [{ refused: "own-pane", error: "Run this from a pane that will stay open." }, "Stop the bot from a pane that will stay open."],
+    [{ refused: "machine-unreachable", error: "vm can't be reached: vm stopped answering" }, "Herdr couldn't reach its machine. Check the connection and try again."],
     [{ refused: "working", error: "Reviewer is working. Wait for an idle pane or pass --force to stop it now." }, "It is working. Stopping now cuts its turn.\nNothing was done."],
   ]) {
     const { toast, calls } = await run(stop, { cli: { code: 1, out } });
@@ -293,5 +347,7 @@ test("pins: made of what is known, matched whole", () => {
   assert.equal(A.pinOf({ core: "core1", terminal: "lab/t9", created_ms: 100 }), PIN);
   for (const missing of [{ core: null }, { terminal: null }, { created_ms: null }]) assert.equal(A.pinOf({ core: "core1", terminal: "t9", created_ms: 100, ...missing }), null);
   assert.ok(A.samePin(PIN, live()) && A.samePin(PIN, live({ address: "lab/t9" })));
-  for (const pin of [null, "", "t9/100", "core1/t9/", "core1/t9/x"]) assert.equal(A.samePin(pin, live({ created_ms: 0 })), false, String(pin));
+  // Against the creation time the pin names, so only its shape can refuse it.
+  for (const pin of [null, "", "t9/100", "/t9/100", "core1//100", "x/core1/t9/100"]) assert.equal(A.samePin(pin, live({ created_ms: 100 })), false, String(pin));
+  for (const pin of ["core1/t9/", "core1/t9/x"]) assert.equal(A.samePin(pin, live({ created_ms: 0 })), false, pin);
 });

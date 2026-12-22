@@ -8,7 +8,7 @@ import { cases, load, setSnapshot, sidebar as drawnSidebar, state } from "./side
 import { ROW_HEIGHT } from "../mods/am-sidebar/rowMenu.js";
 import { BEAT_MS, BEAT_STALE_MS, CHANGED, FRESH_MS, NOBODY, PaneRunner, REQUESTS_KEY, RUNNING_KEY, runningText } from "../mods/am-sidebar/paneActions.js";
 
-const { RowMenu, openRowMenu, rowOf } = await import("../mods/am-sidebar/rowMenuView.js");
+const { RowMenu, herdrIo, openRowMenu, rowOf } = await import("../mods/am-sidebar/rowMenuView.js");
 
 const claude = { key: "claude", name: "Claude Code", agent: true };
 const term = (address, more = {}) => ({ address, state: "live", created_ms: 100, name: "fix-login", status: "idle", cwd: "/work/app", program: claude, foreground: { argv: ["claude"], cwd: "/work/app" }, labels: {}, ...more });
@@ -96,6 +96,38 @@ test("what a row is: its name, folder, agent and machine from what the sidebar l
   assert.deepEqual([away.agent, away.machine, away.offline], ["antigravity", "lab", true]);
   assert.match(open({ terminal: "lab/t9" }).text(), /lab is offline/);
   assert.equal(rowOf({ bot: { bot: "b-1", name: "Reviewer" } }).kind, "stopped");
+});
+
+// Herdr's own snapshot (fixtures/sidebar/owner-2026-11-02.json) names Claude Code "claude-code"
+// and gives no `foreground`.
+test("an agent as Herdr reports it: its program's key is the one Update knows", () => {
+  const real = (address, key) => {
+    const { foreground: _none, ...t } = term(address, { program: { key, agent: true } });
+    return t;
+  };
+  const labels = (p) => { const m = open(p); return all(m.draw()).filter((n) => n.click).map(textOf); };
+  const show = (key) => { state.terminals = [real("t9", key)]; state.agentRows[0].program = { key, agent: true }; };
+  show("claude-code");
+  assert.equal(rowOf({ terminal: "t9" }).agent, "claude");
+  assert.ok(labels({ terminal: "t9", kind: "agent" }).includes("Update Claude Code…"));
+  const bot = { bot: "b-1", name: "Reviewer", project: "/p", agent: null, live: "t9", liveCreated: 100, focus: "t9", focusCreated: 100 };
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "claude", "a bot with no agent of its own");
+  show("agy");
+  assert.equal(rowOf({ terminal: "t9" }).agent, "antigravity");
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "antigravity");
+  assert.ok(labels({ terminal: "t9", kind: "bot", bot }).includes("Update Antigravity…"));
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "claude-code" } }).agent, "claude", "its own agent, by any of its names");
+  show("zsh");
+  assert.equal(rowOf({ terminal: "t9" }).agent, "zsh", "a program that is no agent keeps its key");
+  assert.ok(!labels({ terminal: "t9", kind: "agent" }).some((l) => l.startsWith("Update")));
+});
+
+// #231: a linked machine's terminal names its parent by the bare id it has there.
+test("the terminals that end with one are those of its own machine", () => {
+  state.terminals = [term("t2"), term("t3", { parent: "t2" }), term("box/t2"), term("box/t3", { parent: "t2" }), term("box/t4", { parent: "t3" }), term("box/t5", { parent: "box/t2" })];
+  const below = (address) => herdrIo({ sleep: async () => {} }).below(address).map((t) => t.address).sort();
+  assert.deepEqual(below("box/t2"), ["box/t3", "box/t4", "box/t5"]);
+  assert.deepEqual(below("t2"), ["t3"]);
 });
 
 test("an idle agent restarts at once: checked, taken by the sidebar, one toast with its new address", async () => {

@@ -206,10 +206,6 @@
       "to": "am/machineUpdates.js"
     },
     {
-      "from": "herdr/mods/am-sidebar/menuCopy.js",
-      "to": "am/menuCopy.js"
-    },
-    {
       "from": "herdr/mods/am-sidebar/meter-keys.json",
       "to": "am/meter-keys.json"
     },

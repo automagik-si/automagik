@@ -10,7 +10,7 @@ import { MACHINE_EXEC_MS, honoursTimeout, runCli } from "./launch.js";
 import { restoreDiscovery } from "./bots.js";
 import { openBotForm, restartQueued } from "./create.js";
 import { BOT_LABEL } from "./model.js";
-import { agentKeyOfArgv } from "./models.js";
+import { agentKeyOfArgv, resolveAgent } from "./models.js";
 import { WORKER_OF_LABEL } from "./workers.js";
 import { clickActionOf } from "./rows.js";
 import { CHANGED, NOBODY, REQUESTS_KEY, askOf, claimOf, paneRestartArgs, pinOf, post, readFacts, refusalText, samePin, updateArgs, without } from "./paneActions.js";
@@ -44,10 +44,11 @@ export function rowOf(p) {
   const machine = p.machine ?? bot?.machine ?? machineOf(terminal);
   const focusedPane = all.find((x) => x?.address === bot?.terminal);
   const front = agentKeyOfArgv(t?.foreground?.argv) ?? t?.program?.key ?? a?.program?.key ?? null;
+  const agent = bot?.agent ?? front; // Herdr's word for a program ("claude-code", "agy") is not always our key
   return {
     kind: p.kind ?? (bot ? (terminal ? "bot" : "stopped") : "agent"), terminal,
     name: bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal || "This terminal"),
-    agent: bot ? bot.agent ?? front : front === "agy" ? "antigravity" : front,
+    agent: resolveAgent(agent) ?? agent,
     status: a?.status ?? (typeof t?.status === "string" ? t.status : t?.status?.state) ?? null,
     machine, offline: Boolean(machine && (bot?.stale || away(machine))), pinned: Boolean(a?.pinned),
     pinnable: Boolean(a), unread: Object.hasOwn(shared(UNREAD_KEY) ?? {}, terminal ?? ""),
@@ -90,9 +91,11 @@ async function childrenOf(pid, machine) {
 
 /** The live terminals that end with `address`, at any depth. */
 function belowOf(address) {
+  // A linked machine's terminal can name its parent by the bare id it has there (#231).
+  const parentOf = (t) => (t.parent && !t.parent.includes("/") && machineOf(t.address) ? `${machineOf(t.address)}/${t.parent}` : t.parent);
   const live = (terminals() ?? []).filter((t) => t?.state === "live" && t.die_with_parent !== false);
   const out = [], seen = new Set([address]);
-  for (const at of seen) for (const t of live) if (t.parent === at && !seen.has(t.address)) { seen.add(t.address); out.push(t); }
+  for (const at of seen) for (const t of live) if (parentOf(t) === at && !seen.has(t.address)) { seen.add(t.address); out.push(t); }
   return out;
 }
 
