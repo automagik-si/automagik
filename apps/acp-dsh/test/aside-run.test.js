@@ -442,3 +442,16 @@ test('cancelling an image review waits for its process tree and clears scratch',
     assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' })
   }
 })
+
+test('the fixture reads a row once its line is finished, and still refuses a broken one', t => {
+  const world = asideWorld(t)
+  const trace = join(world.dir, 'trace.ndjson')
+  const first = JSON.stringify({ event: 'start' }) + '\n'
+  const second = JSON.stringify({ event: 'held', prompt: 'x'.repeat(8192) }) + '\n'
+  writeFileSync(trace, first + second.slice(0, 4180))
+  assert.deepEqual(world.events().map(row => row.event), ['start'])
+  writeFileSync(trace, first + second)
+  assert.deepEqual(world.events().map(row => row.event), ['start', 'held'])
+  writeFileSync(trace, first + second.slice(0, 4180) + '\n')
+  assert.throws(() => world.events(), SyntaxError)
+})

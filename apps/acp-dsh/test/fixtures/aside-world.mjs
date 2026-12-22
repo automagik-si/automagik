@@ -91,8 +91,11 @@ export function asideWorld(t, options = {}) {
   }
   const cli = adapter?.agents.get(provider)
   wireCodex(cli)
-  const events = () => (existsSync(traceFile)
-    ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+  // The fake CLI may be in the middle of a long line: a row counts once its newline is there.
+  const events = () => {
+    const text = existsSync(traceFile) ? readFileSync(traceFile, 'utf8') : ''
+    return text.slice(0, text.lastIndexOf('\n') + 1).split('\n').filter(Boolean).map(JSON.parse)
+  }
   const ready = async () => {
     if (provider === 'acp-codex' && confirm) await service.accountConfirm(provider)
   }
