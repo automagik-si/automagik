@@ -522,8 +522,9 @@ on the bots the sidebar already knows and refresh behind.
 assistant message's input plus cache-read and cache-creation tokens; `am ls --json` and
 `am show <bot>` report it. A bot may store a threshold in tokens (`restartAt`, set with
 `am edit <bot> --restart-at N`, dropped with `--restart-at default`): a main bot defaults to
-250000; a member defaults by the model it runs (claude-opus-5-5 160000, gemini-4-carbon 180000,
-gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000) and has none on any other model.
+250000; a member defaults by the model it runs (claude-opus-5-6 and claude-opus-5-5 160000,
+gemini-4-carbon 180000, gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000) and has none on
+any other model.
 `--no-restart-at` gives a member no threshold whatever its model. `am show --json` names where
 the threshold comes from (`restartAtSource`: `pinned`, `default` or `model`). `am restart --due [--dry-run] [--all]` asks every seat over
 its threshold to write a handoff to the exact path printed by the command, under

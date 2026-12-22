@@ -40,6 +40,18 @@ test("#1491 modelOptions: an older pin stays the selected extra entry, never a l
   assert.equal(modelOptions(info).some((o) => o.id === "claude-fable-5-1"), false);
 });
 
+test("a bot pinned to claude-opus-5-5 opens its edit form on that pin, and saves", () => {
+  const bot = { ...FILE.bots[0], model: "claude-opus-5-5" };
+  const file = { ...FILE, bots: [bot] };
+  const info = modelInfo("claude", {}); // no configured default: acceptance comes from the list
+  const form = formFrom({ mode: "edit", bot, file });
+  assert.equal(form.pin, "claude-opus-5-5");
+  assert.ok(info.models.includes("claude-opus-5-6"));
+  assert.equal(info.models.includes("claude-opus-5-5"), false);
+  assert.deepEqual(modelOptions(info, form.pin).at(-1), { id: "claude-opus-5-5", label: "claude-opus-5-5", hint: "not in the list" });
+  assert.equal(problemOf(form, { key: KEY, file, info }), null);
+});
+
 test("#1491 the copied command line quotes a 1M-context id", () => {
   assert.equal(shellQuote("claude-fable-5-2[1m]"), "'claude-fable-5-2[1m]'");
   assert.equal(opt("model", "claude-fable-5-2[1m]"), "--model='claude-fable-5-2[1m]'");

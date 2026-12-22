@@ -58,7 +58,7 @@ export const modelRefusal = (agentKey) => FIXED_MODEL[agentKey] ?? null;
 export function antigravityModelRefusal(agent, model) {
   if (agent !== "antigravity" || typeof model !== "string"
     || !/(?:^|[/:.])(?:claude[-_\s]+)?opus(?=$|[-_.\s[(])/i.test(model.trim())) return null;
-  return { refused: "opus-via-antigravity", error: "Claude Opus is refused on Antigravity. Use --agent claude --model claude-opus-5-5." };
+  return { refused: "opus-via-antigravity", error: "Claude Opus is refused on Antigravity. Use --agent claude --model claude-opus-5-6." };
 }
 
 /**
@@ -249,8 +249,8 @@ export function defaultModel(agentKey, { home, read }) {
 // Claude Code's current menu (offered): aliases and model ids. Older ids live in
 // CLAUDE_ACCEPTED_ONLY so a pinned bot still starts. A `[1m]` id goes to --model as its
 // own argv word.
-const CLAUDE_MODELS = ["opus", "sonnet", "haiku", "claude-fable-5-2", "claude-fable-5-2[1m]", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
-const CLAUDE_ACCEPTED_ONLY = ["claude-fable-5-1"];
+const CLAUDE_MODELS = ["opus", "sonnet", "haiku", "claude-fable-5-2", "claude-fable-5-2[1m]", "claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const CLAUDE_ACCEPTED_ONLY = ["claude-fable-5-1", "claude-opus-5-5"];
 
 /** Where the cache lives under an app home; the folder holds the pack's ledgers too. */
 export const AG_MODELS_FILE = "automagik-herdr/antigravity-models.json";
