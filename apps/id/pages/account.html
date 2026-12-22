@@ -11,6 +11,7 @@
 <link rel="icon" type="image/png" href="/assets/icon.png">
 <link rel="stylesheet" href="/id.css">
 <link rel="stylesheet" href="/account.css">
+<script src="/i18n.js" defer></script>
 <script src="/account.js" defer></script>
 </head>
 <body data-page="account">
@@ -50,12 +51,22 @@
           <button class="button primary" type="button" id="choose-photo" aria-describedby="photo-help">Choose photo</button>
           <button class="button secondary" type="button" id="remove-photo" hidden disabled>Remove photo</button>
         </div>
+        <div class="language" id="language" role="group" aria-labelledby="language-label" aria-describedby="language-help">
+          <p class="field-label" id="language-label">Language</p>
+          <div class="language-choices">
+            <button class="button secondary" type="button" id="language-auto" data-locale="" aria-pressed="false">Automatic</button>
+            <button class="button secondary" type="button" data-locale="en" lang="en" aria-pressed="false">English</button>
+            <button class="button secondary" type="button" data-locale="pt-BR" lang="pt-BR" aria-pressed="false">Português</button>
+            <button class="button secondary" type="button" data-locale="es" lang="es" aria-pressed="false">Español</button>
+          </div>
+          <p class="note photo-help" id="language-help">Apps use this the next time you sign in to them. Automatic follows your browser.</p>
+        </div>
       </div>
       <div class="view" data-view="retry" hidden>
         <button class="button primary" type="button" id="retry-account">Try again</button>
       </div>
       <p class="account-status" id="account-status" role="status" aria-atomic="true"></p>
-      <noscript><p>Turn on JavaScript to manage your account.</p></noscript>
+      <noscript><p lang="en">Turn on JavaScript to manage your account.</p><p lang="pt-BR">Ative o JavaScript para gerenciar sua conta.</p><p lang="es">Activa JavaScript para administrar tu cuenta.</p></noscript>
     </section>
 
     <div class="host" id="host" hidden>

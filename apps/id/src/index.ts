@@ -22,6 +22,7 @@ import { ADMISSION_HEADER, ADMISSION_MESSAGES, DEFAULT_USER_NAME } from './admis
 import { GRANT_INVALIDATIONS, GRANT_STATUS } from './strict-oauth-grants';
 import { DEVICE_ROUTES, deviceDecision, deviceRoute, type DeviceSession } from './device-authorization';
 import { avatarClaimUrl, mutateAvatar, serveAvatar } from './avatar';
+import { mutateLocale, pageInLanguage } from './locale';
 import { PASSKEY_COUNTER_PATH, PASSKEY_LOOKUP_PATH, passkeyService } from './passkey-lookup';
 import clients from '../clients.json';
 import { clearGoogleCookie, googleAccountMethods, googleEnabled, GOOGLE_BEGIN, GOOGLE_CALLBACK,
@@ -184,8 +185,9 @@ const router = {
     if (url.pathname === '/avatars' || url.pathname.startsWith('/avatars/')) {
       return serveAvatar(request, env.DB, url.pathname);
     }
-    if (url.pathname === '/api/id/avatar') {
-      return mutateAvatar(request, env, async () => {
+    if (url.pathname === '/api/id/avatar' || url.pathname === '/api/id/locale') {
+      const mutate = url.pathname === '/api/id/avatar' ? mutateAvatar : mutateLocale;
+      return mutate(request, env, async () => {
         const session = await createAuth(env, ctx).api.getSession({ headers: request.headers });
         return session?.user.id;
       });
@@ -219,11 +221,12 @@ const router = {
       if (env.PAGES) {
         const page = new URL(`${url.pathname.slice(1)}.html`, url.origin);
         const response = await env.PAGES.fetch(new Request(page, request));
-        if (response.ok) {
-          const headers = new Headers(response.headers);
-          headers.set('cache-control', 'no-store');
-          return new Response(response.body, { status: response.status, headers });
-        }
+        if (response.ok) return pageInLanguage(response, request.headers, async () => {
+          const current = await createAuth(env, ctx).api.getSession({
+            headers: request.headers, query: { disableCookieCache: true, disableRefresh: true },
+          });
+          return current?.user.locale;
+        });
       }
       return new Response(request.method === 'HEAD' ? null : 'page not built yet', {
         status: 501, headers: { 'cache-control': 'no-store' },

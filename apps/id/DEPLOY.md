@@ -474,6 +474,16 @@ provider credentials follow their own expiry and verifier caches. Provider
 trust can be revoked at the STS. Keep assertions, tokens and private keys out
 of logs and shared records.
 
+## Language
+
+Apply `0013_user_locale.sql` with the normal D1 migration command **before** deploying the
+Worker version that reads it. It adds two nullable columns to `user`: `locale`, the
+person's choice, and `detectedLocale`, the language their browser asked for at the last
+sign-in. Existing accounts start with both empty. The earlier Worker ignores the
+columns, so the migration can go first and can stay applied after a rollback. The other
+order is an outage: Better Auth reads both columns with every account, so the new Worker
+without them answers 500 to every sign-in.
+
 ## Scheduled cleanup
 
 `wrangler.toml` carries one cron trigger (`17 * * * *`, hourly) that the deploy
@@ -513,8 +523,9 @@ issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. App
 `0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql`,
 `0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql`,
 `0007_whatsapp_admission_name.sql`, `0008_user_avatar.sql`,
-`0009_device_authorization.sql` and `0010_google_enterprise_domain.sql`
-before enabling the new configuration.
+`0009_device_authorization.sql`, `0010_google_enterprise_domain.sql`,
+`0011_workload_identity.sql`, `0012_google_linked_domain.sql` and
+`0013_user_locale.sql` before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never
