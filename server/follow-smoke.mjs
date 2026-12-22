@@ -86,24 +86,28 @@ async function start(image, { online = false, reason = 'matching-image' } = {}) 
   throw new Error(`update report did not reach ${reason}`)
 }
 
-async function stop() { await docker(['rm', '--force', container]).catch(() => {}) }
-
-// Health answers as soon as DSH does; the entrypoint writes the launch URL on its own, a moment
-// later at times. It is renamed into place, so the file is whole once it is there.
-export async function readLaunch(file, wait = 30_000) {
-  const { existsSync, readFileSync } = await import('node:fs')
-  const deadline = Date.now() + wait
-  while (!existsSync(file)) {
-    if (Date.now() > deadline) throw new Error(`the launch URL was not written within ${wait} ms of a healthy report`)
-    await new Promise(resolve => setTimeout(resolve, 100))
+// Health can answer before the entrypoint has written the launch URL. The line it logs next comes
+// from this container, so a URL left on the volume by an earlier start never passes for it.
+export async function waitForLaunch(logs, timeoutMs = 15_000) {
+  const deadline = Date.now() + timeoutMs
+  while (!/automagik-web: startup: http:\/\/127\.0\.0\.1:3081\//.test(await logs())) {
+    if (Date.now() > deadline) throw new Error(`no startup line within ${timeoutMs} ms of a healthy report`)
+    await pause()
   }
-  return readFileSync(file, 'utf8').trim()
 }
 
+async function containerLogs() {
+  const { stdout, stderr } = await docker(['logs', container])
+  return stdout + stderr
+}
+
+async function stop() { await docker(['rm', '--force', container]).catch(() => {}) }
+
 async function welcomePlugins(install = false) {
+  await waitForLaunch(containerLogs)
   const result = await docker(['exec', container, '/nodejs/bin/node', '--input-type=module', '-e', `
-    ${readLaunch}
-    const launch = await readLaunch('/data/dsh/launch-url');
+    import fs from 'node:fs';
+    const launch = fs.readFileSync('/data/dsh/launch-url', 'utf8').trim();
     const auth = await fetch(launch, { redirect: 'manual' });
     const cookie = auth.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
     async function call(endpoint) {

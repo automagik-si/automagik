@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { AgentRun } from '../src/host/acp.js'
 import { answerAside } from '../src/host/aside-run.js'
-import { asideWorld } from './fixtures/aside-world.mjs'
+import { asideWorld, readTrace } from './fixtures/aside-world.mjs'
 import { CHECKED } from './fixtures/codex-native-world.js'
 
 const FAKE_ASIDE = join(import.meta.dirname, 'fixtures', 'fake-aside-agent.mjs')
@@ -18,8 +20,7 @@ function acpCodexAside(t, { start = CHECKED[0], reply = {}, profileModes } = {})
   const setReply = value => writeFileSync(replyFile, JSON.stringify(value))
   setReply(reply)
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const events = () => (existsSync(traceFile)
-    ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+  const events = () => readTrace(traceFile)
   const run = (request = {}) => answerAside({
     name: 'Codex',
     check: () => {},
@@ -443,15 +444,21 @@ test('cancelling an image review waits for its process tree and clears scratch',
   }
 })
 
-test('the fixture reads a row once its line is finished, and still refuses a broken one', t => {
-  const world = asideWorld(t)
-  const trace = join(world.dir, 'trace.ndjson')
+test('the fixture waits for a row still being written, and refuses one that never ends', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'acp-test-trace-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const trace = join(dir, 'trace.ndjson')
+  assert.deepEqual(readTrace(trace), [])
   const first = JSON.stringify({ event: 'start' }) + '\n'
   const second = JSON.stringify({ event: 'held', prompt: 'x'.repeat(8192) }) + '\n'
   writeFileSync(trace, first + second.slice(0, 4180))
-  assert.deepEqual(world.events().map(row => row.event), ['start'])
-  writeFileSync(trace, first + second)
-  assert.deepEqual(world.events().map(row => row.event), ['start', 'held'])
-  writeFileSync(trace, first + second.slice(0, 4180) + '\n')
-  assert.throws(() => world.events(), SyntaxError)
+  assert.throws(() => readTrace(trace), SyntaxError)
+  // Another process ends the row while this one is reading.
+  const writer = spawn(process.execPath, ['-e', `process.stdout.write('ready')
+    setTimeout(() => require('node:fs').appendFileSync(process.argv[1], process.argv[2]), 100)`,
+  trace, second.slice(4180)], { stdio: ['ignore', 'pipe', 'inherit'] })
+  const ended = once(writer, 'exit')
+  await once(writer.stdout, 'data')
+  assert.deepEqual(readTrace(trace).map(row => row.event), ['start', 'held'])
+  await ended
 })

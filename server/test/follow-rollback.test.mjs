@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
 import test from 'node:test'
-import { expectedRollbackCallerStatus, readLaunch } from '../follow-smoke.mjs'
+import { expectedRollbackCallerStatus, waitForLaunch } from '../follow-smoke.mjs'
 
 test('expectedRollbackCallerStatus returns 401 within the same DSH compatibility series', () => {
   assert.equal(expectedRollbackCallerStatus('0.2.2-rc.2', '0.2.2-rc.5'), 401)
@@ -27,13 +24,11 @@ test('expectedRollbackCallerStatus defaults strictly to 401 for malformed inputs
   assert.equal(expectedRollbackCallerStatus(2, 3), 401)
 })
 
-test('readLaunch waits for a launch URL written after the healthy report, and says when none comes', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'follow-launch-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const file = join(dir, 'launch-url')
-  await assert.rejects(readLaunch(file, 50), /the launch URL was not written within 50 ms of a healthy report/)
-  const reading = readLaunch(file)
-  writeFileSync(file + '.new', 'http://127.0.0.1:3081/?token=fixture\n')
-  renameSync(file + '.new', file)
-  assert.equal(await reading, 'http://127.0.0.1:3081/?token=fixture')
+test('waitForLaunch waits for this container\'s startup line, and says when none comes', async () => {
+  const other = 'automagik-web: image follow: updated; matching-image\n'
+  await assert.rejects(waitForLaunch(async () => other, 50), /no startup line within 50 ms of a healthy report/)
+  let reads = 0
+  await waitForLaunch(async () => ++reads < 3 ? other
+    : other + 'automagik-web: startup: http://127.0.0.1:3081/ (token in /data/dsh/launch-url)\n')
+  assert.equal(reads, 3)
 })
