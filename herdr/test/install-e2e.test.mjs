@@ -397,6 +397,8 @@ test(`e2e (b): a v0.4.0 sidebar-only install is replaced by the whole pack (${la
   writeFileSync(join(old, ".state", "projects.json"), "[\"/work/acme\"]\n");
   mkdirSync(join(m.appHome, "layouts"), { recursive: true });
   writeFileSync(join(m.appHome, PACK_LAYOUT), v03layout);
+  // Herdr's own mods the release's layout names: without them it is held, not placed.
+  for (const mod of ["changes", "files", "pane", "workspace-chrome"]) mkdirSync(join(m.mods, mod));
   mkdirSync(m.state, { recursive: true });
   writeFileSync(join(m.state, "installed-by-install.sh"), `version=${OLD}\nbefore=none\nlayout=added\n`);
   mkdirSync(dirname(m.link), { recursive: true });

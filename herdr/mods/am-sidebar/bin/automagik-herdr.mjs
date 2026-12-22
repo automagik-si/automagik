@@ -73,7 +73,7 @@ import { CAS_TRIES, DOC_CALL_MS, INDEX_NAME, LEASE_MS, LEASE_STEP_MS, PASS_BUDGE
   releaseReason, schedulerEntry, screenDigest, startFailedDecision } from "../leases.mjs";
 import { firstLineWithIdentity, passReads, wholeTextWithIdentity } from "../sessionFiles.mjs";
 import { autoStatus, readAuto, binDirOf, checkForUpdate, defaultModsDir, installUpdate, liveHome, managedPack, readMarker, relinkCli, rollback as rollbackPack, stateDirOf, writeAuto, writeMarker } from "../update.mjs";
-import { NO_UPDATE_ENV, OLD_PACK_NAME, PACK_NAME, POCKET_LINK, heldModLine, updatesOff } from "../release.js";
+import { NO_UPDATE_ENV, OLD_PACK_NAME, PACK_NAME, POCKET_LINK, heldLayoutLine, heldModLine, updatesOff } from "../release.js";
 import { MACHINE_NAME, OPT_IN, decodeExec, hcExecArgs, installOn, linkedMachines, meterScope, recordAfter, resultLine, uninstallOn } from "../meterFleet.js";
 import { DEFAULT_HOLDER_LIMIT, HOLDERS_FILE, HOLDER_NAME, LOCAL_HOLDER, MAX_HOLDER_LIMIT, chooseHolder, holderNameProblem, holderRows, holdersText,
   cutOffLines, holderCutOffs, liveProc, lossEvent, lossLine, parseCmdline, parseHolders, parseProcStat,
@@ -17897,8 +17897,9 @@ const isWorkerDone = (command, rest, opts) => command === "worker" && rest[0] ==
 
 /** The hooks notice (migrateHooks.mjs hooksNotice) on lines of its own after the summary, or "". */
 const hooksLines = (hooks) => { const lines = hooksNotice(hooks); return lines.length ? `\n${lines.join("\n")}` : ""; };
-/** Each mod an install held for a layout (update.mjs `held`, #420, #432) on a line of its own, or "". */
-const heldLines = (installed) => (installed.held ?? []).map((h) => `\n${heldModLine(h, installed.version)}`).join("");
+/** Each mod an install held for a layout (update.mjs `held`, #420, #432), and a held layout (`layoutHeld`), on a line of its own, or "". */
+const heldLines = (installed) => [...(installed.held ?? []).map((h) => heldModLine(h, installed.version)),
+  ...(installed.layoutHeld ? [heldLayoutLine(installed.layoutHeld, installed.version)] : [])].map((l) => `\n${l}`).join("");
 
 /**
  * `update`: install the latest release, `--check` only reports, `--rollback` swaps the kept

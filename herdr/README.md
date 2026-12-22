@@ -82,7 +82,10 @@ It never touches anything it did not install:
   (`--uninstall` only checks that it is there, to leave the usagemeter it shares).
 
 It adds the `automagik` layout (Herdr's main layout with the whole pack in place) when you have
-none, and replaces it only while it is the unchanged copy v0.2 to v0.4 shipped. The pack shows
+none, and replaces it only while it is the unchanged copy v0.2 to v0.4 shipped. A new layout that
+shows a mod your Herdr doesn't have in `mods/` (an older Herdr, or a mod you switched off) is held:
+the one you have stays, the run names the missing mods, and the next update or run places it once
+they are there (Herdr would show plain Herdr instead of such a layout). The pack shows
 only in a layout that names it, so while Herdr shows another one the installer asks before
 switching (or prints the `herdr-app do layout.switch` command when it can't ask). A layout of
 your own that shows the sidebar keeps its blocks: the installer only renames the pack mods it
