@@ -368,7 +368,7 @@ test("#2413 refuses explicit and inherited Antigravity Opus before making a work
     const r = s.cli(["worker", "do the task", "--branch", "feat/blocked-opus", ...flags, "--json"]);
     assert.equal(r.code, 1, flags.join(" "));
     assert.equal(r.json().refused, "opus-via-antigravity");
-    assert.match(r.err, /Use --agent claude --model claude-opus-5-5\./);
+    assert.match(r.err, /Use --agent claude --model claude-opus-5-6\./);
     assert.equal(git(s.project, "branch", "--list", "feat/blocked-opus"), "");
     assert.deepEqual(s.runs(), []);
     assert.deepEqual(s.ledger(), []);

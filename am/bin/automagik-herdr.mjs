@@ -2610,10 +2610,11 @@ Usage: am <command> [options]                   (every command takes --json and 
              [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=]
              [--restart-at N | --restart-at default | --no-restart-at]   a context threshold in tokens
                                        (#1556): a main bot defaults to 250000; a member by its model
-                                       (#2541: claude-opus-5-5 160000, gemini-4-carbon 180000,
-                                       gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000),
-                                       else none. default drops the bot's own; --no-restart-at
-                                       sets none, over a member's model default
+                                       (#2541: claude-opus-5-6 and claude-opus-5-5 160000,
+                                       gemini-4-carbon 180000, gemini-4-neon, claude-sonnet-5-5
+                                       and gpt-6.2-sol 210000), else none. default drops the
+                                       bot's own; --no-restart-at sets none, over a member's
+                                       model default
              [--wake daily@HH:MM | --no-wake]   set or clear the bot's daily wake
              [--permission-mode=] [--worker-agent=] [--worker-model=] [--worker-effort=] [--worker-template=]
              [--worker-agent-home=] [--worker-tier=]

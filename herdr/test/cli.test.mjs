@@ -504,7 +504,7 @@ test("create: lead, category, planned, look, model pin from the agent's list onl
   s.seed(team());
   const bad = s.cli(["create", "--name", "Tess", "--agent", "claude", "--model", "gpt-free-text"]);
   assert.equal(bad.code, 1);
-  assert.match(bad.err, /isn't a known claude model. Pick one of: .*claude-opus-5-5/);
+  assert.match(bad.err, /isn't a known claude model. Pick one of: .*claude-opus-5-6/);
   const unknownAgent = s.cli(["create", "--name", "Tess", "--agent", "nope"]);
   assert.match(unknownAgent.err, /isn't a coding agent Herdr knows/);
   const catUnderCaptain = s.cli(["create", "--name", "Tess", "--agent", "claude", "--lead", "Captain", "--category", "eng"]);
@@ -587,7 +587,7 @@ test("#2413 refuses Antigravity Opus in create, edit, start and restart before s
     const r = s.cli([...args, "--json"]);
     assert.notEqual(r.code, 0, args.join(" "));
     assert.equal(r.json().refused, "opus-via-antigravity", args.join(" "));
-    assert.match(r.err, /Use --agent claude --model claude-opus-5-5\./);
+    assert.match(r.err, /Use --agent claude --model claude-opus-5-6\./);
     assert.equal(readFileSync(s.botsPath, "utf8"), before);
   }
   assert.deepEqual(s.agyCalls(), [], "refusal does not refresh the model cache");
