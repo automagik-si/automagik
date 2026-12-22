@@ -59,8 +59,8 @@ env:
   # this workflow and the Node file. ci-changed-paths.test.ts follows the tests' imports and fails
   # when a rule misses one.
   MAC_DOCTOR_CHANGED_PATHS: '^(herdr/|\.github/workflows/ci\.yml$|\.github/node-versions\.json$)'
-  MAC_RESERVATIONS_CHANGED_PATHS: '^(apps/bots-dsh/(src/host/(machine-reservations|reservation-check|user-name)\.js|src/shared/(account|machine)-reservations\.js|scripts/reservations-setup\.sh|test/reservation-two-users\.test\.js|test/fixtures/reservation-driver\.mjs)$|apps/acp-dsh/src/host/reservation-evidence\.js$|\.github/workflows/ci\.yml$|\.github/node-versions\.json$)'
-  MAC_KEYCHAIN_CHANGED_PATHS: '^(apps/vault-dsh/|apps/vault-bitwarden-secrets-dsh/src/|\.github/workflows/ci\.yml$|\.github/node-versions\.json$)'
+  MAC_RESERVATIONS_CHANGED_PATHS: '^(apps/bots-dsh/(package\.json|src/host/(machine-reservations|reservation-check|user-name)\.js|src/shared/(account|machine)-reservations\.js|scripts/reservations-setup\.sh|test/reservation-two-users\.test\.js|test/fixtures/reservation-driver\.mjs)$|apps/acp-dsh/src/host/reservation-evidence\.js$|\.github/workflows/ci\.yml$|\.github/node-versions\.json$)'
+  MAC_KEYCHAIN_CHANGED_PATHS: '^(apps/vault-dsh/|apps/vault-bitwarden-secrets-dsh/(src/|package\.json$)|\.github/workflows/ci\.yml$|\.github/node-versions\.json$)'
   MAC_ACP_CHANGED_PATHS: '^(apps/acp-dsh/|\.github/workflows/ci\.yml$|\.github/node-versions\.json$)'
   BOOT_CHANGED_PATHS: '^(apps/[^/]+-dsh/|apps/desktop/(omni\.json$|profile/|test/version\.test\.js$)|scripts/boot-check\.mjs$|package\.json$|bun\.lock$|\.github/workflows/(ci|boot-check)\.yml$)'
 
@@ -183,10 +183,14 @@ jobs:
             # base.sha) can be an older base commit, so BASE...HEAD also listed every base
             # commit since then: a release bump marked herdr, am, Pocket and usagemeter as
             # changed on a docs-only pull request. The base itself is checked by its own runs.
+            # A push compares the branch before and after it, so a force push that drops commits
+            # lists their files too.
             # Include both sides of moves and keep the diff tree-only on partial clones.
             names="${RUNNER_TEMP}/changed-names.txt"
-            if ! git diff --no-renames --name-only "${BASE}...${HEAD_SHA}" > "${names}"; then
-              echo "::error::git diff ${BASE}...${HEAD_SHA} failed"
+            range="${BASE}...${HEAD_SHA}"
+            if [[ "${EVENT}" == push ]]; then range="${BASE}..${HEAD_SHA}"; fi
+            if ! git diff --no-renames --name-only "${range}" > "${names}"; then
+              echo "::error::git diff ${range} failed"
               exit 1
             fi
             grep_area() {

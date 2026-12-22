@@ -8,7 +8,7 @@
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import {
-  mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -336,6 +336,27 @@ describe('the changes job', () => {
     }
   });
 
+  test('a force push that drops a change to a Mac-only job still runs it', () => {
+    const { dir, commits: [first, dropped] } = scratchRepo([
+      { 'README.md': 'first\n' },
+      { 'apps/acp-dsh/src/host/account.js': 'export {};\n' },
+    ]);
+    try {
+      git(dir, 'branch', 'keeps-the-dropped-commit');
+      const macs = (head: string) => {
+        const { outputs } = decide({ event: 'push', base: dropped, head, cwd: dir });
+        return MAC_AREAS.filter((area) => outputs[area] === 'true');
+      };
+      expect(macs(first)).toEqual(['macacp']);
+      git(dir, 'checkout', '-q', '--detach', first);
+      writeFileSync(join(dir, 'README.md'), 'second\n');
+      git(dir, 'commit', '-q', '-am', 'another change');
+      expect(macs(git(dir, 'rev-parse', 'HEAD'))).toEqual(['macacp']);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test('checks every area when the base this checkout has cannot be compared', () => {
     const base = '0'.repeat(40);
     const result = decide({ event: 'pull_request', base, head: git(REPO, 'rev-parse', 'HEAD') });
@@ -384,7 +405,7 @@ describe('the changes job', () => {
     ['apps/vault-dsh/src/run.js', ['plugins', 'boot', 'mackeychain']],
     ['.github/workflows/desktop-build.yml', ['desktop', 'plugins']],
     ['apps/bots-dsh/src/host/pets.js', ['pets', 'plugins', 'boot']],
-    ['apps/bots-dsh/package.json', ['desktop', 'plugins', 'boot']],
+    ['apps/bots-dsh/package.json', ['desktop', 'plugins', 'boot', 'macreservations']],
     ['apps/bots-dsh/src/client/privacy.js', ['desktop', 'plugins', 'boot']],
     ['apps/bots-dsh/src/host/privacy.js', ['desktop', 'plugins', 'boot']],
     ['apps/bots-dsh/src/host/code-tree.js', ['desktop', 'plugins', 'boot']],
@@ -680,52 +701,57 @@ describe('a gated job', () => {
   });
 
   // A Mac-only job is skipped unless its rule matches, so a rule that misses a file its tests
-  // load would hide a break until the nightly run.
+  // load would hide a break until the nightly run. Starting from the files the job's own
+  // commands name, this follows relative and @automagik imports, files read through
+  // new URL(..., import.meta.url), and each module's package.json. A computed path is not followed.
   test.each([
-    ['reservations-macos', 'MAC_RESERVATIONS_CHANGED_PATHS', [
-      'apps/bots-dsh/test/reservation-two-users.test.js',
-      'apps/bots-dsh/test/fixtures/reservation-driver.mjs',
-      'apps/bots-dsh/scripts/reservations-setup.sh',
-      'apps/acp-dsh/src/host/reservation-evidence.js',
-    ]],
-    ['vault-keychain-macos', 'MAC_KEYCHAIN_CHANGED_PATHS', [
-      'apps/vault-dsh/test/keychain-macos-native.test.js',
-      'apps/vault-dsh/test/fixtures/resolve-vault.mjs',
-    ]],
-    ['acp-macos', 'MAC_ACP_CHANGED_PATHS', [
-      'apps/acp-dsh/test/native/macos-accounts.native.mjs',
-      'apps/acp-dsh/test/native/install-clis.mjs',
-      'apps/acp-dsh/test/native/offline.sb',
-      'apps/acp-dsh/test/harness-resolve.mjs',
-      'apps/acp-dsh/dev/harness/package.json',
-    ]],
-    ['herdr-macos-doctor', 'MAC_DOCTOR_CHANGED_PATHS', [
-      'herdr/test/hc-pane.test.mjs',
-      'herdr/scripts/macos-doctor-tap.mjs',
-    ]],
-  ] as const)('the %s rule covers every file its tests load', (id, rule, entries) => {
-    const steps = ci.jobs[id].steps.map((step: any) => step.run ?? '').join('\n');
+    ['reservations-macos', 'MAC_RESERVATIONS_CHANGED_PATHS', []],
+    ['vault-keychain-macos', 'MAC_KEYCHAIN_CHANGED_PATHS', []],
+    // `bun install` and `bun run harness` read these.
+    ['acp-macos', 'MAC_ACP_CHANGED_PATHS', ['apps/acp-dsh/bun.lock', 'apps/acp-dsh/dev/harness/package.json']],
+    ['herdr-macos-doctor', 'MAC_DOCTOR_CHANGED_PATHS', []],
+  ] as const)('the %s rule covers every file its tests load', (id, rule, installs) => {
+    const job = ci.jobs[id];
+    const named = job.steps.flatMap((step: any) => {
+      const cwd = step['working-directory'] ?? job.defaults?.run?.['working-directory'] ?? '.';
+      return [...(step.run ?? '').matchAll(/(?:^|\s)(\.{0,2}\/?[\w-][\w./-]*\.(?:m?js|sh|sb))(?=\s|$)/gm)]
+        .map(([, path]) => join(cwd, path));
+    });
+    expect(named.some((file: string) => /\.(test|native)\.m?js$/.test(file)), `${id} names a test`).toBe(true);
     const pattern = new RegExp(ci.env[rule]);
     const seen = new Set<string>();
-    const queue: string[] = [...entries];
+    const queue: string[] = [...named, ...installs];
     while (queue.length > 0) {
       const file = queue.pop()!;
       if (seen.has(file)) continue;
       seen.add(file);
+      // A folder is only a base for other paths.
+      if (existsSync(join(REPO, file)) && statSync(join(REPO, file)).isDirectory()) continue;
       expect(pattern.test(file), `${rule} must match ${file}`).toBe(true);
       if (!/\.m?js$/.test(file)) continue;
+      // The reservations job copies this one file out of its package, so no package.json is read.
+      if (!file.endsWith('/reservation-evidence.js')) {
+        let folder = dirname(file);
+        while (!existsSync(join(REPO, folder, 'package.json'))) folder = dirname(folder);
+        queue.push(join(folder, 'package.json'));
+      }
       const source = readFileSync(join(REPO, file), 'utf8');
-      for (const [, path] of source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+      const relative = [
+        ...source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g),
+        ...source.matchAll(/\bnew URL\(\s*['"](\.{1,2}\/[^'"]+)['"],\s*import\.meta\.url/g),
+      ];
+      for (const [, path] of relative) {
         // The job installs this driver at the root of a copy of apps/bots-dsh, beside ../acp.
-        const target = file.endsWith('/reservation-driver.mjs')
+        queue.push(file.endsWith('/reservation-driver.mjs')
           ? join('apps/bots-dsh', path.replace('../acp/', '../acp-dsh/'))
-          : join(dirname(file), path);
-        queue.push(target);
+          : join(dirname(file), path));
+      }
+      for (const [, name, path] of source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"]@automagik\/([\w-]+)(\/[^'"]+)?['"]/g)) {
+        const manifest = JSON.parse(readFileSync(join(REPO, 'apps', name, 'package.json'), 'utf8'));
+        queue.push(join('apps', name, manifest.exports[`.${path ?? ''}`]));
       }
     }
-    // The walk followed imports, and the job still runs the first file.
-    expect(seen.size).toBeGreaterThan(entries.length);
-    expect(steps).toContain(entries[0].split('/').at(-1)!);
+    expect(seen.size).toBeGreaterThan(named.length + installs.length + 1);
   });
 
   test('the landing rule covers every derived-art source in the manifest', () => {

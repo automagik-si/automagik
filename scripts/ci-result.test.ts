@@ -145,18 +145,24 @@ describe('the CI result job', () => {
     });
   }
 
+  const MAC_ONLY = Object.keys(GATED).filter((id) => String(ci.jobs[id]['runs-on']).startsWith('macos'));
+  test('every Mac-only job has an area of its own', () => {
+    expect(MAC_ONLY).toHaveLength(4);
+    expect(new Set(MAC_ONLY.map((id) => GATED[id])).size).toBe(4);
+  });
+
   for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch', 'merge_group']) {
-    test(`accepts a skip for an unchanged Mac-only job on a pull request or push (event: ${event})`, () => {
-      const needs = Object.fromEntries(JOBS.map((id) => [id, { result: 'success' }]));
-      const skip = (macacp: string) => runResult(event, {
+    test.each(MAC_ONLY)(`accepts a skip of unchanged %s only on a pull request or push (event: ${event})`, (id) => {
+      const needs = Object.fromEntries(JOBS.map((job) => [job, { result: 'success' }]));
+      const skip = (output: string) => runResult(event, {
         ...needs,
-        changes: { result: 'success', outputs: { macacp } },
-        'acp-macos': { result: 'skipped' },
+        changes: { result: 'success', outputs: { [GATED[id]]: output } },
+        [id]: { result: 'skipped' },
       });
       expect(skip('false').status).toBe(event === 'pull_request' || event === 'push' ? 0 : 1);
       const changed = skip('true');
       expect(changed.status).toBe(1);
-      expect(changed.stdout).toMatch(/::error::.*acp-macos \(skipped\)/);
+      expect(changed.stdout).toContain(`${id} (skipped)`);
     });
   }
 
