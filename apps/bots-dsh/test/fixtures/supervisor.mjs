@@ -21,9 +21,23 @@ export const digest = (algorithm, bytes, encoding = 'hex') => createHash(algorit
 export const read = path => JSON.parse(fs.readFileSync(path))
 export const write = (path, value) => fs.writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
 
+// Node runs `after` hooks in the order they were added, and one that throws skips the rest. A
+// process must be gone before its folder is: removing the folder under a live writer fails with
+// ENOTEMPTY, and the skipped hooks then leave their environment variables to the next tests.
+const processes = new WeakMap()
+export function stopBeforeRemoval(t, stop) {
+  processes.get(t).push(stop)
+}
+
 export function fixture(t, { plugins = [BOTS], bundles, baseManifest, fromVersions = {}, mode } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'bots-supervisor-')))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const stops = []
+  processes.set(t, stops)
+  t.after(async () => {
+    try {
+      for (const stop of stops) await stop()
+    } finally { fs.rmSync(root, { recursive: true, force: true }) }
+  })
   const home = join(root, 'dsh')
   const profile = 'web'
   const profileDir = join(home, 'profiles', profile)
@@ -88,7 +102,7 @@ export function fixture(t, { plugins = [BOTS], bundles, baseManifest, fromVersio
     }
   })
   const testEnv = { ...process.env }
-  for (const key of ['NODE_OPTIONS', 'NPM_CONFIG_REGISTRY', 'npm_config_registry', 'AUTOMAGIK_SUPERVISOR_BOOT', 'AUTOMAGIK_SUPERVISOR_VERSION']) {
+  for (const key of ['NODE_OPTIONS', 'NPM_CONFIG_REGISTRY', 'npm_config_registry', 'AUTOMAGIK_HOST_CLIENT', 'AUTOMAGIK_SUPERVISOR_BOOT', 'AUTOMAGIK_SUPERVISOR_VERSION']) {
     delete testEnv[key]
   }
   const env = {
