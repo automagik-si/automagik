@@ -52,6 +52,9 @@ export function install(rt) {
     const { direct, self, taskOwner, scheduledOwner, past } = sessionOwnerClaims(rt, sessionId)
     return [direct, self, taskOwner, scheduledOwner, past].some(claim => claim !== undefined)
       || rt.taskOwners?.has(sessionId) === true || rt.roomOf?.(sessionId) !== undefined
+      // A saved task is the host's even when no Bot asked for it. A DSH bot's chats and the tasks
+      // no longer saved are in the agents records.
+      || Object.hasOwn(rt.state?.tasks ?? {}, sessionId) || rt.agentOf?.(sessionId) !== undefined
   }
   // A Session another plugin runs for a Bot (an Omni thread, an Answer Mode child): ACP agents read
   // no system prompt section, so its owner's text reaches them here (#2643). Never a Session this

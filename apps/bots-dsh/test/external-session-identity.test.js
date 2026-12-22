@@ -32,7 +32,8 @@ function host(t) {
     isBotSession: id => id === 'ada-chat' || id === 'ada-group',
     taskOwners: new Map([['live-task', { botId: 'ada' }]]),
     pastOwners: new Map([['old-part', { botId: 'ada' }]]),
-    state: { tasks: { 'saved-task': { from: 'ada' } } },
+    // The second one is a task no Bot asked for.
+    state: { tasks: { 'saved-task': { from: 'ada' }, 'plain-task': { title: 'Sample' } } },
     scheduledNativeOwner: id => (id === 'scheduled' ? 'ada' : undefined),
     teamCurrent: () => true,
     solverPolicyOf: () => ({ state: 'none' }),
@@ -79,11 +80,14 @@ test('a returned identity is a copy, and the Bot record and text are read fresh'
 
 test('a Session the team host knows is never taken over by another plugin', t => {
   const h = host(t)
-  const mine = ['ada-chat', 'ada-group', 'ada', 'relay', 'live-task', 'saved-task', 'old-part', 'scheduled']
+  const mine = ['ada-chat', 'ada-group', 'ada', 'relay', 'live-task', 'saved-task', 'plain-task', 'old-part', 'scheduled']
   const before = mine.map(id => h.read(id)?.instructions)
-  h.rt.hooks.sessionOwner(() => ({ botId: 'bia', instructions: 'OTHER-TEXT' }))
+  const asked = []
+  let current
+  h.rt.hooks.sessionOwner(() => ({ botId: 'bia', get instructions() { asked.push(current); return 'OTHER-TEXT' } }))
+  assert.deepEqual(mine.map(id => { current = id; return h.read(id)?.instructions }), before)
+  assert.deepEqual(asked, [], 'the text is not even read')
   assert.equal(h.read('free').instructions, 'OTHER-TEXT', 'the hook itself answers')
-  assert.deepEqual(mine.map(id => h.read(id)?.instructions), before)
 })
 
 test('an owner with no text, or one that is not a text, sends no identity', t => {
@@ -124,7 +128,9 @@ test('a refusal known before the text is read never reads it', t => {
       botId = later
       return owner
     })
-    assert.equal(h.read('thread-1')?.instructions, expected ? THREAD : undefined, `${current} ${later}`)
+    const identity = h.read('thread-1')
+    if (expected) assert.equal(identity.instructions, THREAD)
+    else assert.equal(identity, undefined, `${current} ${later}`)
     assert.equal(reads, expected, `${current} ${later}`)
   }
 })
@@ -172,6 +178,7 @@ test('a Session the team host comes to know while the text is read gets no exter
     'a chat': rt => { rt.selfOf = () => 'ada' },
     'a live task': rt => rt.taskOwners.set('thread-1', { botId: 'ada' }),
     'a saved task': rt => { rt.state.tasks['thread-1'] = { from: 'ada' } },
+    'a saved task no Bot asked for': rt => { rt.state.tasks['thread-1'] = { title: 'Sample' } },
     'an earlier part': rt => rt.pastOwners.set('thread-1', { botId: 'ada' }),
     'a schedule': rt => { rt.scheduledNativeOwner = () => 'ada' },
     'a group': rt => { rt.roomOf = () => ({ id: 'room' }) },
@@ -181,20 +188,46 @@ test('a Session the team host comes to know while the text is read gets no exter
     h.own('thread-1', { botId: 'ada', get instructions() { change(h.rt); return THREAD } })
     return h.read('thread-1')?.instructions
   }
-  assert.equal(resolve(rt => rt.taskOwners.set('other', { botId: 'ada' })), THREAD, 'another Session changes nothing')
+  assert.equal(resolve(rt => { rt.taskOwners.set('other', { botId: 'ada' }); rt.state.tasks.another = { title: 'Sample' } }),
+    THREAD, 'other Sessions change nothing')
   assert.deepEqual(Object.keys(known).filter(name => resolve(known[name]) !== undefined), [])
 })
 
-test('with the real team store, an unrelated save does not stop the text', async t => {
+// The host's own runtime over a made-up team in a temporary folder.
+async function realHost(t, team = {}) {
   const home = mkdtempSync(join(tmpdir(), 'external-identity-'))
   const file = join(home, 'state.json')
   writeFileSync(file, JSON.stringify({ version: 2, revision: 1, mainBotIds: ['ada'],
-    bots: { ada: { id: 'ada', name: 'Ada', role: 'Reviewer', sessionId: 'ada' } } }))
+    bots: { ada: { id: 'ada', name: 'Ada', role: 'Reviewer', sessionId: 'ada' } }, ...team }))
   let read
   const ctx = fakeContext({ services: { acpAgents: { botIdentity(fn) { read = fn; return () => {} } } } })
   t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true }) })
   const rt = createRuntime(ctx, { home })
   await rt.load()
+  return { rt, file, read: id => read(id) }
+}
+
+test('with the real runtime, a DSH bot chat and a task known only to the tasks record are the host\'s', async t => {
+  const kinds = { dsh: 'dsh-chat', tasks: 'forgotten-task' }
+  const { rt, read } = await realHost(t, { agents: Object.fromEntries(Object.entries(kinds)
+    .map(([kind, session]) => [kind, { id: kind, kind, name: 'Sample', sessions: [session], createdAt: 1 }])) })
+  let reads = 0, during = () => {}
+  rt.hooks.sessionOwner(() => ({ botId: 'ada', get instructions() { reads += 1; during(); return THREAD } }))
+  for (const [kind, session] of Object.entries(kinds)) {
+    assert.equal(rt.state.tasks?.[session], undefined)
+    reads = 0
+    assert.equal(read(session), undefined, kind)
+    assert.equal(reads, 0, kind)
+    during = () => { rt.state.agents[kind].sessions.push(`new-${kind}`); rt.indexAgents() }
+    assert.equal(read(`new-${kind}`), undefined, `${kind}, while the text is read`)
+    assert.equal(reads, 1, kind)
+    during = () => {}
+  }
+  assert.equal(read('thread-1').instructions, THREAD, 'a Session in no record')
+})
+
+test('with the real team store, an unrelated save does not stop the text', async t => {
+  const { rt, file, read } = await realHost(t)
   let saved, during = () => {}
   rt.hooks.sessionOwner(id => (id === 'thread-1'
     ? { botId: 'ada', get instructions() { during(); return THREAD } } : undefined))
