@@ -43,7 +43,7 @@ function runOf(lines: string[], name: string): string {
 
 // A fake gh: `release view` answers the release's assets (or says it is missing), the publish
 // calls are logged, and every call is recorded.
-function fakeGh(options: { feeds?: string[]; assets?: string[]; missing?: boolean; failView?: string; failDispatch?: boolean } = {}) {
+function fakeGh(options: { feeds?: string[]; assets?: string[]; missing?: boolean; failView?: string; failDispatch?: boolean; latest?: string; failLatest?: number; failEdit?: number; jobs?: object[] } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'release-retry-'));
   const bin = join(dir, 'bin');
   mkdirSync(bin);
@@ -57,7 +57,7 @@ function fakeGh(options: { feeds?: string[]; assets?: string[]; missing?: boolea
   const script = [
     '#!/usr/bin/env bash',
     'set -euo pipefail',
-    `echo "$*" >> "${log}"`,
+    `echo "\${*//$'\\n'/ }" >> "${log}"`,
     'case "$*" in',
     '  *"release view v9.9.9"*)',
     options.missing || options.failView ? `    echo ${JSON.stringify(options.failView ?? 'release not found')} >&2; exit 1` : '    :',
@@ -71,18 +71,43 @@ function fakeGh(options: { feeds?: string[]; assets?: string[]; missing?: boolea
     '  *"release download v9.9.9"*) : ;;',
     '  *"release delete-asset v9.9.9"*) : ;;',
     '  *"release upload v9.9.9"*) : ;;',
-    '  *"release edit v9.9.9"*) : ;;',
+    `  *"release edit v9.9.9"*) (( $(grep -c 'release edit' "${log}") > ${options.failEdit ?? 0} )) || { echo 'HTTP 502' >&2; exit 1; } ;;`,
+    // The jobs of a run, read through the workflow's own jq filter.
+    '  "api repos/owner/repo/actions/runs/7/attempts/1/jobs?per_page=100 --jq "*)',
+    options.jobs ? `    jq -r "$4" <<< '${JSON.stringify({ jobs: options.jobs })}' ;;` : "    echo 'gh: Server Error (HTTP 502)' >&2; exit 1 ;;",
+    '  "api repos/owner/repo/releases/latest --jq .tag_name")',
+    `    (( $(grep -c 'releases/latest' "${log}") > ${options.failLatest ?? 0} )) || { echo 'gh: Server Error (HTTP 502)' >&2; exit 1; }`,
+    options.latest === '' ? "    echo 'gh: Not Found (HTTP 404)' >&2; exit 1 ;;" : `    echo ${options.latest ?? 'v9.9.8'} ;;`,
     '  *"release create v9.9.9"*) : ;;',
     '  *) echo "unexpected gh: $*" >&2; exit 64 ;;',
     'esac',
   ].join('\n');
   writeFileSync(join(bin, 'gh'), script);
   chmodSync(join(bin, 'gh'), 0o755);
+  // No test waits: a step's sleep goes to the log.
+  writeFileSync(join(bin, 'sleep'), `#!/usr/bin/env bash\necho "sleep $*" >> "${log}"\n`, { mode: 0o755 });
   return {
     run: (script: string, env: Record<string, string> = {}) => bash(script, [], { PATH: `${bin}:${process.env.PATH ?? ''}`, GITHUB_REPOSITORY: 'owner/repo', VERSION: '9.9.9', TAG: 'v9.9.9', SHA: '0123456789012345678901234567890123456789', PRERELEASE: 'false', WINDOWS: 'false', ...env }, dir),
     calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
+}
+
+// What GitHub's API says of the desktop builds of a run: v3.207.0's Mac build, that no runner took,
+// one that ran and failed, and one stopped while it ran (its own time limit).
+const steps = [{ name: 'Set up job' }];
+const linuxBuilt = { name: 'Release / Desktop / Build (linux)', conclusion: 'success', steps };
+const macUntaken = { name: 'Release / Desktop / Build (mac)', conclusion: 'cancelled', steps: [] };
+const macFailed = { ...macUntaken, conclusion: 'failure', steps };
+const macStopped = { ...macUntaken, steps };
+const linuxFailed = { ...linuxBuilt, conclusion: 'failure' };
+const windowsUntaken = { ...macUntaken, name: 'Release / Desktop / Build (windows)' };
+const inRun = { GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1' };
+
+// A job's `if`, answered for given results. The ones tested here use only operators JavaScript shares.
+function jobRuns(condition: string, { cancelled = false, needs = {}, inputs = {} }: { cancelled?: boolean; needs?: object; inputs?: object }): boolean {
+  const source = condition.replace(/^\$\{\{|\}\}$/g, '');
+  return Boolean(new Function('cancelled', 'needs', 'inputs', `return (${source})`)(() => cancelled, needs, inputs));
 }
 
 describe('the desktop build adding its files to an existing release', () => {
@@ -114,7 +139,7 @@ describe('the desktop publish refusing a second feed', () => {
     expect(publish.indexOf('latest(-mac|-linux)')).toBeLessThan(publish.indexOf('gh release upload'));
     const step = lines.findIndex(line => line.trim() === '- name: Add the builds to the release');
     expect(lines.slice(step, step + 8).map(line => line.trim())).toContain('REPLACE: ${{ inputs.replace }}');
-    expect(parsed.jobs.release.concurrency).toEqual({ group: 'desktop-publish-${{ needs.version.outputs.version }}', 'cancel-in-progress': false });
+    expect(parsed.jobs.release.concurrency).toEqual({ group: 'desktop-publish', queue: 'max', 'cancel-in-progress': false });
     expect(parsed.on.workflow_call.inputs.replace.default).toBe(false);
     expect(parsed.on.workflow_dispatch.inputs.replace.default).toBe(false);
   });
@@ -177,17 +202,250 @@ describe('the desktop publish refusing a second feed', () => {
   });
 });
 
+describe('the desktop publish marking the release Latest', () => {
+  const publish = runOf(workflow('desktop-build.yml'), 'Add the builds to the release');
+  const edit = (flag: string) => `release edit v9.9.9 --prerelease=false ${flag} --repo owner/repo`;
+  const published = (options: Parameters<typeof fakeGh>[0], env: Record<string, string> = {}) => {
+    const gh = fakeGh(options);
+    try {
+      const run = gh.run(publish, { REPLACE: 'false', ...env });
+      return { ...run, calls: gh.calls() };
+    } finally {
+      gh.cleanup();
+    }
+  };
+
+  test('after the upload, over an older Latest, itself or none', () => {
+    for (const latest of ['v9.9.8', 'v9.9.9', 'v9.8.10', '']) {
+      const { status, calls } = published({ assets: [], latest });
+      expect(status).toBe(0);
+      expect(calls.at(-1)).toBe(edit('--latest'));
+      expect(calls.findIndex(call => call.startsWith('release upload'))).toBeLessThan(calls.length - 1);
+    }
+  });
+
+  test('never over a newer one: a late retry leaves Latest where it is', () => {
+    for (const latest of ['v9.9.10', 'v9.10.0', 'v10.0.0']) {
+      expect(published({ assets: [], latest }).calls.at(-1)).toBe(edit('--latest=false'));
+      const created = published({ missing: true, latest }).calls.at(-1)!;
+      expect(created).toStartWith('release create v9.9.9');
+      expect(created).toContain(' --latest=false ');
+    }
+  });
+
+  test('an unreadable Latest creates no release', () => {
+    const { status, calls } = published({ missing: true, failLatest: 1 });
+    expect(status).not.toBe(0);
+    expect(calls.some(call => call.startsWith('release create'))).toBe(false);
+  });
+
+  test('a prerelease is never Latest', () => {
+    const { calls } = published({ assets: [] }, { PRERELEASE: 'true' });
+    expect(calls.at(-1)).toBe('release edit v9.9.9 --prerelease --repo owner/repo');
+  });
+
+  test('a passing GitHub error is tried again, and a lasting one fails, saying what to run', () => {
+    for (const fail of [{ failEdit: 2 }, { failLatest: 2 }]) {
+      const { status, calls } = published({ assets: [], ...fail });
+      expect(status).toBe(0);
+      expect(calls.at(-1)).toBe(edit('--latest'));
+      expect(calls.filter(call => call.startsWith('sleep'))).toEqual(['sleep 10', 'sleep 20']);
+    }
+    for (const fail of [{ failEdit: 3 }, { failLatest: 3 }]) {
+      const { status, out } = published({ assets: [], ...fail });
+      expect(status).toBe(1);
+      expect(out).toContain('::error ::v9.9.9 has its downloads but is not marked Latest');
+    }
+  });
+});
+
+describe('repeating a build no runner took', () => {
+  const lines = workflow('desktop-build.yml');
+  const parsed = Bun.YAML.parse(lines.join('\n')) as any;
+  const job = parsed.jobs.repeat;
+  const repeat = runOf(lines, 'Wait, then dispatch the next attempt');
+  const next = (attempt: number) =>
+    `workflow run desktop-build.yml --repo owner/repo --ref dev -f ref=v9.9.9 -f publish=true -f replace=false -f prerelease=false -f attempt=${attempt}`;
+
+  test('only after an automatic retry whose build did not succeed', () => {
+    const runs = ({ attempt = 1, build = 'cancelled', release = 'failure', publish = true, replace = false, windows = false, cancelled = false } = {}) =>
+      jobRuns(job.if, { cancelled, inputs: { attempt, publish, replace, windows }, needs: { version: { result: 'success' }, build: { result: build }, release: { result: release } } });
+    expect(runs()).toBe(true);
+    expect(runs({ attempt: 0 })).toBe(false); // A person's dispatch, or release.yml's own call.
+    expect(runs({ build: 'failure' })).toBe(true); // The step reads the jobs to tell why.
+    expect(runs({ build: 'success' })).toBe(false);
+    expect(runs({ release: 'success' })).toBe(false);
+    expect(runs({ publish: false })).toBe(false);
+    expect(runs({ replace: true })).toBe(false); // By hand only: the next attempt would drop them.
+    expect(runs({ windows: true })).toBe(false);
+    expect(runs({ cancelled: true })).toBe(false);
+    for (const trigger of ['workflow_call', 'workflow_dispatch']) expect(parsed.on[trigger].inputs.attempt.default).toBe(0);
+  });
+
+  test('its caller grants what it asks for: GitHub starts no run otherwise', () => {
+    const caller = Bun.YAML.parse(workflow('release.yml').join('\n')) as any;
+    for (const { permissions } of Object.values(parsed.jobs) as any[]) {
+      for (const [scope, access] of Object.entries(permissions)) {
+        expect(['write', access]).toContain(caller.jobs.desktop.permissions[scope]);
+      }
+    }
+    const daily = Bun.YAML.parse(workflow('follow-omni.yml').join('\n')) as any;
+    expect(daily.jobs.release.permissions).toMatchObject(caller.jobs.desktop.permissions);
+  });
+
+  test('a build that ran is not repeated, whatever it ended as; unreadable jobs fail', () => {
+    for (const [jobs, status] of [[[linuxBuilt, macFailed], 0], [[linuxBuilt, macStopped], 0], [[linuxFailed, macUntaken], 0],
+      [[linuxBuilt, { ...macUntaken, conclusion: 'skipped' }], 0], [[linuxBuilt, macFailed, windowsUntaken], 0], [undefined, 1]] as const) {
+      const gh = fakeGh({ feeds: [], jobs: jobs as object[] | undefined });
+      try {
+        const run = gh.run(repeat, { ATTEMPT: '1', ...inRun });
+        expect(run.status).toBe(status);
+        if (jobs) expect(run.out).toContain('::warning ::a build of v9.9.9 ran and did not succeed');
+        expect(gh.calls()).toHaveLength(1);
+      } finally {
+        gh.cleanup();
+      }
+    }
+  });
+
+  test('waits longer, eight attempts at most over about a day, inside the job\'s own limit', () => {
+    const waits: number[] = [];
+    for (const attempt of [1, 2, 3, 4, 5, 6, 7]) {
+      const gh = fakeGh({ feeds: [], jobs: [linuxBuilt, macUntaken] });
+      try {
+        expect(gh.run(repeat, { ATTEMPT: String(attempt), ...inRun }).status).toBe(0);
+        waits.push(Number(gh.calls()[1].replace('sleep ', '')) / 3600);
+        expect(gh.calls().at(-1)).toBe(next(attempt + 1));
+      } finally {
+        gh.cleanup();
+      }
+    }
+    expect(waits).toEqual([1, 2, 4, 4, 4, 4, 4]);
+    expect(job['timeout-minutes']).toBeGreaterThan(Math.max(...waits) * 60);
+    expect(job['timeout-minutes']).toBeLessThan(360); // GitHub stops a hosted job at 6 hours.
+    const last = fakeGh({ feeds: [], jobs: [linuxBuilt, macUntaken] });
+    try {
+      const run = last.run(repeat, { ATTEMPT: '8', ...inRun });
+      expect(run.status).toBe(1);
+      expect(run.out).toContain('gh workflow run desktop-build.yml --ref dev -f ref=v9.9.9');
+      expect(run.out).toContain('::error ::giving up on v9.9.9');
+      expect(last.calls()).toHaveLength(1);
+    } finally {
+      last.cleanup();
+    }
+  });
+
+  test('a prerelease stays one', () => {
+    const gh = fakeGh({ feeds: [], jobs: [linuxBuilt, macUntaken] });
+    try {
+      expect(gh.run(repeat, { ATTEMPT: '1', PRERELEASE: 'true', ...inRun }).status).toBe(0);
+      expect(gh.calls().at(-1)).toContain('-f prerelease=true -f attempt=2');
+    } finally {
+      gh.cleanup();
+    }
+  });
+
+  test('a feed that came meanwhile, or a failed read, dispatches nothing', () => {
+    for (const [options, status] of [[{ feeds: ['latest-mac.yml'] }, 0], [{ failView: 'HTTP 500: server error' }, 1]] as const) {
+      const gh = fakeGh({ ...options, jobs: [linuxBuilt, macUntaken] } as Parameters<typeof fakeGh>[0]);
+      try {
+        expect(gh.run(repeat, { ATTEMPT: '1', ...inRun }).status).toBe(status);
+        expect(gh.calls().some(call => call.startsWith('workflow run'))).toBe(false);
+      } finally {
+        gh.cleanup();
+      }
+    }
+  });
+});
+
+// v3.207.0, replayed through the workflows' own shell and conditions against one made-up GitHub that
+// remembers its releases: the cut, a desktop build whose Mac leg no runner took, its retries, and
+// the build that succeeds at last.
+describe('a full release whose Mac build gets no runner', () => {
+  test('leaves the last complete release as Latest, is retried, and becomes Latest once its downloads are there', () => {
+    const release = workflow('release.yml'), desktop = workflow('desktop-build.yml');
+    const jobs = (Bun.YAML.parse(release.join('\n')) as any).jobs, desktopJobs = (Bun.YAML.parse(desktop.join('\n')) as any).jobs;
+    const dir = mkdtempSync(join(tmpdir(), 'release-replay-'));
+    try {
+      for (const folder of ['bin', 'release', 'v9.8.0', 'assets']) mkdirSync(join(dir, folder));
+      writeFileSync(join(dir, 'release/plugins.json'), '{}');
+      writeFileSync(join(dir, 'v9.8.0/Automagik-Mac.dmg'), 'dmg');
+      writeFileSync(join(dir, 'latest'), 'v9.8.0\n');
+      writeFileSync(join(dir, 'dispatched'), '');
+      writeFileSync(join(dir, 'jobs.json'), JSON.stringify({ jobs: [linuxBuilt, macUntaken] }));
+      // A release is a folder of its files. Without --latest=false, GitHub makes a new one Latest.
+      writeFileSync(join(dir, 'bin/gh'), `#!/usr/bin/env bash
+set -euo pipefail
+cd "${dir}"
+case "$1 $2" in
+  "release create"|"release upload"|"release edit")
+    mkdir -p "$3"
+    for arg in "\${@:4}"; do if [[ -f "$arg" ]]; then cp "$arg" "$3/"; fi; done
+    if [[ "$2" != upload && " $* " != *" --latest=false "* ]]; then echo "$3" > latest; fi ;;
+  "release view") ls "$3" ;;
+  "release download") : ;;
+  "api repos/owner/repo/releases/latest") cat latest ;;
+  "api repos/owner/repo/actions/runs/7/attempts/1/jobs?per_page=100") jq -r "$4" jobs.json ;;
+  "workflow run") echo "$*" >> dispatched ;;
+  *) echo "unexpected gh: $*" >&2; exit 64 ;;
+esac
+`, { mode: 0o755 });
+      writeFileSync(join(dir, 'bin/sleep'), '#!/usr/bin/env bash\n', { mode: 0o755 });
+      const run = (script: string, env: Record<string, string> = {}, cwd = dir) => bash(script, [], {
+        PATH: `${join(dir, 'bin')}:${process.env.PATH ?? ''}`, GITHUB_REPOSITORY: 'owner/repo', GITHUB_OUTPUT: join(dir, 'output'),
+        GITHUB_STEP_SUMMARY: join(dir, 'summary'), VERSION: '9.9.0', SHA: 'abc', PRERELEASE: 'false', WINDOWS: 'false', REPLACE: 'false', SIGNED: 'true', ...env,
+      }, cwd).status;
+      const latest = () => readFileSync(join(dir, 'latest'), 'utf8').trim();
+      const dispatched = () => readFileSync(join(dir, 'dispatched'), 'utf8').trim().split('\n').filter(Boolean);
+      const complete = () => run(runOf(desktop, 'Every download is there'), {}, join(dir, 'assets'));
+
+      expect(run(runOf(release, 'Publish the release'), { KIND: 'full', HERDR: 'no', POCKET: 'no', METER: 'no' })).toBe(0);
+      expect(existsSync(join(dir, 'v9.9.0/plugins.json'))).toBe(true);
+      expect(latest()).toBe('v9.8.0');
+
+      // Linux built. No runner took the Mac build, so Publish refuses and the desktop job ends cancelled.
+      for (const file of ['Automagik-9.9.0-linux-x86_64.AppImage', 'Automagik-9.9.0-linux-amd64.deb', 'latest-linux.yml']) writeFileSync(join(dir, 'assets', file), 'x');
+      expect(complete()).toBe(1);
+      expect(latest()).toBe('v9.8.0');
+      expect(jobRuns(jobs['desktop-retry'].if, { needs: { cut: { outputs: { version: '9.9.0' } }, desktop: { result: 'cancelled' } } })).toBe(true);
+      expect(run(runOf(release, 'Dispatch one rebuild when the release has no feed'))).toBe(0);
+
+      // The retry gets no runner either, and is repeated.
+      const needs = { version: { result: 'success' }, build: { result: 'cancelled' }, release: { result: 'failure' } };
+      expect(jobRuns(desktopJobs.repeat.if, { needs, inputs: { attempt: 1, publish: true } })).toBe(true);
+      expect(run(runOf(desktop, 'Wait, then dispatch the next attempt'), { ATTEMPT: '1', ...inRun })).toBe(0);
+      expect(dispatched().map(call => call.replace(/.* -f ref=(\S+) .*attempt=/, '$1 '))).toEqual(['v9.9.0 1', 'v9.9.0 2']);
+      expect(latest()).toBe('v9.8.0');
+
+      // This one gets its runner.
+      for (const file of ['Automagik-9.9.0-mac-arm64.dmg', 'Automagik-9.9.0-mac-arm64.zip', 'latest-mac.yml']) writeFileSync(join(dir, 'assets', file), 'x');
+      expect(complete()).toBe(0);
+      expect(run(runOf(desktop, 'Stable download names'), {}, join(dir, 'assets'))).toBe(0);
+      expect(run(runOf(desktop, 'Add the builds to the release'))).toBe(0);
+      expect(latest()).toBe('v9.9.0');
+      for (const name of ['Automagik-Mac.dmg', 'Automagik-Linux.deb', 'Automagik-Linux.AppImage']) expect(existsSync(join(dir, 'v9.9.0', name))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe('the desktop publish retry', () => {
   const lines = workflow('release.yml');
   const parsed = Bun.YAML.parse(lines.join('\n')) as any;
   const retry = runOf(lines, 'Dispatch one rebuild when the release has no feed');
-  const dispatch = 'workflow run desktop-build.yml --repo owner/repo --ref dev -f ref=v9.9.9 -f publish=true -f replace=false -f prerelease=false';
+  const dispatch = 'workflow run desktop-build.yml --repo owner/repo --ref dev -f ref=v9.9.9 -f publish=true -f replace=false -f prerelease=false -f attempt=1';
 
-  test('runs only for a failed desktop job on a cut version, after the cut', () => {
+  test('runs only for a failed or cancelled desktop job on a cut version, after the cut', () => {
     expect(parsed.jobs['desktop-retry'].needs).toEqual(['cut', 'desktop']);
-    expect(parsed.jobs['desktop-retry'].if).toContain('!cancelled()');
-    expect(parsed.jobs['desktop-retry'].if).toContain("needs.cut.outputs.version != ''");
-    expect(parsed.jobs['desktop-retry'].if).toContain("needs.desktop.result == 'failure'");
+    const runs = (result: string, version = '9.9.9', cancelled = false) =>
+      jobRuns(parsed.jobs['desktop-retry'].if, { cancelled, needs: { cut: { outputs: { version } }, desktop: { result } } });
+    expect(runs('failure')).toBe(true);
+    expect(runs('cancelled')).toBe(true); // No runner took the Mac build (v3.207.0).
+    expect(runs('success')).toBe(false);
+    expect(runs('skipped')).toBe(false);
+    expect(runs('cancelled', '9.9.9', true)).toBe(false); // A person cancelled the run.
+    expect(runs('cancelled', '')).toBe(false);
     expect(parsed.jobs['desktop-retry'].permissions).toEqual({ actions: 'write', contents: 'read' });
   });
 
@@ -198,6 +456,8 @@ describe('the desktop publish retry', () => {
       expect(run.status).toBe(0);
       expect(gh.calls().at(-1)).toBe(dispatch);
       expect(run.out).toContain('dispatched desktop-build.yml for v9.9.9');
+      expect(gh.run(retry, { PRERELEASE: 'true' }).status).toBe(0);
+      expect(gh.calls().at(-1)).toContain('-f prerelease=true -f attempt=1');
     } finally {
       gh.cleanup();
     }
@@ -400,12 +660,12 @@ describe('the cut choosing how to publish its release', () => {
     expect(block).not.toBe('');
   });
 
-  test('a full stable release is Latest', () => {
-    expect(flags({ PRERELEASE: 'false', KIND: 'full' })).toEqual(['--latest']);
+  test('a full stable release is not Latest yet: it has no download', () => {
+    expect(flags({ PRERELEASE: 'false', KIND: 'full' })).toEqual(['--latest=false']);
   });
 
-  test('a push-triggered release (no prerelease input) is Latest', () => {
-    expect(flags({ PRERELEASE: '', KIND: 'full' })).toEqual(['--latest']);
+  test('nor is a push-triggered one (no prerelease input)', () => {
+    expect(flags({ PRERELEASE: '', KIND: 'full' })).toEqual(['--latest=false']);
   });
 
   test('a full prerelease is a prerelease, not Latest', () => {
