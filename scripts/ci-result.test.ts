@@ -54,7 +54,7 @@ describe('the CI workflow', () => {
     expect(ci.on.pull_request === null || ci.on.pull_request === '').toBe(true);
     expect(ci.on.push.branches).toEqual(['dev', 'main']);
     expect(ci.concurrency).toEqual({
-      group: 'ci-${{ github.ref }}',
+      group: "ci-${{ github.event_name == 'schedule' && 'nightly-' || '' }}${{ github.ref }}",
       'cancel-in-progress': "${{ github.event_name == 'pull_request' }}",
     });
   });
@@ -142,6 +142,21 @@ describe('the CI result job', () => {
       expect(result.status).toBe(event === 'pull_request' ? 0 : 1);
       expect(result.stdout).toContain('| boot | skipped |');
       if (event !== 'pull_request') expect(result.stdout).toMatch(/::error::.*boot \(skipped\)/);
+    });
+  }
+
+  for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch', 'merge_group']) {
+    test(`accepts a skip for an unchanged Mac-only job on a pull request or push (event: ${event})`, () => {
+      const needs = Object.fromEntries(JOBS.map((id) => [id, { result: 'success' }]));
+      const skip = (macacp: string) => runResult(event, {
+        ...needs,
+        changes: { result: 'success', outputs: { macacp } },
+        'acp-macos': { result: 'skipped' },
+      });
+      expect(skip('false').status).toBe(event === 'pull_request' || event === 'push' ? 0 : 1);
+      const changed = skip('true');
+      expect(changed.status).toBe(1);
+      expect(changed.stdout).toMatch(/::error::.*acp-macos \(skipped\)/);
     });
   }
 

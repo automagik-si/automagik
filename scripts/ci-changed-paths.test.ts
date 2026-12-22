@@ -38,14 +38,18 @@ const GATED: Record<string, string> = {
   pets: 'pets',
   desktop: 'desktop',
   plugin: 'plugins',
-  'reservations-macos': 'plugins',
+  'herdr-macos-doctor': 'macdoctor',
+  'reservations-macos': 'macreservations',
   'acp-image-read': 'plugins',
   'acp-windows': 'plugins',
-  'vault-keychain-macos': 'plugins',
-  'acp-macos': 'plugins',
+  'vault-keychain-macos': 'mackeychain',
+  'acp-macos': 'macacp',
   boot: 'boot',
 };
 const AREAS = [...new Set(Object.values(GATED)), 'scripts'];
+
+/** The areas of the jobs that run only on a Mac: a push narrows these too. */
+const MAC_AREAS = ['macdoctor', 'macreservations', 'mackeychain', 'macacp'];
 
 const UNCHANGED = Object.fromEntries(AREAS.map((area) => [area, 'false']));
 
@@ -69,6 +73,10 @@ const RULES: Record<string, [string, string, string]> = {
   pets: ['PETS_CHANGED_PATHS', 'apps/automagik-pets/src/bake.js', 'apps/desktop/src/dsh.js'],
   desktop: ['DESKTOP_CHANGED_PATHS', 'apps/desktop/src/dsh.js', 'am/bin/am'],
   plugins: ['PLUGINS_CHANGED_PATHS', 'apps/welcome-dsh/index.js', 'apps/landing/index.html'],
+  macdoctor: ['MAC_DOCTOR_CHANGED_PATHS', 'herdr/x', '.github/workflows/release.yml'],
+  macreservations: ['MAC_RESERVATIONS_CHANGED_PATHS', 'apps/bots-dsh/src/host/user-name.js', 'apps/bots-dsh/src/host/bot.js'],
+  mackeychain: ['MAC_KEYCHAIN_CHANGED_PATHS', 'apps/vault-dsh/src/run.js', 'apps/vault-bitwarden-dsh/index.js'],
+  macacp: ['MAC_ACP_CHANGED_PATHS', 'apps/acp-dsh/src/host/account.js', 'apps/bots-dsh/src/host/bot.js'],
   boot: ['BOOT_CHANGED_PATHS', 'scripts/boot-check.mjs', 'apps/desktop/src/dsh.js'],
   scripts: ['SCRIPTS_CHANGED_PATHS', 'scripts/lane.ts', 'docs/example.md'],
 };
@@ -206,6 +214,10 @@ const CROSS = [
   ['PLUGINS_CHANGED_PATHS', 'scripts/integration-groups.json'],
   ['PLUGINS_CHANGED_PATHS', 'scripts/integration-gate-reporter.mjs'],
   ['PLUGINS_CHANGED_PATHS', '.github/node-versions.json'],
+  ['MAC_DOCTOR_CHANGED_PATHS', '.github/node-versions.json'],
+  ['MAC_RESERVATIONS_CHANGED_PATHS', '.github/node-versions.json'],
+  ['MAC_KEYCHAIN_CHANGED_PATHS', '.github/node-versions.json'],
+  ['MAC_ACP_CHANGED_PATHS', '.github/node-versions.json'],
   ['BOOT_CHANGED_PATHS', 'apps/desktop/omni.json'],
   ['BOOT_CHANGED_PATHS', 'apps/desktop/profile/package.json'],
   ['BOOT_CHANGED_PATHS', 'apps/desktop/test/version.test.js'],
@@ -291,14 +303,36 @@ describe('the changes job', () => {
     expect(changes.steps[0].with['fetch-depth']).toBe(0);
   });
 
-  test('is the first job, and push, merge queue and manual runs check every area', () => {
+  test('is the first job, and merge queue, nightly and manual runs check every area', () => {
     expect(Object.keys(ci.jobs)[0]).toBe('changes');
     expect(ci.on.workflow_dispatch).toBeDefined();
-    // No git call and no diff: a base that cannot be compared is not even reached.
-    for (const event of ['push', 'merge_group', 'workflow_dispatch']) {
+    expect(ci.on.schedule).toHaveLength(1);
+    // Only a push reads the base here, and one that cannot be compared checks every area too.
+    for (const event of ['push', 'merge_group', 'workflow_dispatch', 'schedule']) {
       const result = decide({ event, base: 'not-a-commit' });
       expect(result.outputs).toEqual(Object.fromEntries(AREAS.map((area) => [area, 'true'])));
       expect(result.summary).toContain('| herdr | true |');
+    }
+  });
+
+  test('a push checks every area, but a Mac-only job only when its code changed', () => {
+    const { dir, commits } = scratchRepo([
+      { 'README.md': 'first\n' },
+      { '.github/workflows/release.yml': 'name: Release\n' },
+      { 'apps/vault-dsh/src/run.js': 'export {};\n' },
+    ]);
+    try {
+      const all = Object.fromEntries(AREAS.map((area) => [area, 'true']));
+      const noMac = { ...all, ...Object.fromEntries(MAC_AREAS.map((area) => [area, 'false'])) };
+      const push = (base: string, head: string, event = 'push') =>
+        decide({ event, base, head, cwd: dir }).outputs;
+      expect(push(commits[1], commits[2])).toEqual({ ...noMac, mackeychain: 'true' });
+      expect(push(commits[0], commits[1])).toEqual(noMac);
+      for (const event of ['schedule', 'workflow_dispatch', 'merge_group']) {
+        expect(push(commits[1], commits[2], event)).toEqual(all);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -345,6 +379,10 @@ describe('the changes job', () => {
     ['apps/landing/index.html', ['landing']],
     ['apps/id/src/index.ts', ['id']],
     ['apps/bots-dsh/src/host/bot.js', ['plugins', 'boot']],
+    ['apps/bots-dsh/src/host/user-name.js', ['plugins', 'boot', 'macreservations']],
+    ['apps/acp-dsh/src/host/account.js', ['plugins', 'boot', 'macacp']],
+    ['apps/vault-dsh/src/run.js', ['plugins', 'boot', 'mackeychain']],
+    ['.github/workflows/desktop-build.yml', ['desktop', 'plugins']],
     ['apps/bots-dsh/src/host/pets.js', ['pets', 'plugins', 'boot']],
     ['apps/bots-dsh/package.json', ['desktop', 'plugins', 'boot']],
     ['apps/bots-dsh/src/client/privacy.js', ['desktop', 'plugins', 'boot']],
@@ -639,6 +677,55 @@ describe('a gated job', () => {
     for (const [name, path] of CROSS) {
       expect(new RegExp(ci.env[name]).test(path), `${name} must match ${path}`).toBe(true);
     }
+  });
+
+  // A Mac-only job is skipped unless its rule matches, so a rule that misses a file its tests
+  // load would hide a break until the nightly run.
+  test.each([
+    ['reservations-macos', 'MAC_RESERVATIONS_CHANGED_PATHS', [
+      'apps/bots-dsh/test/reservation-two-users.test.js',
+      'apps/bots-dsh/test/fixtures/reservation-driver.mjs',
+      'apps/bots-dsh/scripts/reservations-setup.sh',
+      'apps/acp-dsh/src/host/reservation-evidence.js',
+    ]],
+    ['vault-keychain-macos', 'MAC_KEYCHAIN_CHANGED_PATHS', [
+      'apps/vault-dsh/test/keychain-macos-native.test.js',
+      'apps/vault-dsh/test/fixtures/resolve-vault.mjs',
+    ]],
+    ['acp-macos', 'MAC_ACP_CHANGED_PATHS', [
+      'apps/acp-dsh/test/native/macos-accounts.native.mjs',
+      'apps/acp-dsh/test/native/install-clis.mjs',
+      'apps/acp-dsh/test/native/offline.sb',
+      'apps/acp-dsh/test/harness-resolve.mjs',
+      'apps/acp-dsh/dev/harness/package.json',
+    ]],
+    ['herdr-macos-doctor', 'MAC_DOCTOR_CHANGED_PATHS', [
+      'herdr/test/hc-pane.test.mjs',
+      'herdr/scripts/macos-doctor-tap.mjs',
+    ]],
+  ] as const)('the %s rule covers every file its tests load', (id, rule, entries) => {
+    const steps = ci.jobs[id].steps.map((step: any) => step.run ?? '').join('\n');
+    const pattern = new RegExp(ci.env[rule]);
+    const seen = new Set<string>();
+    const queue: string[] = [...entries];
+    while (queue.length > 0) {
+      const file = queue.pop()!;
+      if (seen.has(file)) continue;
+      seen.add(file);
+      expect(pattern.test(file), `${rule} must match ${file}`).toBe(true);
+      if (!/\.m?js$/.test(file)) continue;
+      const source = readFileSync(join(REPO, file), 'utf8');
+      for (const [, path] of source.matchAll(/(?:\bfrom|\bimport)\s*\(?\s*['"](\.{1,2}\/[^'"]+)['"]/g)) {
+        // The job installs this driver at the root of a copy of apps/bots-dsh, beside ../acp.
+        const target = file.endsWith('/reservation-driver.mjs')
+          ? join('apps/bots-dsh', path.replace('../acp/', '../acp-dsh/'))
+          : join(dirname(file), path);
+        queue.push(target);
+      }
+    }
+    // The walk followed imports, and the job still runs the first file.
+    expect(seen.size).toBeGreaterThan(entries.length);
+    expect(steps).toContain(entries[0].split('/').at(-1)!);
   });
 
   test('the landing rule covers every derived-art source in the manifest', () => {
