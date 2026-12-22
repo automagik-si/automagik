@@ -90,6 +90,7 @@ export function rosterBytes(format, {
 
 export function scratch(t) {
   const root = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), 'w1-format-')))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  // A runtime under test can still be writing here when its test ends.
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
   return root
 }
