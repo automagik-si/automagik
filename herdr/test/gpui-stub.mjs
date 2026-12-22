@@ -83,8 +83,14 @@ function textState({ value = "" } = {}) {
     set_value: (x) => { v = String(x); },
     on: (event, h) => { on[event] = h; return true; },
     type: (x, cx) => { v = x; on.change?.(null, cx); }, // a test typing into the field
-    set_auto_grow() {}, set_rows() {}, focus() {}, release: () => true,
+    set_auto_grow() {}, set_rows() {}, set_selected_range() {}, focus() {}, release: () => true,
   };
 }
 export const InputState = { new: textState };
 export const TextareaState = { new: textState };
+// The Color & Icon dialog's sliders. No ScrollHandle: Herdr 0.1.13 has none either.
+export const SliderState = { new: () => { let v = 0; return { value: () => v, set_value: (x) => { v = x; }, on: () => true }; } };
+export const Slider = { new: (state) => element("slider", state) };
+export const SliderTrack = { new: (state) => element("slider-track", state) };
+export const SliderIndicator = { new: (state) => element("slider-indicator", state) };
+export const SliderThumb = { new: (state) => element("slider-thumb", state) };

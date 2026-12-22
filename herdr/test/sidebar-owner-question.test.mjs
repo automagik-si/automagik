@@ -134,6 +134,7 @@ test("a label older than the pack's stale window draws no chip, space dot or rai
   assert.ok(nodes.has("owner-s1"));
   draw(snap, true);
   assert.match(textOf(nodes.get("space-s1")), /●/);
+  assert.match(nodes.get("space-s1").props.tooltip, /Waiting on you: ship it\?/);
 
   // The same rows, labels and statuses: only the waiting terminals' clocks move past the window.
   for (const t of snap.terminals) if (carrying(t)) t.status_ms = NOW - STALE_NEEDS_OWNER_MS - 1;
@@ -143,6 +144,13 @@ test("a label older than the pack's stale window draws no chip, space dot or rai
     assert.doesNotMatch(textOf(nodes.get(id)), /Question/, id);
   }
   assert.equal(nodes.has("owner-s1"), false);
+  draw(snap, true);
+  // The rail's mark now speaks for the space's agents too, and t6 is blocked: the question is what
+  // must be gone, from the tooltip (the mark's own words) and with it the question's color.
+  assert.doesNotMatch(nodes.get("space-s1").props.tooltip, /Waiting on you/);
+  const agents = snap.agents;
+  snap.agents = agents.filter((a) => a.status !== "blocked" && a.status !== "done");
+  snap.terminals = snap.terminals.filter((x) => x.status !== "blocked");
   draw(snap, true);
   assert.match(textOf(nodes.get("space-s1")), /·/);
 });

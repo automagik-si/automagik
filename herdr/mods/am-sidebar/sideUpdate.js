@@ -1,0 +1,94 @@
+// Automagik's own version, as the small step the sidebar's root menu, the footer's dot and the
+// palette open: what is installed, a look or an install, and the "Update automatically" switch.
+// Only the sidebar's updater checks and installs (updater.js); this shows its shared answer
+// (STATE_KEY) and asks through REQUEST_KEY. An update is called done only when that state says
+// so. Apache-2.0.
+import { div } from "gpui-kit";
+import { h_flex, v_flex } from "gpui-base";
+import { appHome, closeOverlay, readTextFile, setShared, shared, theme } from "herdr";
+import { APPLY_STALE_MS, CHECK_STALE_MS, REQUEST_KEY, STATE_KEY } from "./updateCheck.js";
+
+/** The overlay: this mod again, as the update step. am-footer names the same one. */
+export const updateOverlay = () => ({ mod: "am-sidebar", kind: "popup", width: 280, height: 220, props: { side: "update" } });
+
+/** A request the sidebar has not taken after this long is said to be unanswered. */
+export const ANSWER_MS = 10_000;
+
+const obj = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+const str = (v) => (typeof v === "string" && v !== "" ? v : null);
+
+/**
+ * What the step says and offers, from the updater's state, the request this step left and the
+ * installed VERSION. Pure. { title, detail, action: { what, label, to } | null, auto: { on } | null }
+ */
+export function updateView({ state = null, request = null, version = null, now = 0 } = {}) {
+  const s = obj(state), r = obj(request), busy = obj(s.busy), held = obj(s.auto);
+  const current = str(version) ?? str(s.current);
+  const name = current ? `Automagik ${current}` : "Automagik";
+  const open = typeof r.at === "number" && s.request !== r.id && !(typeof s.at === "number" && s.at >= r.at);
+  const waiting = open && now - r.at < ANSWER_MS;
+  const live = typeof busy.since === "number" && now - busy.since < (busy.what === "apply" ? APPLY_STALE_MS : CHECK_STALE_MS);
+  // The switch: null where updates are not this pack's to install (a checkout), as the last check said.
+  const asked = waiting && r.what === "auto" && typeof r.on === "boolean";
+  const auto = held.managed === true ? { on: asked ? r.on : held.on !== false } : null;
+  const say = (title, detail = "", action = null) => ({ title, detail, action, auto });
+  const check = (label = "Check now") => ({ what: "check", label });
+  if ((live && busy.what === "apply") || (waiting && r.what === "apply")) {
+    return say("Updating Automagik…", str(busy.to) ? `${current ?? "?"} → ${busy.to}. The replaced version is kept.` : "The replaced version is kept.");
+  }
+  if ((live && busy.what === "check") || (waiting && r.what === "check")) return say(name, "Looking for a newer version…");
+  if (open && r.what !== "auto" && now - r.at < 120_000) {
+    return say(name, "The Automagik sidebar did not answer. Is it in this layout?", check("Try again"));
+  }
+  if (s.kind === "off") return { ...say(name, "Update checks are off on this computer."), auto: null };
+  const latest = s.kind === "update" ? str(obj(s.update).version) ?? str(s.latest) : null;
+  if (latest && latest !== current) {
+    return s.applyError
+      ? say("Automagik update failed", `${latest} was not installed: ${s.applyError}`, { what: "apply", label: "Try again", to: latest })
+      : say(`Automagik ${latest} is ready`, `You have ${current ?? "an unknown version"}. It is kept, so you can go back.`,
+        { what: "apply", label: `Update to ${latest}`, to: latest });
+  }
+  if (s.kind === "retry") return say("Automagik update failed", `Could not check for updates: ${str(s.why) ?? "no answer"}`, check("Try again"));
+  if (typeof s.at === "number") return say(name, s.kind === "installed" && str(s.from) ? `Updated from ${s.from}.` : "Up to date.", check());
+  return say(name, "Not checked yet.", check());
+}
+
+export class UpdateStep {
+  constructor(p, cx) {
+    this.p = p ?? {};
+    this.version = null;
+    cx.spawn(async (cx) => {
+      this.version = str((await readTextFile(`${appHome()}/mods/am-sidebar/VERSION`).catch(() => null))?.trim());
+      cx.notify();
+    });
+    // The state changes redraw this; the timer only ends "did not answer" on time.
+    cx.timer.every(1000, (cx) => cx.notify());
+    this.handle = cx.focus_handle?.() ?? null;
+    this.handle?.focus();
+  }
+
+  ask(what, extra = {}) {
+    const at = Date.now();
+    setShared(REQUEST_KEY, { id: `${what}-${at}-${Math.random().toString(36).slice(2, 8)}`, what, at, ...extra });
+  }
+
+  render() {
+    const t = theme();
+    const v = updateView({ state: shared(STATE_KEY), request: shared(REQUEST_KEY), version: this.version, now: Date.now() });
+    const root = v_flex().id("side-update").size_full().p(14).gap(8).bg(t.popover).text_color(t.foreground).text_size(12.5);
+    return (this.handle ? root.track_focus(this.handle) : root)
+      .on_key_down((e, cx) => { if (e.key === "escape") { closeOverlay(this.p.overlay); cx.stop_propagation(); } })
+      .child(div().id("side-update-title").text_size(14).font_semibold().child(v.title))
+      .child(div().id("side-update-detail").min_w(0).whitespace_normal().text_color(t.muted).child(v.detail))
+      .when(Boolean(v.action), (el) => el.child(h_flex().child(h_flex().id("side-update-action").h(30).px(12).items_center().rounded(7)
+        .bg(t.solid).text_color(t.solid_foreground).cursor_pointer().hover((s) => s.opacity(0.88))
+        .on_click((_e, cx) => { this.ask(v.action.what, v.action.to ? { to: v.action.to } : {}); cx?.notify(); }).child(v.action?.label ?? ""))))
+      .child(div().flex_1())
+      .when(Boolean(v.auto), (el) => el.child(h_flex().id("side-update-auto").items_center().gap(8).py(4).rounded(6).cursor_pointer()
+        .tooltip(v.auto?.on ? "New versions install on their own. Click to turn off." : "New versions are only announced. Click to turn on.")
+        .on_click((_e, cx) => { this.ask("auto", { on: !v.auto.on }); cx?.notify(); })
+        .child(div().flex_1().child("Update automatically"))
+        .child(h_flex().w(30).h(17).p(2).rounded(9).bg(v.auto?.on ? t.accent : t.input).when(Boolean(v.auto?.on), (s) => s.justify_end())
+          .child(div().size(13).rounded(7).bg(t.background)))));
+  }
+}

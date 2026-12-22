@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { all, index, nodes, textOf } from "./gpui-stub.mjs";
 import { cases, load, setSnapshot, sidebar as drawnSidebar, state } from "./sidebar-tree.mjs";
 import { ROW_HEIGHT } from "../mods/am-sidebar/rowMenu.js";
+import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 import { BEAT_MS, BEAT_STALE_MS, CHANGED, FRESH_MS, NOBODY, PaneRunner, REQUESTS_KEY, RUNNING_KEY, runningText } from "../mods/am-sidebar/paneActions.js";
 
 const { RowMenu, herdrIo, openRowMenu, rowOf } = await import("../mods/am-sidebar/rowMenuView.js");
@@ -357,7 +358,9 @@ test("every agent row opens the one menu: bots, their helpers, plain agents and 
   // With no terminal of its own, a bot is stopped.
   const none = { ...snap, terminals: snap.terminals.map((x) => ({ ...x, labels: {} })) };
   setSnapshot(none);
-  index(drawnSidebar(Spaces, none).render({ notify() {} }));
+  const stopped = drawnSidebar(Spaces, none);
+  for (const p of none.bots) stopped.open.set(stoppedFold(p), true); // they are behind a folded row
+  index(stopped.render({ notify() {} }));
   const [, row] = [...nodes].find(([id]) => id.startsWith("row-b:"));
   state.opened = [];
   row.calls.find((c) => c[0] === "on_mouse_down" && c[1] === "right")[2]();

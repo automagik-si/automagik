@@ -8,7 +8,7 @@ Install Automagik Herdr on this macOS or Linux machine and set up my first bot. 
 2. Verify, don't assume: a version and a checksum don't say what was installed. All must hold:
    am --version prints 0.5.0 or later (0.4.x and older are the sidebar alone);
    sed -n 's/^mods=//p' ~/.config/herdr-app/automagik-herdr/installed-by-install.sh prints
-   am-automations,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs;
+   am-automations,am-back-forward,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs;
    herdr-app check ~/.config/herdr-app/mods/<mod> succeeds for each on (am-automations, am-quota ship off).
    If anything is missing or fails, report the install as incomplete. If am is not
    found, use ~/.local/bin/am and tell me to add ~/.local/bin to my PATH.

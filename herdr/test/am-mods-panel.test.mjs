@@ -150,6 +150,8 @@ test("u on a pack mod asks, then runs am update in this app home; no clone", asy
 // here") and shows plain Herdr. The switch reads the shown layout (layout(), shared("layout")): the
 // stock one here, from the repo, never an app home's.
 const STOCK_LAYOUT = JSON.parse(readFileSync(new URL("../../herdr-layout/layouts/automagik.json", import.meta.url), "utf8"));
+// The stock layout with a block of am-tabs, which is off in this home.
+const TABS_LAYOUT = { ...STOCK_LAYOUT, children: [...STOCK_LAYOUT.children, { id: "old-tabs", type: "block", content: { mod: "am-tabs" } }] };
 async function shownLayout(t) {
   const s = scratch(t);
   ui.layout = STOCK_LAYOUT;
@@ -166,7 +168,7 @@ async function shownLayout(t) {
 
 test("off on a mod the shown layout's blocks name is refused, naming the layout; the folder stays", async (t) => {
   const { view, flip, on, off } = await shownLayout(t);
-  for (const name of ["am-sidebar", "am-footer", "am-status"]) {
+  for (const name of ["am-sidebar", "am-footer", "am-back-forward"]) {
     await flip(name);
     assert.ok(on(name) && !off(name), `${name} stays in mods/`);
     assert.match(view.message, new RegExp(`^${name} stays on: the automagik layout shows it`));
@@ -187,6 +189,7 @@ test("off on a mod the shown layout doesn't name moves it as before", async (t) 
 
 test("a mod the layout names that is already off turns on; the right-click menu's mod turns off with a note", async (t) => {
   const { view, flip, on, off } = await shownLayout(t);
+  ui.layout = TABS_LAYOUT;
   assert.ok(off("am-tabs"), "am-tabs starts off in this home");
   await flip("am-tabs");
   assert.ok(on("am-tabs") && !off("am-tabs"));
@@ -204,7 +207,7 @@ const removeKey = async (view, cx, name) => { select(view, name); await key(view
 test("x on a mod the shown layout's blocks name is refused before the question; the folder stays", async (t) => {
   const { view, on } = await shownLayout(t);
   const cx = makeCx();
-  for (const name of ["am-sidebar", "am-footer", "am-status"]) {
+  for (const name of ["am-sidebar", "am-footer", "am-back-forward"]) {
     await removeKey(view, cx, name);
     assert.equal(view.confirm, null, `${name}: no y/n question`);
     assert.match(view.message, new RegExp(`^${name} stays on: the automagik layout shows it`));
@@ -236,6 +239,7 @@ test("x on a mod the shown layout doesn't name removes it as before; the menu's 
   assert.ok(!on("am-markdown"));
   assert.equal(view.message, "removed: am-markdown · it was the automagik layout's right-click menu: Herdr's own menu shows instead");
   // A mod that is already off is not in the layout's way: am-tabs, a block of it, goes.
+  ui.layout = TABS_LAYOUT;
   await removeKey(view, cx, "am-tabs");
   assert.match(view.confirm?.text ?? "", /^remove /);
 });

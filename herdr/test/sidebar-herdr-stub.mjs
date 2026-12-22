@@ -17,3 +17,6 @@ export const setAgentOrder = (order) => { state.agentOrder = order; return null;
 export const window = () => ({ active: true });
 export const props = () => null;
 export const nextCommand = () => new Promise(() => {});
+// The layout tree (null: no `sidebar` block, so the shared collapsed flag decides) and the bound keys.
+export const layout = () => state.layout ?? null;
+export const keys = () => state.keys ?? [];

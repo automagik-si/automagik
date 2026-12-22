@@ -7,8 +7,8 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { change, removePath } from "../mods/am-sidebar/layoutSafe.mjs";
-import { formatMarker, layoutNeeds } from "../mods/am-sidebar/release.js";
-import { applyUpdate, placeLayout, prevSetOf, readMarker, rollback } from "../mods/am-sidebar/update.mjs";
+import { formatMarker, layoutNeeds, PACK_LAYOUT } from "../mods/am-sidebar/release.js";
+import { applyUpdate, placeLayout, prevSetOf, readMarker, restoreLayout, rollback, stateDirOf } from "../mods/am-sidebar/update.mjs";
 
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const layout = (...mods) => JSON.stringify({ id: "root", children: mods.map((m, i) => ({ id: `b${i}`, content: { mod: m } })) });
@@ -373,4 +373,33 @@ test("N17: a rollback with an edited or linked layout naming the new mod is refu
   rollback({ modsDir: h.mods });
   assert.equal(existsSync(h.file), false);
   assert.equal(h.ref(), h.BEFORE);
+});
+
+// The pack that added am-back-forward ships a layout that names it. A rollback to the pack before it
+// takes that folder out of mods/, so the layout must go back with it: Herdr drops a layout that names
+// a mod that is gone. The person's own edit is never overwritten, and the mod then stays (refused).
+test("a rollback past am-back-forward puts the older layout back; an edited one that names it keeps the mod", (t) => {
+  const shipped = readFileSync(new URL("../../herdr-layout/layouts/automagik.json", import.meta.url), "utf8");
+  const older = layout("a", "b"), named = (text) => /"mod":\s*"am-back-forward"/.test(text);
+  assert.ok(named(shipped), "the shipped layout names it");
+  for (const edited of [false, true]) {
+    const h = home(t), live = join(h.app, PACK_LAYOUT), ref = join(stateDirOf(h.mods), "automagik.json");
+    write(join(h.mods, "am-back-forward", "main.js"), "// ours\n");
+    write(live, edited ? shipped.replace('"px": 268', '"px": 300') : shipped);
+    write(ref, shipped);
+    const move = [{ op: "move", from: join(h.mods, "am-back-forward"), to: join(h.kept, "am-back-forward"), mkdir: true }];
+    // As rollback() asks: the pack's own unedited layout doesn't count, restoreLayout replaces it.
+    const r = change(h.app, move, { needed: "refuse", then: "roll back", exclude: (name, body) => name === "automagik.json" && body().equals(readFileSync(ref)) });
+    if (edited) {
+      assert.match(r.refused, /^am-back-forward would leave mods\/, but the automagik layout still names it/);
+      assert.ok(existsSync(join(h.mods, "am-back-forward", "main.js")));
+      continue;
+    }
+    assert.equal(r.done, true);
+    assert.equal(restoreLayout({ modsDir: h.mods, body: Buffer.from(older) }), "restored");
+    const now = readFileSync(live, "utf8");
+    assert.equal(now, older);
+    assert.ok(!named(now), "no layout left naming a mod that is gone");
+    assert.equal(readFileSync(ref, "utf8"), older);
+  }
 });

@@ -1,10 +1,24 @@
 # automagik layout
 
-The Herdr layout of the Automagik pack: the Automagik sidebar (`am-sidebar`) docked on the left,
-with the panes the pack's mods open beside it. Its blocks are the pack's mods, so add the pack
-first: Herdr shows its own layout instead of one that names a mod missing from `mods/` ("needs mods
-that aren't here"). For that reason it names no mod that can ship off: the footer opens the
-Automations and Accounts panels itself.
+The Herdr layout of the Automagik pack: one sidebar with your spaces in folders, and the agents and
+bots under each, beside Herdr's own tabs and panes. It needs Herdr 0.1.19 or later and the pack, so
+add the pack first: Herdr shows its own layout instead of one that names a mod missing from `mods/`
+("needs mods that aren't here"). For that reason it names no mod that can ship off: the footer opens
+the Automations and Accounts panels itself.
+
+## What it shows
+
+- **Sidebar, 268 px**: Herdr's top row (`sheet-side`, the search and the fold button), the Automagik
+  sidebar (`am-sidebar`), and a 32 px footer (`am-footer`, compact): the machine, Bots, Mods, Work,
+  Automations, Accounts and Settings, with a dot only while an Automagik update is out or failed.
+- **Work**: Herdr's tab bar (`sheet-tabs`) with Back and Forward beside it (`am-back-forward`), the
+  panes with Herdr's own headers (`sheet-pane`), and Herdr's Files and Changes panel, hidden until
+  you open it.
+- **Right-click in a terminal**: Herdr's menu with the Markdown files on screen (`am-markdown`).
+
+It is Herdr's `main` layout 0.1.21 with the sidebar column, the Back and Forward block and the
+terminal menu changed; `main`'s options (pane gaps, space marks, helpers) are kept. `am-tabs` and
+`am-status` ship in the pack and are in no block here.
 
 ## Add it
 
@@ -44,4 +58,4 @@ cp layouts/automagik.json ~/.config/herdr-app/layouts/
 herdr-app do layout.switch '{"name":"automagik"}'
 ```
 
-`preview.png` shows the sidebar this layout docks.
+`preview.png` shows the sidebar the layout docked before this version; a new picture is still to come.

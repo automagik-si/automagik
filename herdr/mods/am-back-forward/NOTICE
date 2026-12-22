@@ -1,0 +1,18 @@
+am-back-forward
+Copyright 2026 Automagik
+
+main.js and history.js are PostHog's back-forward mod
+(https://github.com/PostHog/herdr/tree/8b0be111696030a626c47f90dceb77a579d33768/back-forward),
+MIT, Copyright (c) 2026 PostHog Inc. (LICENSE), taken from its adapted copy in
+stefanoginella/herdr-powertools (packages/back-and-forward, commit
+9211d2929e2db74cf32f39b9d6ef33fb53886297). main.js is modified: the mod's own name and icons, and
+an older Herdr without checking().
+
+alias.js is from stefanoginella/herdr-powertools at the same commit, Apache-2.0
+(LICENSE-APACHE), unchanged but for its header. Its NOTICE reads:
+
+  Herdr Power Tools
+  Copyright 2026 Stefano Ginella
+
+chevron-left.svg, chevron-right.svg and check.svg are unchanged copies from Herdr's
+`workspace-chrome` mod (https://herdr.dev), Apache-2.0 (LICENSE-APACHE).

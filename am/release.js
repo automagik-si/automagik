@@ -41,8 +41,8 @@ export const OLD_PACK_NAME = "spaces-agents";
  * it guards against packaging bugs, not tampering (the signed pointer covers that). Pocket
  * Link is never one of them: Pocket owns it.
  */
-export const PACK_MODS = Object.freeze(["am-automations", "am-footer", "am-markdown", "am-mods", "am-new-menu", "am-quota",
-  "am-sidebar", "am-status", "am-tabs"]);
+export const PACK_MODS = Object.freeze(["am-automations", "am-back-forward", "am-footer", "am-markdown", "am-mods", "am-new-menu",
+  "am-quota", "am-sidebar", "am-status", "am-tabs"]);
 export const POCKET_LINK = "pocket-link";
 /**
  * Pack mods that ship switched off: the first time one arrives (a fresh install, or an update
