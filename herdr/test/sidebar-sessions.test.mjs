@@ -53,11 +53,12 @@ function draw({ address = "t12", machine = null, ledger = null, label = BOT, cre
     card.click?.(null, context);
     return state.runs;
   }
-  // The menu the card's right-click opens: the attachment its Detach and Start items follow.
+  // The menu the card's right-click opens (rowMenuView.js; the bot's own details are its `bot`):
+  // the attachment its Detach and Start items follow.
   function menu() {
     state.opened = [];
     (card.calls ?? []).find((c) => c[0] === "on_mouse_down" && c[1] === "right")?.[2]();
-    return state.opened.at(-1)?.props ?? null;
+    return state.opened.at(-1)?.props.bot ?? null;
   }
   return {
     status: bot.status,

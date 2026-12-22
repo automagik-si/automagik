@@ -12,6 +12,9 @@
 // Re-recorded for the machine header's Move to top: every header but the first gains a hidden
 // machine-top-<machine> node and every header an on_hover call; with those left out, every
 // case's --full tree equals dev's at 0524c6e1 (no saved order draws the machines as before).
+// Re-recorded for the row menu on every agent row: another machine's agent rows, sub-agents and
+// helpers gain a right-click; with those calls left out, every case's --full tree equals dev's
+// at 6373ecba.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

@@ -699,8 +699,12 @@ export function helperCwd({ get, worker = null, realpath = null }) {
  * `env`: home variables the helper's own launch named (#1490: HOME, DSH_HOME, CODEX_HOME or
  * KIMI_CODE_HOME), after its PATH, so the replacement records where its session belongs.
  * `keep` (#1418, helperPlan's keep): `--keep`, so hc keeps its shell once the program exits.
+ *
+ * For `am pane restart` (paneOps.mjs): a null `parent` runs it with none, `outlive` keeps it
+ * running when its parent ends, `quiet` types no notes into its parent, and an empty `argv`
+ * starts the machine's own shell.
  */
-export function helperArgs({ name, cwd, labels = {}, parent, argv, path = null, login = [], env: more = {}, keep = false }) {
+export function helperArgs({ name, cwd, labels = {}, parent, argv, path = null, login = [], env: more = {}, keep = false, outlive = false, quiet = false }) {
   const args = ["run", "--bg", "--json"];
   if (name) args.push("--name", name);
   args.push("--cwd", cwd);
@@ -710,7 +714,10 @@ export function helperArgs({ name, cwd, labels = {}, parent, argv, path = null, 
   const env = envWords([...(path ? [`PATH=${path}`] : []), ...home], login);
   // #1418: a helper hc kept (helperPlan's keep) is started kept again.
   if (keep) args.push("--keep");
-  return [...args, "--parent", parent, "--", ...(env.length ? [ENV, ...env] : []), ...argv];
+  args.push(...(parent === null ? ["--no-parent"] : ["--parent", parent, ...(outlive ? ["--outlive-parent"] : [])]));
+  if (quiet) args.push("--no-notify");
+  if (!argv.length) return args;
+  return [...args, "--", ...(env.length ? [ENV, ...env] : []), ...argv];
 }
 
 /**

@@ -501,12 +501,29 @@ focused from its label. A replaced pane (a new session at the same address) neve
 the old card's status or click; its own `bot=` label may draw it as the bot whose label it
 carries. A planned bot's card stays planned, and a pane labelled with a planned bot is drawn
 as a plain agent row.
-Right-click a running bot to open its pane, restart it, or start a new conversation. A stopped
-bot can start or link to the focused agent pane on the same machine. **Unlink pane** keeps the
-pane running. **Edit bot…** opens the form, including the bot’s instructions. For a paired Hermes
-bot, clear its pairing fields in Edit bot before switching agents or starting a new conversation.
+Right-click any agent row (a bot, a plain agent, a helper or a sub-agent, on this computer or a
+linked machine) for one menu: Restart, Update, Mark as unread, Pin, Rename tab, Copy address,
+Open in VS Code, Reveal, Link as bot and Close. What can't apply is left out. ↑ and ↓ move, Enter
+runs, Esc goes back a step and then closes.
 
-**Switch agent / model…** shows the agents and models on the bot’s machine, plus the approval
+- **Restart** starts a replacement in the same tab and closes the old terminal once the new one
+  is up. The address changes, and the notice shows the new one. The conversation resumes when
+  that agent can resume it. A failed start leaves the old terminal running.
+- **Update** updates the agent's program on that machine, not one conversation. It says the
+  version it read before and after, and says there is an update only when they differ.
+- **Restart, Close and Stop bot** act at once on an idle terminal. One that is working, waiting
+  for an answer, unknown, pinned (Close) or has helpers gets one question first. They act only on
+  the terminal the menu opened on, never on another program that took its address.
+- The sidebar on screen runs what the menu asks for and shows one notice with the result. With no
+  sidebar on screen, the menu says that nothing was done.
+
+A bot's menu has **Manage bot…** (New conversation, Switch agent or model, Edit, History, Unlink
+pane, Delete) and **Stop bot**. A stopped bot can start or link to the focused agent pane on the
+same machine. **Unlink pane** keeps the pane running. **Edit bot…** opens the form, including the
+bot’s instructions. For a paired Hermes bot, clear its pairing fields in Edit bot before switching
+agents or starting a new conversation.
+
+**Switch agent or model…** shows the agents and models on the bot’s machine, plus the approval
 mode for Antigravity. **Apply & restart** saves the selection and restarts an idle bot. A model
 or mode change on the same agent resumes its conversation. Changing the agent starts a new
 conversation. For a stopped bot, choose **Save** or **Save & start**. A planned bot offers
@@ -719,6 +736,9 @@ am start <bot> [--space ID] [--tab ID]
 am restart --queued [--project DIR] [--json]
 am restart --cancel <bot> [--project DIR] [--json]
 am restart <bot> [--fresh] [--agent A] [--model M [--save]] [--force]
+       [--expect-pane CORE/TERMINAL/CREATED_MS]
+am pane restart <terminal> --expect-pane CORE/TERMINAL/CREATED_MS [--machine M] [--check] [--force] [--fresh]
+am agent update <claude|codex|antigravity|grok|omp|kimi> [--machine M] [--check]
 am attach <bot> <terminal> [--move]
 am detach <bot>
 am import --from-hc [--squad-label L] [--apply]
@@ -750,6 +770,19 @@ am dsh-tui install | update | uninstall | doctor
   lead's direct members to the project's main bot in the same edit. If a pane is running without
   an attachment record, stop it in its own terminal before deleting. Conversations and worktrees
   are kept.
+- `pane restart <terminal>` replaces a terminal that is no bot's: an agent, a worker or a shell. It
+  starts the new one, waits until it is up, then ends the old one. `--expect-pane` names the exact
+  terminal, so a reused address is refused. The new one keeps the tab, folder, parent and labels,
+  and is named `<name>-r2`: hc has no rename, and the old one holds its name until it ends. An
+  agent resumes its own conversation, or is refused (`no-session`) until `--fresh` asks for a new
+  one. A working, waiting or unknown terminal, a shell with a program running and one with helpers
+  are refused until `--force`. `--check` changes nothing and answers whether it could go. A
+  refusal exits 1 with `{ "ok": false, "refused": "<code>" }`. A bot's terminal is refused
+  (`am restart` is for bots), and so is a call from a bot's or a worker's own pane.
+- `agent update <agent>` runs that agent's own update command and reads its version before and
+  after: `changed`, `same`, `failed` or `unconfirmed`. The command's exit code alone is never
+  reported as an update. `--check` only reads the version. With `--machine`, both commands are run
+  by the `am` installed on that machine.
 - `forget <project>` takes a project's folder off this CLI's project list (#229): only that
   entry, under the list's lock. Its folder, worktrees, bots file and panes stay as they are; a
   project not on the list is refused and the list left as it was. `ls --all` and the sidebar
