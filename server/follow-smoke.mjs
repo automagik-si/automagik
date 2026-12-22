@@ -88,10 +88,22 @@ async function start(image, { online = false, reason = 'matching-image' } = {}) 
 
 async function stop() { await docker(['rm', '--force', container]).catch(() => {}) }
 
+// Health answers as soon as DSH does; the entrypoint writes the launch URL on its own, a moment
+// later at times. It is renamed into place, so the file is whole once it is there.
+export async function readLaunch(file, wait = 30_000) {
+  const { existsSync, readFileSync } = await import('node:fs')
+  const deadline = Date.now() + wait
+  while (!existsSync(file)) {
+    if (Date.now() > deadline) throw new Error(`the launch URL was not written within ${wait} ms of a healthy report`)
+    await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return readFileSync(file, 'utf8').trim()
+}
+
 async function welcomePlugins(install = false) {
   const result = await docker(['exec', container, '/nodejs/bin/node', '--input-type=module', '-e', `
-    import fs from 'node:fs';
-    const launch = fs.readFileSync('/data/dsh/launch-url', 'utf8').trim();
+    ${readLaunch}
+    const launch = await readLaunch('/data/dsh/launch-url');
     const auth = await fetch(launch, { redirect: 'manual' });
     const cookie = auth.headers.getSetCookie().map(value => value.split(';')[0]).join('; ');
     async function call(endpoint) {
