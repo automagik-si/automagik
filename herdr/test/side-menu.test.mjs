@@ -2,12 +2,14 @@
 // open (sideUpdate.js), and the forms main.js draws for them. Under sidebar-tree.mjs's stubs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { index, nodes, textOf } from "./gpui-stub.mjs";
 import { state } from "./sidebar-tree.mjs";
 
-const { newAgent, openMenu, rows } = await import("../mods/am-sidebar/sideMenu.js");
-const { ANSWER_MS, UpdateStep, updateOverlay, updateView } = await import("../mods/am-sidebar/sideUpdate.js");
+const { Menu, newAgent, openMenu, rows } = await import("../mods/am-sidebar/sideMenu.js");
+const { ANSWER_MS, UpdateStep, autoNotes, updateOverlay, updateView } = await import("../mods/am-sidebar/sideUpdate.js");
 const { REQUEST_KEY, STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
 const model = await import("../mods/am-sidebar/sideModel.js");
 
@@ -74,6 +76,17 @@ test("without am-new-menu, New coding agent opens the bot form; a menu is this m
   assert.deepEqual(state.opened.at(-1).props, { side: "menu", menu: "space", target: { id: "s1" }, keys: { s1: "dir:x" } });
 });
 
+test("a space's menu looks for apps only when its folder is on this computer", () => {
+  reset();
+  const looks = (open) => {
+    let spawned = 0;
+    state.props = { menu: "space", target: { id: "s1", open } };
+    try { new Menu().init({ focus_handle: () => ({ focus() {} }), spawn() { spawned += 1; }, notify() {} }); } finally { state.props = null; }
+    return spawned - 1; // the first is the look for am-new-menu
+  };
+  assert.deepEqual([looks({ path: "/w", dir: true, on: null }), looks({ path: "/w", dir: true, on: "box" }), looks(null)], [1, 0, 0]);
+});
+
 // ---- the update step ----
 
 const NOW = 1_800_000_000_000;
@@ -100,6 +113,75 @@ test("the update step never says updated on its own: only the updater's state do
   assert.equal(failed.title, "Automagik update failed");
   assert.match(failed.detail, /the download did not match/);
   assert.equal(view({ state: { kind: "retry", at: NOW, why: "offline" } }).title, "Automagik update failed");
+});
+
+// What updateCheck.js applyPatch leaves after a release that did not load.
+const RESTORED = { ...UPDATE, kind: "restored", update: null, applyError: null, current: "3.1.0", latest: "3.1.0", restore: { version: "3.1.0", failedVersion: "3.2.0", failed: ["am-mods"] } };
+const RESTORE_FAILED = { ...UPDATE, kind: "restore-failed", update: null, applyError: null, current: "3.2.0", latest: "3.2.0", restoreError: "could not restore: EACCES" };
+
+test("an update whose rollback failed, or that was rolled back, is never said to be up to date", () => {
+  const failed = view({ state: RESTORE_FAILED, version: "3.2.0" });
+  assert.deepEqual([failed.title, failed.action], ["Automagik update failed", { what: "check", label: "Check now" }]);
+  assert.equal(failed.detail, "3.2.0 did not load, and the version before it could not be put back: EACCES");
+  assert.match(view({ state: { ...RESTORE_FAILED, restoreError: null } }).detail, /could not be put back\.$/);
+  const restored = view({ state: RESTORED });
+  assert.deepEqual([restored.title, restored.detail, restored.action.what], ["Automagik 3.1.0", "3.2.0 did not load, so 3.1.0 was put back.", "check"]);
+  assert.equal(view({ state: { ...RESTORED, restore: null } }).detail, "The update did not load, so 3.1.0 was put back.");
+  assert.equal(pick(rowsWith(RESTORE_FAILED), "Automagik update failed")?.hint, "Details");
+  assert.equal(pick(rowsWith(RESTORED), "Automagik 3.1.0")?.hint, "Check");
+});
+const rowsWith = (update) => { reset(); state.shared.set(STATE_KEY, update); return rows({ menu: "root", target: {} }); };
+
+test("only a check that found nothing newer, or an install, says up to date", () => {
+  const said = (kind) => view({ state: { ...UPDATE, kind, update: null } }).detail;
+  for (const kind of ["current", "update", "installed"]) assert.equal(said(kind), "Up to date.", kind);
+  for (const kind of [undefined, "restored", "restore-failed", "retry", "something-newer"]) assert.notEqual(said(kind), "Up to date.", String(kind));
+  assert.equal(view({ state: { ...UPDATE, kind: "installed", from: "3.0.0", update: null } }).detail, "Updated from 3.0.0.");
+});
+
+test("what holds an automatic update back, or kept the switch from being saved, is said under the switch", () => {
+  const held = { ...UPDATE, autoHeld: "the last try failed (offline)" }, skipped = { ...UPDATE, auto: { ...UPDATE.auto, skip: "3.2.0" }, autoHeld: "3.2.0 was rolled back here" };
+  assert.deepEqual(autoNotes(UPDATE, true), []);
+  assert.deepEqual(autoNotes(held, true), ["Not installed yet: the last try failed (offline)."]);
+  assert.deepEqual(autoNotes(skipped, true), ["3.2.0 was rolled back here: it waits for a newer release."], "said once");
+  assert.deepEqual([autoNotes(held, false), autoNotes(skipped, false)], [[], []], "nothing waits while it is off");
+  assert.deepEqual(autoNotes({ ...held, kind: "installed" }, true), [], "nor once it is installed");
+  assert.deepEqual(autoNotes({ ...UPDATE, autoError: "EACCES" }, false), ["The setting was not saved: EACCES."]);
+  assert.deepEqual([autoNotes(null, true), autoNotes("x", true)], [[], []]);
+  reset();
+  const step = new UpdateStep({ overlay: "o1" }, { spawn() {}, timer: { every() {} }, notify() {} });
+  const note = (update) => { state.shared.set(STATE_KEY, update); index(step.render()); return nodes.has("side-update-note-0") ? textOf(nodes.get("side-update-note-0")) : null; };
+  assert.equal(note(held), "Not installed yet: the last try failed (offline).");
+  const calls = (id) => nodes.get(id).calls.map(([name]) => name);
+  assert.ok(["flex_1", "min_h", "overflow_y_scroll"].every((c) => calls("side-update-body").includes(c)), "a long reason scrolls");
+  assert.ok(!calls("side-update-body").includes("size_full") && !calls("side-update").includes("overflow_y_scroll"), "a full-size scroll area measures 0 in a popup");
+  assert.equal(note(UPDATE), null);
+  assert.equal(note({ ...held, auto: { managed: false } }), null, "no switch, no note");
+});
+
+test("the version is read again once the updater's state moves, so an open step never shows the old one", async (t) => {
+  reset();
+  state.shared.set(STATE_KEY, UPDATE);
+  const before = state.appHome, home = mkdtempSync(join(tmpdir(), "side-update-")), file = join(home, "mods/am-sidebar/VERSION");
+  t.after(() => { state.appHome = before; rmSync(home, { recursive: true, force: true }); });
+  mkdirSync(join(home, "mods/am-sidebar"), { recursive: true });
+  writeFileSync(file, "3.1.0\n");
+  state.appHome = home;
+  const ticks = [], work = [], from = state.calls.length;
+  const reads = () => state.calls.slice(from).filter((c) => c.kind === "read" && c.path === file).length;
+  const cx = { spawn: (fn) => work.push(fn(cx)), timer: { every: (_ms, fn) => ticks.push(fn) }, notify() {} };
+  const title = () => { index(step.render()); return textOf(nodes.get("side-update-title")); };
+  const settle = () => Promise.all(work.splice(0));
+  const step = new UpdateStep({ overlay: "o1" }, cx);
+  await settle();
+  ticks[0](cx);
+  await settle();
+  assert.deepEqual([title(), textOf(nodes.get("side-update-detail")), reads()], ["Automagik 3.2.0 is ready", "You have 3.1.0. It is kept, so you can go back.", 1], "nothing moved: not read again");
+  writeFileSync(file, "3.2.0\n");
+  state.shared.set(STATE_KEY, { ...UPDATE, kind: "installed", update: null, from: "3.1.0", current: "3.2.0", at: NOW });
+  ticks[0](cx);
+  await settle();
+  assert.deepEqual([title(), reads(), textOf(nodes.get("side-update-detail"))], ["Automagik 3.2.0", 2, "Updated from 3.1.0."]);
 });
 
 test("drawn: the action and the switch each leave one request for the sidebar's updater", () => {

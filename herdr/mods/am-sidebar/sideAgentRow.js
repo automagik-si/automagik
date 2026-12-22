@@ -61,7 +61,7 @@ export function unreadMark(t, address, status, unread, dot) {
  *   since, now          when it last changed (ms; 0: unknown)
  *   focused, dim        drawn selected; drawn faint
  *   hovered, setHovered whether the pointer is on it, and how the caller keeps that
- *   pinned, pane        for pin (undefined: not offered) and close (null: not offered)
+ *   pinned, onClose     for pin (undefined: not offered) and the × (null: not offered)
  *   helpers             sideAgents.js helpersFold()
  *   mark                its status, at the end
  *   onClick, onMenu     click, and right-click
@@ -69,7 +69,7 @@ export function unreadMark(t, address, status, unread, dot) {
  */
 export function agentRow(t, o) {
   const { id, address, pic, bot = null, name, color, bold = false, tags = [], machine = null, tip = "", since = 0, now = 0,
-    focused = false, dim = false, hovered = false, setHovered, pinned, pane = null, helpers = null, mark, onClick, onMenu, pl } = o;
+    focused = false, dim = false, hovered = false, setHovered, pinned, onClose = null, helpers = null, mark, onClick, onMenu, pl } = o;
   const canFold = Boolean(address) && helpers?.count > 0;
   return h_flex().id(id).h(30).pl(pl).pr(8).gap(7).rounded(7).flex_none().items_center()
     .when(dim, (el) => el.opacity(0.55))
@@ -92,8 +92,8 @@ export function agentRow(t, o) {
       `mods/workspace-chrome/${pinned ? "pin-off" : "pin"}.svg`,
       // The row moves away from under the pointer, and no hover-out comes.
       () => { run("terminal.pin", { terminal: address, pinned: !pinned }); setHovered(null, id); })))
-    .when(hovered && Boolean(pane) && !pinned, (el) => el.child(action(t, `close-${address}`, "Close", "mods/workspace-chrome/x.svg",
-      () => { run("pane.close", { pane }); setHovered(null, id); })))
+    .when(hovered && Boolean(onClose) && !pinned, (el) => el.child(action(t, `close-${address}`, "Close", "mods/workspace-chrome/x.svg",
+      () => { onClose(); setHovered(null, id); })))
     .when(!hovered && since > 0, (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(duration(now - Math.min(since, now)))))
     .child(mark);
 }

@@ -305,7 +305,7 @@ export function automagikRow(state) {
   if (s.kind === "update" && s.update?.version && s.update.version !== s.current) {
     return s.applyError ? { label: "Automagik update failed", hint: "Details" } : { label: `Update Automagik to ${s.update.version}` };
   }
-  if (s.kind === "retry") return { label: "Automagik update failed", hint: "Details" };
+  if (s.kind === "retry" || s.kind === "restore-failed") return { label: "Automagik update failed", hint: "Details" };
   return { label: s.current ? `Automagik ${s.current}` : "Automagik", hint: "Check" };
 }
 

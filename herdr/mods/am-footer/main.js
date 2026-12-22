@@ -125,7 +125,7 @@ export function updateMark(state) {
   const s = state && typeof state === "object" ? state : {};
   if (s.busy?.what === "apply") return null;
   if (s.kind === "update" && s.update?.version && s.update.version !== s.current) return s.applyError ? "failed" : "update";
-  return s.kind === "retry" ? "failed" : null;
+  return s.kind === "retry" || s.kind === "restore-failed" ? "failed" : null;
 }
 
 // Herdr's own machines popup, when this layout shows the mod it belongs to; else the settings page.

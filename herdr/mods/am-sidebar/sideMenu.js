@@ -161,8 +161,8 @@ export class Menu {
       cx.notify();
     });
     const p = props();
-    if (p?.menu === "space" && p.target?.open && !p.target.on) cx.spawn(async (cx) => {
-      this.apps = await external.load(p.target.on);
+    if (p?.menu === "space" && p.target?.open && !p.target.open.on) cx.spawn(async (cx) => {
+      this.apps = await external.load(p.target.open.on);
       cx.notify();
     });
   }

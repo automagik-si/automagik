@@ -296,6 +296,42 @@ test("opened at a step, Esc leaves from it", async () => {
   assert.deepEqual(state.closed, ["o1"]);
 });
 
+test("torn down by Herdr, the menu stops waiting and closes nothing itself", async () => {
+  const Spaces = await load();
+  const answers = [], work = [];
+  const cx = { focus_handle: () => ({ focus() {} }), notify() {}, spawn: (fn) => { work.push(fn(cx)); }, timer: { after() {}, every() {} } };
+  const spaces = new Spaces();
+  spaces.init({ form: "row", overlay: "ov-1", terminal: "t9", kind: "agent" }, cx);
+  assert.ok(spaces.form instanceof RowMenu);
+  await spaces.form.pin;
+  // A check is under way when the person clicks outside the menu.
+  const answer = state.hcAnswer;
+  state.hcAnswer = (args) => (args[0] === "get" ? new Promise((done) => answers.push(() => done(answer(args)))) : answer(args));
+  spaces.form.choose("close", cx);
+  for (let i = 0; i < 20 && !answers.length; i += 1) await new Promise((done) => setImmediate(done));
+  assert.equal(answers.length, 1, "it is looking at the terminal");
+  const { turn } = spaces.form;
+  spaces.close();
+  assert.equal(spaces.form.turn, turn + 1);
+  assert.deepEqual(state.closed, [], "Herdr is closing it already");
+  answers[0]();
+  await Promise.all(work);
+  assert.deepEqual([state.closed, state.shared.get(REQUESTS_KEY) ?? {}], [[], {}], "the late answer asks for nothing");
+  // The menu's own Cancel and Esc still close it.
+  spaces.form.close();
+  assert.deepEqual(state.closed, ["ov-1"]);
+});
+
+test("the forms with pictures to drop still hear that they closed; the sidebar itself has none", async () => {
+  const Spaces = await load();
+  const s = Object.create(Spaces.prototype);
+  assert.equal(s.close(), undefined);
+  s.form = { close: () => "dropped" };
+  assert.equal(s.close(), "dropped");
+  s.form = {};
+  assert.equal(s.close(), undefined);
+});
+
 // ---- the sidebar's side ----
 
 function sidebar(now = 1_000_000) {
@@ -365,6 +401,27 @@ test("every agent row opens the one menu: bots, their helpers, plain agents and 
   state.opened = [];
   row.calls.find((c) => c[0] === "on_mouse_down" && c[1] === "right")[2]();
   assert.deepEqual([state.opened[0].props.kind, state.opened[0].props.terminal], ["stopped", null]);
+});
+
+test("the × on an idle agent asks first when helpers would end with it, and just closes one with none", async () => {
+  const Spaces = await load();
+  const helper = term("t10", { parent: "t9", name: "helper", status: "idle" });
+  const space = { id: "s1", name: "app", folder: "/work/app", machine: null, active: true, status: "idle", tabs: [{ id: "tab1", name: "3" }] };
+  const agent = { address: "t9", pane: "p1", tab: "tab1", status: "idle", program: claude, title: "fix login", space: "s1", space_name: "app", seq: 1, pinned: false };
+  const press = (terminals) => {
+    const snap = { terminals, spaces: [space], panes: [{ pane: "p1", terminal: "t9", tab: "tab1", program: claude, title: "fix login" }], agents: [agent] };
+    setSnapshot(snap);
+    Object.assign(state, { runs: [], opened: [] });
+    const s = drawnSidebar(Spaces, snap), draw = () => index(s.render({ notify() {} }));
+    draw();
+    assert.ok(!nodes.has("close-t9"), "only under the pointer");
+    nodes.get("ag-t9").calls.find((c) => c[0] === "on_hover")[1](true, { notify() {} });
+    draw();
+    nodes.get("close-t9").click(null, { stop_propagation() {}, notify() {} });
+    return { runs: state.runs, opened: state.opened.map((o) => o.props) };
+  };
+  assert.deepEqual(press([term("t9"), helper]), { runs: [], opened: [{ form: "row", terminal: "t9", kind: "agent", bot: null, machine: null, step: "close" }] });
+  assert.deepEqual(press([term("t9")]), { runs: [["pane.close", { pane: "p1" }]], opened: [] });
 });
 
 test("the sidebar as Herdr starts it takes a menu's request on its timer and shows the row as busy", async () => {

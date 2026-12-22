@@ -1403,8 +1403,12 @@ export default class Spaces extends View {
 
   compact({ w }, t) { return this.sideView().compact(w, t); }
 
-  // Closing a menu or a dialog drops the pictures it replaced.
-  close() { return this.form?.close?.(); }
+  // Herdr closes the overlay this is drawn in: a menu or a dialog drops the pictures it replaced.
+  // An agent row's menu only stops waiting: its own close() asks Herdr to close the overlay again.
+  close() {
+    if (this.form instanceof RowMenu) { this.form.turn += 1; return undefined; }
+    return this.form?.close?.();
+  }
 
   render(cx) {
     if (this.form) return this.form.render(cx);

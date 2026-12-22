@@ -413,6 +413,10 @@ test("compact: the one dot shows only while an Automagik update is out or failed
     assert.deepEqual(ui.overlays.at(-1), { mod: "am-sidebar", kind: "popup", width: 280, height: 220, props: { side: "update" } });
   }
   assert.ok((await compactFooter({ update: { kind: "retry" } })).includes("am-update"));
+  // A release that did not load: said as failed while it is still installed, quiet once the one before is back.
+  assert.ok((await compactFooter({ update: { kind: "restore-failed", current: "3.2.0", restoreError: "EACCES", at: 1 } })).includes("am-update"));
+  assert.equal(nodes.get("am-update").props.tooltip, "Automagik update failed");
+  assert.ok(!(await compactFooter({ update: { kind: "restored", current: "3.1.0", restore: { failedVersion: "3.2.0" }, at: 1 } })).includes("am-update"));
 });
 
 test("compact: the dot and the sidebar's menu row read one state the same way", async () => {
@@ -420,7 +424,8 @@ test("compact: the dot and the sidebar's menu row read one state the same way", 
   const { STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
   const { automagikRow } = await import("../mods/am-sidebar/paneActions.js");
   assert.equal(UPDATE_STATE, STATE_KEY);
-  for (const s of [null, "x", {}, OUT, { ...OUT, applyError: "x" }, { ...OUT, busy: { what: "apply" } }, { kind: "retry" }, { kind: "current", current: "1" }]) {
+  for (const s of [null, "x", {}, OUT, { ...OUT, applyError: "x" }, { ...OUT, busy: { what: "apply" } }, { kind: "retry" }, { kind: "current", current: "1" },
+    { kind: "restore-failed", current: "2" }, { kind: "restored", current: "1" }]) {
     const { label } = automagikRow(s);
     assert.equal(updateMark(s), /failed/.test(label) ? "failed" : /^Update /.test(label) ? "update" : null, label);
   }

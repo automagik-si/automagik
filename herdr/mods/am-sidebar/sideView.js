@@ -829,12 +829,16 @@ export class SideView {
       ? div().id(`unknown-${a.address}`).size(7).mx(3).flex_none().rounded(4).bg(t.unknown).tooltip("No status reported")
       : this.mark(terminal, status, { row: side.byAddress.get(terminal), held });
     const own = !a.extra && !a.alias;
+    // Helpers end with their agent: then the × asks first, as the menu's Close does.
+    const onClose = !own || status !== "idle" || !a.pane ? null
+      : helpers.count > 0 ? () => openRowMenu({ terminal, kind: "agent", machine: machineOf(terminal), step: "close" })
+        : () => run("pane.close", { pane: a.pane });
     return [agentRow(t, { id, address: terminal, pic: side.programIcon(a.program, 15, t), name: this.said(name, a.program),
       color: status === "idle" && !a.focused ? t.muted : t.foreground, bold: status === "done" || (status === "idle" && Boolean(this.unread[a.address])),
       machine, tip: [this.said(name, a.program), machine].filter(Boolean).join(" · "),
       since: typeof a.since === "number" ? a.since : 0, now: side.now, focused: Boolean(a.focused),
       hovered: this.hover === id, setHovered: (next, was) => this.setHover(next, null, was),
-      pinned: own && (!machine || REMOTE_PIN) ? Boolean(a.pinned) : undefined, pane: own && status === "idle" ? a.pane : null,
+      pinned: own && (!machine || REMOTE_PIN) ? Boolean(a.pinned) : undefined, onClose,
       helpers, mark, onClick, onMenu, pl }), ...below];
   }
 

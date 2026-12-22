@@ -1,4 +1,4 @@
-// The sidebar and am-back-forward load on every Herdr the pack supports (0.1.13 and later). A named
+// Every mod of the pack loads on every Herdr the pack supports (0.1.13 and later). A named
 // import of something that Herdr's module lacks stops the whole mod from loading, so nothing newer
 // than the floor may be imported by name: sideHost.js reads such a name off the module instead, and
 // answers as if the feature were off. The list below is what `herdr` and `gpui-base` gained between
@@ -8,9 +8,9 @@ import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { PACK_MODS } from "../mods/am-sidebar/release.js";
 
 const MODS = fileURLToPath(new URL("../mods/", import.meta.url));
-const FOLDERS = ["am-sidebar", "am-back-forward"];
 const NEWER = {
   herdr: ["checking", "layoutOptions", "pickFiles", "setBadge", "setWindowTitle", "terminalRows", "unavailableLayoutOptions"],
   "gpui-base": ["ScrollHandle"],
@@ -31,11 +31,12 @@ export function newerNames(text) {
   return out;
 }
 
-const files = FOLDERS.flatMap((mod) => readdirSync(join(MODS, mod), { recursive: true })
+const files = PACK_MODS.flatMap((mod) => readdirSync(join(MODS, mod), { recursive: true })
   .filter((f) => /\.m?js$/.test(f)).map((f) => join(mod, f)));
 
-test("no file of the sidebar or am-back-forward imports a name Herdr 0.1.13 lacks", () => {
-  for (const mod of FOLDERS) assert.ok(files.includes(join(mod, "main.js")), `${mod} was scanned`);
+test("no file of a pack mod imports a name Herdr 0.1.13 lacks", () => {
+  for (const mod of ["am-sidebar", "am-back-forward", "am-footer"]) assert.ok(PACK_MODS.includes(mod), mod);
+  for (const mod of PACK_MODS) assert.ok(files.includes(join(mod, "main.js")), `${mod} was scanned`);
   assert.ok(files.includes(join("am-sidebar", "sideHost.js")));
   const found = files.flatMap((f) => newerNames(readFileSync(join(MODS, f), "utf8")).map((n) => `${f}: ${n}`));
   assert.deepEqual(found, [], "ask sideHost.js for it");
