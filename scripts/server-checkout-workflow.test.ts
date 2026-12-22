@@ -90,6 +90,36 @@ test('actual pre-load publication guard rejects forged output before any Docker 
   }
 });
 
+test('the push step tries a dropped upload again, says why it failed, and stops after three tries', () => {
+  const run = (failures: number, target = '') => {
+    const dir = mkdtempSync(join(tmpdir(), 'server-push-test-')); owned.push(dir);
+    const file = (name: string) => join(dir, name);
+    writeFileSync(file('docker'), `#!/bin/bash
+if [[ "$1" == push ]]; then
+  echo "$2" >> "$DIR/pushes"
+  if [[ "$2" == *"$TARGET" && "$(grep -cxF "$2" "$DIR/pushes")" -le "$FAILURES" ]]; then echo "unknown blob" >&2; exit 1; fi
+  echo "x: digest: sha256:${'b'.repeat(64)} size: 1"
+fi
+`);
+    writeFileSync(file('sleep'), '#!/bin/sh\nexit 0\n');
+    for (const name of ['docker', 'sleep']) chmodSync(file(name), 0o755);
+    const got = spawnSync('bash', ['-e', '-c', script('Push :content-revision and, when newer, :latest')], {
+      cwd: dir, encoding: 'utf8', env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, DIR: dir, FAILURES: String(failures), TARGET: target,
+        TAG: '1.2.3-aaaaaaaa', REVISION: revision, VERSION: '1.2.3', CONTENT: '1.2.3', LATEST: 'true', GHCR: 'registry.test/image',
+        GITHUB_OUTPUT: file('output'), GITHUB_STEP_SUMMARY: file('summary') },
+    });
+    return { ...got, pushes: readFileSync(file('pushes'), 'utf8').trim().split('\n'), output: existsSync(file('output')) ? readFileSync(file('output'), 'utf8') : '' };
+  };
+  const image = 'registry.test/image:1.2.3-aaaaaaaa', latest = 'registry.test/image:latest';
+  const clean = run(0); expect(clean.status).toBe(0); expect(clean.pushes).toEqual([image, latest]);
+  const again = run(2, image); expect(again.status).toBe(0); expect(again.pushes).toEqual([image, image, image, latest]);
+  expect(again.output).toContain(`digest=sha256:${'b'.repeat(64)}`); expect(again.stdout).toContain('unknown blob');
+  for (const [target, pushes] of [[image, [image, image, image]], [latest, [image, latest, latest, latest]]] as const) {
+    const failed = run(3, target); expect(failed.status).toBe(1); expect(failed.pushes).toEqual([...pushes]);
+    expect(failed.stdout).toContain('unknown blob'); expect(failed.stdout).toContain('failed three times'); expect(failed.output).toBe('');
+  }
+});
+
 test('PR tooling import coverage, frozen setup and source proof precede smoke; published image proof precedes login', () => {
   const pr = workflow.split('  pull_request:\n')[1].split('  push:\n')[0];
   for (const path of ['apps/*-dsh/**', 'package.json', 'bun.lock', 'scripts/server-checkout.ts', 'scripts/release-plugins.ts', 'scripts/marketplace.ts', 'scripts/version.ts']) expect(pr).toContain(`- ${path}`);

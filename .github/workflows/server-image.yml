@@ -557,9 +557,21 @@ jobs:
           LATEST: ${{ needs.image.outputs.latest }}
         run: |
           set -euo pipefail
+          # The registry can drop an upload. Pushing the same image again is safe, and what docker
+          # said is printed each time, so a failed push names its reason.
+          push() {
+            local try
+            for try in 1 2 3; do
+              if out="$(docker push "$1" 2>&1)"; then printf '%s\n' "${out}"; return 0; fi
+              printf '%s\n' "${out}"
+              echo "::warning::docker push $1 failed (try ${try} of 3)"
+              if [[ "${try}" != 3 ]]; then sleep "$((try * 10))"; fi
+            done
+            echo "::error::docker push $1 failed three times; the reason is in the log above"
+            return 1
+          }
           docker tag "automagik-server:${TAG}" "${GHCR}:${TAG}"
-          out="$(docker push "${GHCR}:${TAG}" 2>&1)"
-          printf '%s\n' "${out}"
+          push "${GHCR}:${TAG}"
           digest="$(printf '%s\n' "${out}" | sed -n 's/.*digest: \(sha256:[0-9a-f]\{64\}\).*/\1/p' | tail -1)"
           if [[ -z "${digest}" ]]; then
             echo "::error::docker push printed no manifest digest"
@@ -579,7 +591,7 @@ jobs:
           tags="\`:${TAG}\`"
           if [[ "${latest}" == "true" ]]; then
             docker tag "automagik-server:${TAG}" "${GHCR}:latest"
-            docker push "${GHCR}:latest"
+            push "${GHCR}:latest"
             tags="${tags}, \`:latest\`"
           else
             echo "latest not moved (a prerelease content release, or older than the published image)"
