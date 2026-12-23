@@ -78,23 +78,23 @@ test('places untrusted diagnostic lines between workflow command stop and resume
 test('the smoke reads the launch URL only after this container logged that it wrote it', { skip: process.platform === 'win32' }, t => {
   const dir = mkdtempSync(join(tmpdir(), 'omni-smoke-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  // A docker whose workspace is healthy at once and writes the launch URL 700 ms later. Only the
-  // log of the container it was asked to run, read once that one is healthy, tells.
+  // A docker whose workspace is healthy at once and writes the launch URL before the third
+  // read of its log. Only the container it was asked to run, seen healthy first, counts.
   writeFileSync(join(dir, 'docker'), `#!/usr/bin/env node
 const fs = require('node:fs')
 const [command, ...args] = process.argv.slice(2)
 const file = name => ${JSON.stringify(dir)} + '/' + name
 const read = name => fs.existsSync(file(name)) ? fs.readFileSync(file(name), 'utf8') : ''
-const written = () => read('healthy') !== '' && Date.now() - Number(read('healthy')) > 700
 if (command === 'run') fs.writeFileSync(file('container'), args[args.indexOf('--name') + 1])
 if (command === 'inspect') {
-  if (args[0] === read('container') && !read('healthy')) fs.writeFileSync(file('healthy'), String(Date.now()))
+  if (args[0] === read('container') && !read('healthy')) fs.writeFileSync(file('healthy'), 'yes')
   console.log('running healthy')
 }
 if (command === 'logs') {
-  const mine = args.at(-1) === read('container')
-  if (mine && written() && !args.includes('--tail')) fs.writeFileSync(file('told'), 'yes')
-  console.log(mine && written() ? 'automagik-web: startup: http://127.0.0.1:3081/ (token in /data/dsh/launch-url)' : 'automagik-web: no model key')
+  if (args.at(-1) === read('container') && read('healthy') && !args.includes('--tail')) fs.appendFileSync(file('reads'), '.')
+  const written = read('reads').length >= 3
+  if (written) fs.writeFileSync(file('told'), 'yes')
+  console.log(written ? 'automagik-web: startup: http://127.0.0.1:3081/ (token in /data/dsh/launch-url)' : 'automagik-web: no model key')
 }
 if (command === 'exec') console.log(JSON.stringify(!args.join(' ').includes('omni-github-install') ? { value: true }
   : { error: read('told') ? 'the install began signed in' : 'ENOENT launch-url' }))
