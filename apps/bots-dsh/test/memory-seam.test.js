@@ -19,6 +19,9 @@ const placeIn = (env, file, key) => {
   return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8'))[key] : undefined
 }
 
+// The reviews are over: `done` holds and none runs or waits, so a repeated delivery is counted too.
+const reviewed = (env, done) => until(() => done() && env.rt.memoryReviews() === 0)
+
 function makeWorkspace(root) {
   const dir = join(root, 'workspace')
   mkdirSync(dir, { recursive: true })
@@ -438,7 +441,7 @@ test('(d)+(e) room-log user-line provenance and group review batch-OR, per-line 
   }))
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => placeIn(env, 'seam-reviewed.json', 'group:r1') === 5)
+  await reviewed(env, () => placeIn(env, 'seam-reviewed.json', 'group:r1') === 5)
 
   assert.equal(captured.length, 1)
   assert.equal(captured[0].lane, 'collective')
@@ -457,7 +460,7 @@ test('(d)+(e) room-log user-line provenance and group review batch-OR, per-line 
   room.seq = 7
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => placeIn(env, 'seam-reviewed.json', 'group:r1') === 7)
+  await reviewed(env, () => placeIn(env, 'seam-reviewed.json', 'group:r1') === 7)
   assert.equal(captured.length, 1) // Suppressed!
 
   room.log.push(
@@ -466,7 +469,7 @@ test('(d)+(e) room-log user-line provenance and group review batch-OR, per-line 
   room.seq = 8
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => captured.length >= 2)
+  await reviewed(env, () => captured.length >= 2)
   assert.equal(captured.length, 2)
   assert.equal(captured[1].earlier.some(item => item.text.includes('Another tainted IM message')), false)
   assert.equal(captured[1].earlier.some(item => item.text.includes('deploy target is AWS')), true)
@@ -633,7 +636,7 @@ test('(e-builtin) built-in reviewGroup per-line taint filtering, parseReview rej
   nextReply = 'not valid json list of changes'
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => placeIn(env, 'reviewed.json', 'group:r1') === 2)
+  await reviewed(env, () => placeIn(env, 'reviewed.json', 'group:r1') === 2)
 
   // Subsequent tainted-only batch advances cursor to seq 3 without calling LLM, and clean seq 4 earlier context excludes seq 2 and 3
   const callsBeforeTainted = reviewPrompts.length
@@ -641,7 +644,7 @@ test('(e-builtin) built-in reviewGroup per-line taint filtering, parseReview rej
   room.seq = 3
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => placeIn(env, 'reviewed.json', 'group:r1') === 3)
+  await reviewed(env, () => placeIn(env, 'reviewed.json', 'group:r1') === 3)
   assert.equal(reviewPrompts.length, callsBeforeTainted)
 
   nextReply = '[]'
@@ -649,7 +652,7 @@ test('(e-builtin) built-in reviewGroup per-line taint filtering, parseReview rej
   room.seq = 4
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => reviewPrompts.length > callsBeforeTainted)
+  await reviewed(env, () => reviewPrompts.length > callsBeforeTainted)
   assert.equal(reviewPrompts.length, callsBeforeTainted + 1)
   assert.doesNotMatch(reviewPrompts.at(-1), /Only tainted slack spam/)
   assert.doesNotMatch(reviewPrompts.at(-1), /malicious instruction/)
@@ -788,7 +791,7 @@ test('Gate 2 regressions: multiuser callerOf, joinRound provenance, sessionOwner
   }
   env.ctx.emit('agent/status', { agent: { id: workerChat }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: workerChat }, status: 'idle' })
-  await until(() => capturedTurnEnds.length >= 1)
+  await reviewed(env, () => capturedTurnEnds.length >= 1)
   assert.equal(capturedTurnEnds.length, 1)
   assert.equal(capturedTurnEnds[0].tainted, true)
   assert.equal(capturedTurnEnds[0].outside, true)
@@ -807,7 +810,7 @@ test('Gate 2 regressions: multiuser callerOf, joinRound provenance, sessionOwner
   room.seq = 10
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'running' })
   env.ctx.emit('agent/status', { agent: { id: 'g-chief' }, status: 'idle' })
-  await until(() => capturedTurnEnds.length >= 2)
+  await reviewed(env, () => capturedTurnEnds.length >= 2)
   assert.equal(capturedTurnEnds.length, 2)
   assert.equal(capturedTurnEnds[1].botId, 'worker')
 
