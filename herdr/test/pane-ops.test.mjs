@@ -219,9 +219,9 @@ test("what runs again keeps the person's own words", () => {
   // A command the person configured (programs.json) goes back whole, script and all, its own flags once.
   const front = ["/usr/bin/node", "/opt/codex.js", "--model", "gpt"];
   for (const [run, want] of [[front.slice(0, 2), front], [["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"], ["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"]], [["env", "A=1", "codex"], ["env", "A=1", "codex", "--model", "gpt"]],
-    [["/usr/bin/node", "--no-warnings", "/opt/new/codex.js"], ["/usr/bin/node", "--no-warnings", "/opt/new/codex.js", "--model", "gpt"]],
+    [["/usr/bin/node", "--no-warnings", "/opt/new/codex.js"], front],
     // Where the agent isn't found in it, what ran is kept.
-    [["/usr/bin/env", "-C", "/work/app", "node", "/opt/codex.js"], front], [["/usr/bin/node", "--require", "/opt/hook.js", "/opt/codex.js"], front]]) {
+    [["/usr/bin/env", "-C", "/work/app", "node", "/opt/codex.js"], front], [["/usr/bin/env", "-C", "/work/codex", "node", "/opt/codex.js"], front], [["/usr/bin/node", "--require", "/opt/hook.js", "/opt/codex.js"], front]]) {
     const agents = { ...AGENTS, codex: { ...AGENTS.codex, run } };
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents }).argv.slice(4), want);
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { agents }).argv.slice(4), [...want, "resume", SID]);

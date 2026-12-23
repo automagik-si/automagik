@@ -94,8 +94,10 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
     // A script's runtime (`/usr/bin/bun /h/.bun/bin/omp`) goes with that path; any other word in front is the person's.
     const { args } = agentArgv(own), lead = leadOf(own), run = leadOf(agents[agent]?.run ?? []);
     const agentsOwn = lead.length === 1 || (lead.length === 2 && RUNTIMES.has(base(lead[0])) && lead[1].startsWith("/"));
-    // A configured command the agent can't be found in (`env -C /dir node …`) is not guessed at: what ran is kept.
-    if (own[0]?.startsWith("/") && agentsOwn && agentKeyOfArgv(run, agents) === agent) own = [...run, ...args];
+    // An option in the configured command may take the word after it (`env -C /work/codex node …`), so which word is
+    // the agent isn't guessed: what ran is kept.
+    const plain = !run.some((w) => w.startsWith("-")) && agentKeyOfArgv(run, agents) === agent;
+    if (own[0]?.startsWith("/") && agentsOwn && plain) own = [...run, ...args];
     return { agent, argv: [...KEPT, ...own, ...resume], ownPath: false, mode, session: id };
   }
   return { agent, argv: [...before, ...own, ...resume], ownPath: before.length > 0, mode, session: id };
