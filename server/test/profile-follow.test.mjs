@@ -215,7 +215,8 @@ test('fresh seed records its package hash; a newer image installs in staging aft
   const upgraded = await prepare(f, f.next, async args => {
     calls++; assert.notEqual(args.profile, f.target)
     const backups = join(f.dshHome, 'backups'), stamps = readdirSync(backups)
-    assert.equal(stamps.length, 1); assert.match(stamps[0], /^\d{4}-\d\d-\d\dT/)
+    // Complete already, under a name that a failed or stopped attempt's cleanup knows.
+    assert.equal(stamps.length, 1); assert.match(stamps[0], /^\.image-update-/)
     const backup = join(backups, stamps[0], 'automagik-web')
     backupPresent = existsSync(join(backup, 'package.json')) && existsSync(join(backup, 'pnpm-lock.yaml'))
     assert.equal(readFileSync(join(backup, 'package.json'), 'utf8'), beforePackage)
@@ -225,6 +226,7 @@ test('fresh seed records its package hash; a newer image installs in staging aft
     successful(f.next.source)(args)
   })
   assert.ok(backupPresent); assert.equal(calls, 1); assert.equal(upgraded.result, 'updated')
+  assert.match(readdirSync(join(f.dshHome, 'backups')).join(), /^\d{4}-\d\d-\d\dT[^,]+$/)
   assert.equal(upgraded.followsImage, true)
   assert.ok(Object.values(installedPlugins(f.target)).every(v => v === '3.93.0'))
   assert.equal(readFileSync(join(f.target, 'cordis.patch.yml'), 'utf8'), 'owner settings\n')
@@ -602,7 +604,8 @@ for (const window of ['before cutover', 'completed', 'owner edited']) {
     }
     const result = await prepare(f, img, () => assert.fail('the swap must be recovered without a new install'))
     if (window === 'before cutover') {
-      assert.equal(result.result, 'update-rolled-back')
+      // The profile that is back is ahead of this image, so there is nothing to update or repair.
+      assert.equal(result.result, 'signed-update-ahead')
       assert.equal(existsSync(previous), false)
       assert.deepEqual(profileBytes(f.target), before)
     } else if (window === 'completed') {
@@ -615,6 +618,19 @@ for (const window of ['before cutover', 'completed', 'owner edited']) {
     }
   })
 }
+
+for (const half of [false, true]) test(`a signed live profile is whole: the ${half ? 'half ' : ''}old one beside it goes`, async t => {
+  const f = fixture(t); await prepare(f)
+  const previous = `${f.target}.image-previous`
+  cpSync(f.target, previous, { recursive: true })
+  if (half) rmSync(join(previous, 'package.json'))
+  signedFixture(f)
+  const before = profileBytes(f.target)
+  const { result } = await prepare(f, f.next, () => assert.fail('nothing to install'))
+  assert.equal(result, 'signed-update-ahead')
+  assert.equal(existsSync(previous), false)
+  assert.deepEqual(profileBytes(f.target), before)
+})
 
 // FOLLOW_ADDITIONS_OPT_OUT / FOLLOW_DROP_ADDITIONS / FOLLOW_STALE_PEERS.
 for (const legacy of [false, true]) test(`welcome-added plugins follow newer images and retain their locks (${legacy ? 'old' : 'new'} marker)`, async t => {
@@ -940,9 +956,11 @@ test('equal and older images never install or downgrade plugins', async t => {
 test('an interrupted directory swap restores the previous owned profile before first-seed logic', async t => {
   const f = fixture(t); await prepare(f)
   renameSync(f.target, `${f.target}.image-previous`)
-  const result = await prepare(f, f.next)
-  assert.equal(result.seeded, false); assert.equal(result.result, 'update-rolled-back')
-  assert.equal(installedPlugins(f.target)[PLUGINS[0]], '3.90.1')
+  const result = await prepare(f, f.next, args => {
+    assert.equal(installedPlugins(f.target)[PLUGINS[0]], '3.90.1')
+    successful(f.next.source)(args)
+  })
+  assert.equal(result.seeded, false); assert.equal(result.result, 'updated')
   assert.equal(existsSync(`${f.target}.image-previous`), false)
 })
 

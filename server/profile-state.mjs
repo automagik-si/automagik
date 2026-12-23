@@ -35,6 +35,8 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 
 export const SEED_MARKER = 'automagik-server-profile'
 export const FOLLOW_STATUS = 'automagik-server-status.json'
+/** Why the last update's install failed, redacted. */
+export const FOLLOW_INSTALL_LOG = 'automagik-server-install.log'
 export const releaseVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/.test(value) && value.length <= 128 && !/\bsk-(?:ant-)?[A-Za-z0-9_-]{16,}/.test(value)
 export const packageHash = dir => createHash('sha256').update(readFileSync(join(dir, 'package.json'))).digest('hex')
 export function readJson(path) { try { return JSON.parse(readFileSync(path, 'utf8')) } catch { return undefined } }

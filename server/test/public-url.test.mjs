@@ -61,12 +61,15 @@ const harness = `
         source: \`
           import { existsSync } from 'node:fs'
           import { join } from 'node:path'
-          export async function followImage({ dshHome }) {
+          export async function followImage({ dshHome, check }) {
+            if (process.env.TEST_FOLLOW_CHECK) {
+              console.log('CHECK ' + JSON.stringify(await check({ profile: process.env.TEST_FOLLOW_CHECK }).catch(error => error.message)))
+            }
             if (process.env.TEST_IMAGE_SUPERVISOR && existsSync(join(dshHome, 'profiles/automagik-web/package.json.lock'))) {
               throw new Error('a stale profile lock reached the follower')
             }
             const result = process.env.TEST_FOLLOW_RESULT || 'owner-managed'
-            return { seeded: false, target: 'test-profile', result, reason: result }
+            return { seeded: false, target: 'test-profile', result, reason: result, report: JSON.parse(process.env.TEST_FOLLOW_REPORT || '{}') }
           }
         \`,
       }
@@ -328,9 +331,15 @@ test('mutant ENTRYPOINT_EXITS_ON_FIRST_BOOT_FAILURE is killed: a first-boot erro
 test('the real entrypoint still starts DSH after the updater reports rollback', t => {
   const dir = mkdtempSync(join(tmpdir(), 'automagik-follow-entry-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const result = run(undefined, dir, 'update-rolled-back')
+  const report = { whole: false, skippedPlugins: [{ name: '@example/off', version: '1.0.0', reason: 'not-loadable' }],
+    rollback: { code: 'install-failed', reason: 'The install failed.', step: 'Read install.log.' } }
+  const result = run(undefined, dir, 'update-rolled-back', { TEST_FOLLOW_REPORT: JSON.stringify(report), TEST_FOLLOW_CHECK: dir })
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, /image follow: update-rolled-back/)
+  assert.match(result.stderr, /update not applied \(install-failed\): The install failed\. Read install\.log\./)
+  assert.match(result.stderr, /plugin off: @example\/off 1\.0\.0 cannot be loaded by this DSH/)
+  // The follower is given a check that asks the image's own DSH, which this host does not have.
+  assert.match(result.stdout, /CHECK ".*@deepseek-ai\/dsh-app-boot/)
   assert.match(result.stdout, /SPAWN /)
   assert.equal(existsSync(join(dir, 'dsh', 'launch-url')), true)
 })

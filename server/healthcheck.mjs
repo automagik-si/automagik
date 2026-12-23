@@ -9,6 +9,7 @@ import { GATE_VIEW_MOUNT, PORT, gateViewDir, profileDirOf } from './lib.mjs'
 import {
   installedPlugins, pluginsOf, profileState, readJson, releaseVersion, validBuild,
 } from './profile-state.mjs'
+import { readFollowReport } from './profile-report.mjs'
 import { withProfileStateLock } from './volume-lock.mjs'
 
 const ROOT = dirname(fileURLToPath(import.meta.url))
@@ -61,12 +62,13 @@ export async function healthReport({
     probe(dshPort), enabled ? probe(Number(env.AUTOMAGIK_GATE_PORT || 3082)) : null,
     modeOn ? multiuserProbe(dshPort) : null,
   ])
-  let state
+  let state, update
   if (enabled) {
     state = readProfileState(viewDir ?? GATE_VIEW_MOUNT, build)
   } else {
     const home = dshHome ?? env.DSH_HOME ?? '/data/dsh'
     const profile = profileDirOf(home)
+    update = readFollowReport({ dshHome: home, profile, build })
     const assess = () => {
       let result
       try { result = profileState({ profile, source: join(root, 'profile'), build, dshHome: home }) }
@@ -105,6 +107,7 @@ export async function healthReport({
     gate: { enabled, up: enabled ? gateStatus !== null : null, status: gateStatus },
     fence: { healthy: fenced, status: enabled ? gateStatus : dshStatus },
     ...(multiuser ? { multiuser } : {}),
+    ...(update ? { update } : {}),
     healthy: (!multiuser || multiuser.healthy) && fenced && validBuild(build) && revision !== null &&
       (state.followsImage || state.ownerManaged || state.reason === 'signed-update-ahead'),
   }

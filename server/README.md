@@ -463,20 +463,28 @@ stops without changing anything. A DSH home that is the volume root, under any p
 `.automagik-profile-state.lock` in the DSH home orders the writers of the gate's profile state.
 Keep both files in place.
 
-Before installing, the image saves the complete old profile, including its package manifest,
-lock and installed dependencies, under `/data/dsh/backups/<UTC>/automagik-web`. Installation runs
+Before installing, the image copies the complete old profile, including its package manifest,
+lock and installed dependencies. That copy becomes `/data/dsh/backups/<UTC>/automagik-web` right
+before the new profile takes the old one's place; an attempt that fails or is stopped earlier
+changed nothing, and leaves no backup. Installation runs
 in a separate staging profile through `dsh plugin install --offline --frozen-lockfile --prod
 --ignore-scripts --force`. Its local tarballs are materialized from the image's inspected, unpacked
 plugin files; their dependencies come from its pruned offline store, and added plugins from the
 volume's own pnpm store, where DSH put them when it installed them. The frozen lock is the
 workspace's with the image's base resolutions swapped in: it never picks new versions of added
 plugins. pnpm indexes a git-hosted plugin (Omni's) by whether its scripts ran, so the update
-reuses the index of the files DSH installed instead of fetching them again. No runtime release
+reuses the index of the files DSH installed instead of fetching them again. A plugin installed from
+a local folder or archive is locked by its full path, so it must still be there. No runtime release
 download or registry access is needed; the image still ships no archive that bypasses the
 secrecy scan. All four installed versions, and every added plugin's, must verify before the
-staged profile replaces the old one. A failed attempt leaves the old profile running and reports
+staged profile replaces the old one. A failed attempt keeps the old profile and reports
 `update-rolled-back` with an unhealthy result, so a keeper can distinguish rollback from a
-successful update.
+successful update. [What an update reports](#what-an-update-reports) gives the reason. A start
+stopped while the two profiles change places puts the old one back on the next start, which then
+updates it. Whatever is deleted takes a `.image-update-*` name first, so a start
+stopped inside a delete leaves nothing that a later start or its owner could take for a profile or a
+backup. Older images deleted the old profile in its place, `profiles/automagik-web.image-previous`,
+and refused every start on half of one: this image removes it, once the live profile is whole.
 
 Fresh seeds also materialize those four tarballs on the data volume. Both seeds and upgrades
 retain them in the profile's `vendor/`, with matching lockfile integrity: any later
@@ -489,6 +497,77 @@ the image reports `update-rolled-back`.
 Owner-managed profiles are left alone.
 The desktop patch merger can place a new adapter row between a comment and the owner
 override it describes during migration. The override remains in effect.
+
+### What an update reports
+
+Before the staged profile replaces the old one, the image's DSH reads a copy of it without
+starting or running a plugin. It refuses the update only if DSH cannot read the profile at all.
+The same check runs on the live profile at every start. Its result is in
+`/data/dsh/automagik-server-status.json`, beside `result`, and with it in `healthcheck.mjs --json`
+as `update`:
+
+| Field | Meaning |
+|---|---|
+| `whole` | `true`: every plugin and Bot preset that is on can load. `false`: at least one cannot. `null`: the check could not run, so nothing is claimed and the update is not refused for it |
+| `skippedPlugins` | The plugins that are on in the profile and that DSH will not load: `name`, `version`, `reason` (`dsh-version`, `not-installed`, `not-loadable` or `unreadable`) and, for `dsh-version`, the DSH range it `requires` |
+| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` and the `step` to take. No `tools`: it is the default preset, and it is missing or switched off (`preset` is `null` when none is chosen) |
+| `defaultPresetBroken` | `true`: DSH's default preset is one of them, so every chat made without naming another preset fails, normally the main Bot's too. `null`: which preset is the default, or whether it is on, is not known here |
+| `dsh` | The DSH version the four fields above are about; `null` when this DSH cannot read the profile at all |
+| `keptRows` | The ids of image rows in `cordis.patch.yml` that this profile holds with other settings. An update keeps them. Older images left no record of what they shipped, so an owner's change and an old image's value can look the same: both are kept and named. The one exception is `applyPatch: false` in the presets of the images with DSH 0.2.2: it is what they shipped, so it is kept and not named. This does not change `whole` |
+| `rollback` | Only with `update-rolled-back`: `code`, `reason`, `step` and, when known, `items` (plugins) and `detail` (an error code) |
+
+`updated` with `whole: true` is updated and complete; `updated` with `whole: false` is updated
+with a plugin or a preset off. `healthy` does not depend on `whole`: a plugin its owner added
+does not fail the server. An update never moves an added plugin to a version its owner did not
+choose, and never accepts a version risk for them.
+
+A Bot preset that names a tool the image does not have does not stop the update. DSH turns down
+the chats on that preset and starts every other one, while refusing the update could leave every
+Bot off (below). The preset stays exactly as its owner wrote it, and on, until they take the
+`step`. A keeper should warn about any `brokenPresets`, and first of all about
+`defaultPresetBroken: true`. The check knows the default preset, not the one a chat was made with:
+that is in DSH's own Session log.
+
+After a refused update the old plugins are on the new image. When the two images have different
+DSH series, the new DSH also skips the old Automagik plugins, so Bots are off, and
+`skippedPlugins` names them. **The container cannot recover from that by itself**: the DSH those
+plugins need is only in the previous image. Its keeper has to start the previous image again on
+the same volume, where it reports `matching-image`; then make the correction and update again. A
+keeper must take this from `healthcheck.mjs --json`: exit code 1 and `update-rolled-back`, while
+`plugins` still has the previous image's versions. The compact output still prints `401`, because
+DSH and its fence are up. After any other result the profile may be the new image's, and the
+previous image refuses it as `newer-than-image`: going back needs the backup too. That includes
+`update-rolled-back` with `plugins` at `image.version`: a start that could not repair a profile
+already updated.
+
+| `rollback.code` | What happened |
+|---|---|
+| `profile-changed` | The profile was edited during the update; the next start updates |
+| `profile-unloadable` | The check above: this image's DSH cannot read the new profile |
+| `added-plugin-missing`, `added-plugin-changed` | An added plugin was not installed before, or came back at another version |
+| `added-plugin-source-missing` | The local folder or archive an added plugin was installed from is gone |
+| `plugin-refused`, `plugin-not-cached` | DSH refused an added plugin's version range, or a package is not in the volume's cache; `items` names it when known |
+| `install-failed`, `install-timeout`, `install-incomplete` | The install failed, took over two minutes, or ended without the image's versions |
+| `patch-unmergeable`, `packages-unmergeable` | `cordis.patch.yml`, or `package.json` and its lock, could not be merged |
+| `inputs-failed`, `copy-failed`, `disk-full`, `update-failed` | The volume or the profile folder refused a read or a write |
+
+The report holds fixed sentences, package names, versions and error codes, never a path, a
+setting or installer output. When the install is what failed, the end of its output, at most 64 KiB,
+is in `/data/dsh/automagik-server-install.log`, readable by the server's user only. The next attempt
+to update removes it. Each line loses:
+
+- all of a URL but its scheme;
+- everything from the first path on, when it starts with `/`, `~`, `./`, `../`, `file:` or `link:`;
+- everything after a name such as `cookie:`, `token:` or `api-key:`, and every value after `=`;
+- the credential shapes the server knows, and any run of 32 or more characters that mixes letters
+  and digits.
+
+A short secret or a folder's name on its own in a line, with none of these beside it, looks like any
+other word and stays. Read the file before sharing it.
+
+The check sees a tool that is missing. It does not see a tool that is installed and fails while
+starting: only the running DSH knows that.
+
 ### Omni in the image
 
 In the Welcome, power on Omni and choose **Install Omni here**. Welcome selects the install
@@ -721,6 +800,7 @@ that is up cannot conceal a stopped DSH. The check uses Node's `http`, not curl.
 | `followsImage`, `ownerManaged`, `reason` | Whether the seed matches the image, whether the owner opted out, and a fixed reason such as `matching-image`, `owner-managed`, `update-rolled-back`, `newer-than-image` or `missing-plugins`. `signed-update-ahead` means the signed release is serving ahead of the image. `self-update-unfinished` means the supervisor still owes a verdict and health fails. |
 | `dsh`, `gate` | Listener availability and HTTP status; `gate.enabled` says whether it is required |
 | `fence`, `healthy` | Fence status and overall result. Exit `0` requires healthy fences and a matching, owner-managed or signed-ahead profile |
+| `update` | Whether the profile is whole, and why an update was refused: see [What an update reports](#what-an-update-reports). Absent in gate mode, whose health check cannot read the DSH home, and when the last start's report is about another image or package manifest |
 | `multiuser` | Present in mode on. Both the unauthorized caller endpoint and the reserved missing route must give the expected responses for health |
 
 No launch URL, token, model key, raw installer diagnostics or home path is included. The startup
@@ -817,6 +897,7 @@ node server/secrecy.mjs --rootfs /tmp/rootfs --inventory secrecy
 | `in-image-smoke.mjs` | the checks that run inside the built image |
 | `entrypoint.mjs`, `native-worker-login.mjs`, `lib.mjs` | seed `/data`, first boot, key file, pnpm store, dsh, redacted log; the one pointer export and the required marker |
 | `profile-follow.mjs`, `profile-state.mjs` | ownership, staged offline update, backup and live version state |
+| `profile-check.mjs`, `profile-report.mjs` | what this DSH will not load from a profile; the safe report of an update |
 | `plugin-payload.mjs`, `offline-store.mjs` | local install inputs from scanned files; build-only dependency-cache preparation |
 | `healthcheck.mjs` | compact Docker health check and keeper JSON report |
 | `secrecy.mjs`, `secrecy-allowlist.json` | pre-push scan: rootfs extraction, inventory, rules (billing included) and the exact reviewed exceptions; `--repo` for the tracked files |

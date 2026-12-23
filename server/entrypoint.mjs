@@ -35,7 +35,9 @@ import {
 import { LAUNCH_FILE, prepareGateView, realLocation, writePrivateFile, writeProfileState } from './gate-view.mjs'
 import { decisionSocketName } from './gate-decision-name.mjs'
 import { multiuserConfigChecks, multiuserMode, multiuserReadiness, startupDecision } from './profile-multiuser.mjs'
+import { checkProfile } from './profile-check.mjs'
 import { followImage } from './profile-follow.mjs'
+import { reportLines } from './profile-report.mjs'
 import { profileState } from './profile-state.mjs'
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
 import { holdVolumeLease, withProfileStateLock } from './volume-lock.mjs'
@@ -438,22 +440,25 @@ async function main() {
   if (availableHost && availableHost.usableStore(profileDirOf(dshHome))) {
     clearStaleUpdateLocks(dshHome, PROFILE)
   }
-  const seeded = await followImage({ dshHome, source: SEED, store: join(ROOT, 'offline-store'), build, dshBin: DSH_BIN })
+  const loadAppBoot = () => import(pathToFileURL(createRequire(INSTALL_ANCHOR).resolve('@deepseek-ai/dsh-app-boot')))
+  const check = async ({ profile }) => checkProfile({ appBoot: await loadAppBoot(), installAnchor: INSTALL_ANCHOR,
+    profile, dshHome, cwd: workspace, env })
+  const seeded = await followImage({ dshHome, source: SEED, store: join(ROOT, 'offline-store'), build, dshBin: DSH_BIN, check })
   const refreshView = imageProfilePublisher({ dshHome, gateView, source: SEED, build })
   await refreshView({ rolledBack: seeded.result === 'update-rolled-back' })
   try { writeMeasurementMarker(dirname(gateView), seeded.target) }
   catch (error) { warn(`could not publish the measurement marker: ${error.message}`) }
   log(seeded.seeded ? `seeded ${seeded.target}` : `profile present at ${seeded.target}`)
   log(`image follow: ${seeded.result}; ${seeded.reason}`)
+  for (const line of reportLines(seeded.report)) warn(line)
   const { host, code } = prepareImageLaunch(availableHost, seeded, dshHome)
   if (code) process.exit(code)
 
   const readiness = async () => {
     const checks = multiuserConfigChecks(env, { cwd: workspace, dshHome })
     if (checks.some(check => !check.ok)) return { ready: false, checks, warnings: [] }
-    const boot = createRequire(INSTALL_ANCHOR).resolve('@deepseek-ai/dsh-app-boot')
-    const appBoot = await import(pathToFileURL(boot))
-    return multiuserReadiness({ env, dshHome, profile: seeded.target, imageProfile: SEED, build, installAnchor: INSTALL_ANCHOR, appBoot,
+    return multiuserReadiness({ env, dshHome, profile: seeded.target, imageProfile: SEED, build, installAnchor: INSTALL_ANCHOR,
+      appBoot: await loadAppBoot(),
       pendingUpdate: seeded.result === 'self-update-unfinished' })
   }
 
