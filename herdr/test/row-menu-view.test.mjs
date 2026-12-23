@@ -381,7 +381,7 @@ test("while names are hidden the menu and what it asks for say the name the row 
   assert.match(near.text(), new RegExp(`on ${machine("lab")}`));
   assert.doesNotMatch(near.text(), /\blab\b/);
   const sent = near.menu.request("update", "pin");
-  assert.deepEqual([sent.terminal, sent.machine, sent.shown], ["lab/t9", "lab", machine("lab")]);
+  assert.deepEqual([sent.terminal, sent.machine, sent.shown, sent.hidden], ["lab/t9", "lab", machine("lab"), true]);
 });
 
 // ---- the sidebar's rows ----

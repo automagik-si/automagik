@@ -354,19 +354,28 @@ test("a mod switched off once the layout stopped showing it comes back on when a
   }
 });
 
-test("a rollback leaves a mod off that was off before the update, or whose layout never changed", async (t) => {
-  for (const when of ["before the update", "after a held layout"]) {
-    const h = packHome(t, { herdr: when === "before the update" ? ["sheet-tabs"] : [] }), off = join(h.app, "mods-disabled", "am-tabs");
-    const switchOff = () => { mkdirSync(dirname(off), { recursive: true }); renameSync(join(h.mods, "am-tabs"), off); };
-    if (when === "before the update") switchOff();
-    assert.equal(await h.update(), when === "before the update" ? "replaced" : "held");
-    if (when !== "before the update") switchOff();
-    const lines = [];
-    rollback({ modsDir: h.mods, log: (l) => lines.push(l) });
-    assert.equal(h.live(), h.BEFORE);
-    assert.deepEqual([existsSync(off), existsSync(join(h.mods, "am-tabs"))], [true, false], when);
-    assert.ok(!lines.some((l) => l.includes("is on again")), when);
-  }
+// Which layout is on screen can change between two swaps, and Herdr is not asked: what a layout put back shows is on.
+test("a layout a rollback puts back never misses a mod switched off earlier, going back or forward", async (t) => {
+  const turnOff = (h, m) => { const off = join(h.app, "mods-disabled", m); mkdirSync(dirname(off), { recursive: true }); renameSync(join(h.mods, m), off); };
+  const back = (h) => { const lines = []; rollback({ modsDir: h.mods, log: (l) => lines.push(l) }); return lines.filter((l) => l.includes("is on again")).length; };
+  const before = packHome(t, { herdr: ["sheet-tabs"] });
+  turnOff(before, "am-tabs");
+  assert.equal(await before.update(), "replaced");
+  assert.equal(back(before), 1);
+  assert.deepEqual([before.live(), before.shows()], [before.BEFORE, true]);
+  const forward = packHome(t, { herdr: ["sheet-tabs"] });
+  assert.equal(await forward.update(), "replaced");
+  turnOff(forward, "am-back-forward");
+  assert.equal(back(forward), 0);
+  assert.ok(forward.shows());
+  assert.equal(back(forward), 1);
+  assert.deepEqual([forward.live(), forward.shows()], [forward.AFTER, true]);
+  assert.ok(!existsSync(join(forward.app, "mods-disabled", "am-back-forward")));
+  const held = packHome(t, { herdr: [] });
+  assert.equal(await held.update(), "held");
+  turnOff(held, "am-tabs");
+  assert.equal(back(held), 0, "no layout is replaced, so nothing is switched");
+  assert.ok(existsSync(join(held.app, "mods-disabled", "am-tabs")));
 });
 
 test("N17: after a held layout, a rollback and a roll forward both keep the old one, never the held one", async (t) => {

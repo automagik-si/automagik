@@ -979,15 +979,14 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
   // The layout the kept set's pack placed, read before the set moves (null: kept before v0.9).
   let keptLayout = null;
   try { if (isFile(join(prev, KEPT_LAYOUT))) keptLayout = readFileSync(join(prev, KEPT_LAYOUT)); } catch {}
-  // The mods the layout restoreLayout will put back in place of another shows. One of them that was on
-  // when kept and switched off since (the layout rolled out did not show it) comes back on: Herdr drops
-  // a layout whose mod is off.
+  // The mods the layout restoreLayout will put back in place of another shows. One of them that is off, now
+  // or when kept, comes back on: Herdr drops a layout whose mod is off, and which one is on screen isn't asked.
   const shown = new Set();
   try {
     const live = join(dirname(resolve(modsDir)), PACK_LAYOUT);
     const had = keptLayout && !linkedLayout(live) && isFile(live) ? readFileSync(live) : null;
     if (had && !had.equals(keptLayout) && had.equals(readFileSync(layoutRefOf(modsDir)))) {
-      for (const m of layoutNeeds(JSON.parse(keptLayout.toString("utf8"))).blocks) if (!set.off.includes(m)) shown.add(m);
+      for (const m of layoutNeeds(JSON.parse(keptLayout.toString("utf8"))).blocks) shown.add(m);
     }
   } catch {}
   const onAgain = [];
@@ -1022,8 +1021,9 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
       continue;
     } else if (set.off.includes(m)) {
       // Not here now (a release retired it, or this set is older than it), and it was off when
-      // kept: it comes back off.
-      moves.push([join(prev, m), off]);
+      // kept: it comes back off, unless the layout needs it.
+      moves.push([join(prev, m), shown.has(m) ? live : off]);
+      if (shown.has(m)) onAgain.push(m);
       continue;
     } else {
       // Across the rename: the live twin's private paths go back with it (it leaves below).

@@ -154,10 +154,15 @@ export const stopArgs = (r) => ["stop", r.bot, "--project", r.project, ...onMach
 
 const show = (terminal) => ({ name: "am-sidebar.show", args: { terminal } });
 const ask = (r, step = r.what === "update" ? "restart" : r.what) => ({ name: "am-sidebar.row-menu", args: { terminal: r.terminal, step } });
-/** `text` with the machine's made-up name (`r.shown`, set while names are hidden) for its real one. Words only: an action keeps the real one. */
-export const withShown = (r, text) => (r.shown && r.machine && typeof text === "string"
-  ? text.replace(new RegExp(`(?<![\\w-])${r.machine.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g"), () => r.shown) : text);
-const toast = (r, body, level, action) => ({ title: `${TITLES[r.what]}: ${r.name}`, body: withShown(r, body), level, timeout: 15_000, ...(action ? { action } : {}) });
+// While names are hidden a request carries `hidden`, and `shown`: its machine's made-up name. Messages say
+// that one and leave out free text (a command's own words can hold any name); what runs keeps the real one.
+const machineSaid = (r) => r.shown ?? r.machine ?? machineOf(r.terminal);
+/** A pane's address as a message says it. `own`: a bare one is on the request's machine. */
+const paneSaid = (r, address, own = false) => {
+  const machine = machineOf(address) ? r.shown ?? machineOf(address) : own ? machineSaid(r) : null;
+  return `${machine ? `${machine}/` : ""}${address.slice(address.lastIndexOf("/") + 1)}`;
+};
+const toast = (r, body, level, action) => ({ title: `${TITLES[r.what]}: ${r.name}`, body, level, timeout: 15_000, ...(action ? { action } : {}) });
 const unsure = { restart: "restart", update: "update", close: "close", stop: "stop" };
 
 /** No proof either way: said as that, with the terminal one click away. */
@@ -176,7 +181,7 @@ export function askOf(out) {
 
 /** The text of a refusal code (never of a message), or null for one with no text of its own. */
 export function refusalText(code, r) {
-  const machine = r.machine ?? machineOf(r.terminal);
+  const machine = machineSaid(r);
   switch (code) {
     case "pane-changed":
     case "binding":
@@ -196,12 +201,11 @@ export function refusalText(code, r) {
   }
 }
 
-const machineName = (out, r) => out.machine ?? r.machine ?? machineOf(r.terminal) ?? "its machine";
+const machineName = (out, r) => r.shown ?? out.machine ?? r.machine ?? machineOf(r.terminal) ?? "its machine";
 /** The pane an answer names in its own field, with its machine; `none` when it names none. */
 function paneName(out, r, none = "the pane") {
   if (typeof out.terminal !== "string" || !out.terminal) return none;
-  const machine = r.machine ?? machineOf(r.terminal);
-  return `pane ${machine && !out.terminal.includes("/") ? `${machine}/${out.terminal}` : out.terminal}`;
+  return `pane ${paneSaid(r, out.terminal, true)}`;
 }
 const unreachable = (out, r) => `Herdr couldn't reach ${machineName(out, r)}. Check the connection and try again.`;
 const launchFolder = (out, r) => `Herdr couldn't confirm where ${paneName(out, r)} was started. Check the pane before trying again.`;
@@ -264,11 +268,11 @@ export function restartToast(r, { code, out } = {}) {
     const address = machine && !terminal.includes("/") ? `${machine}/${terminal}` : terminal;
     const notes = [out.mode === "fresh" && !r.bot && r.agent ? "It started a new conversation." : null,
       out.place === "space" ? "It opened in a new tab." : out.place === "none" ? "It has no tab." : null,
-      ...(Array.isArray(out.warnings) ? out.warnings : [])].filter(Boolean);
-    return toast(r, [`${r.name} restarted. It is now ${address}.`, ...notes].join("\n"), out.warnings?.length ? "warning" : "success", show(address));
+      ...(!Array.isArray(out.warnings) ? [] : r.hidden && out.warnings.length ? ["There is a warning. Show names and look at the terminal."] : out.warnings)].filter(Boolean);
+    return toast(r, [`${r.name} restarted. It is now ${paneSaid(r, address)}.`, ...notes].join("\n"), out.warnings?.length ? "warning" : "success", show(address));
   }
   if (out?.refused === "old-still-running" && terminal) {
-    return toast(r, `${r.name} restarted in ${terminal}, but the old one, ${r.terminal}, is still running.`, "warning", show(r.terminal));
+    return toast(r, `${r.name} restarted in ${paneSaid(r, terminal, Boolean(r.shown))}, but the old one, ${paneSaid(r, r.terminal)}, is still running.`, "warning", show(r.terminal));
   }
   const facts = askOf(out);
   // A bot's lost conversation is only known here, so its button is the answer: a new one.
@@ -277,7 +281,7 @@ export function restartToast(r, { code, out } = {}) {
       r.bot && facts.reasons.includes("no-session") ? ask(r, "fresh") : ask(r));
   }
   const text = r.bot ? botRefusalText("restart", out, r) : refusalText(out?.refused, r);
-  if (text) return toast(r, `${text}${out.left ? `\nCheck ${out.left}: it may have been left running.` : ""}`, "warning");
+  if (text) return toast(r, `${text}${out.left ? `\nCheck ${paneSaid(r, String(out.left))}: it may have been left running.` : ""}`, "warning");
   return unconfirmed(r);
 }
 
@@ -297,7 +301,8 @@ export function updateText(name, out) {
 export function updateToast(r, { out } = {}) {
   const refused = out?.refused ? refusalText(out.refused, r) : null;
   if (refused) return toast(r, refused, "warning");
-  const { text, level } = updateText(UPDATES[r.agent]?.name ?? r.agent, out);
+  const quiet = r.hidden && out?.last ? { ...out, last: out.state === "failed" ? "show names to read why." : null } : out;
+  const { text, level } = updateText(UPDATES[r.agent]?.name ?? r.agent, quiet);
   return { ...toast(r, text, level), title: `Update ${UPDATES[r.agent]?.name ?? r.agent}${r.machine ? ` on ${r.shown ?? r.machine}` : ""}` };
 }
 
@@ -406,8 +411,8 @@ async function update(r, io) {
 async function openFolder(r, io) {
   try {
     const { code, stderr } = await io.exec(...io.opener(r.what, r.folder));
-    return code === 0 ? null : toast(r, String(stderr ?? "").trim() || "The folder did not open.", "error");
-  } catch (e) { return toast(r, String(e?.message ?? e), "error"); }
+    return code === 0 ? null : toast(r, (!r.hidden && String(stderr ?? "").trim()) || "The folder did not open.", "error");
+  } catch (e) { return toast(r, r.hidden ? "The folder did not open." : String(e?.message ?? e), "error"); }
 }
 
 /**
@@ -419,7 +424,7 @@ export async function runRequest(r, io) {
   try {
     const { conflict, machine } = machineFor(r);
     if (conflict) return toast(r, CHANGED, "warning");
-    if (machine && io.offline(machine)) return toast(r, refusalText("machine-offline", { machine }), "warning");
+    if (machine && io.offline(machine)) return toast(r, refusalText("machine-offline", { machine, shown: r.shown }), "warning");
     if (["open", "reveal"].includes(r.what)) return machine ? null : await openFolder(r, io);
     if (r.what !== "update" && !r.pin) return unconfirmed(r);
     return await { restart, update, close: closePane, stop }[r.what]({ ...r, machine }, io);
