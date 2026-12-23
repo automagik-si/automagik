@@ -20,7 +20,7 @@ const PRE_PR_939 = join(ROOT, "test", "fixtures", "pre-pr-939-cli.mjs");
 // The layout is its own top-level entry beside herdr/ (RFC 0011); the tarball carries it as layouts/automagik.json.
 const LAYOUT_SRC = join(ROOT, "..", "herdr-layout", "layouts", "automagik.json");
 /** The blocks of the pack's layout that are Herdr's own mods: every Herdr the layout is placed on has them. */
-const STOCK_MODS = ["changes", "files", "pane", "workspace-chrome"];
+const STOCK_MODS = ["changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"];
 const { OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_MODS, V020_LAYOUT_SHA256, parseMarker } = await import("../mods/am-sidebar/release.js");
 const { meterKey, publishMeter: publishMeterLane, writePointer } = await import("./meter-lane-fake.mjs");
 /** The meter build the test lane names (sequence 2000005). */
@@ -1480,7 +1480,7 @@ test("install.sh holds the pack's layout while Herdr lacks a mod it names, says 
   s.publish("9.9.0");
   const r = s.run("--yes");
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Held the automagik layout 9\.9\.0 ships: it shows changes, files, pane, workspace-chrome, not in mods\/.*update Herdr/);
+  assert.match(r.out, /Held the automagik layout 9\.9\.0 ships: it shows changes, files, sheet-pane, sheet-side, sheet-tabs, not in mods\/.*update Herdr/);
   // The old layout stays; only the migration's edits are in it (the sidebar's new name, #387's am-status).
   const held = readFileSync(layout, "utf8");
   assert.deepEqual(JSON.parse(held), JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "layout-v0.2.0.json"), "utf8")

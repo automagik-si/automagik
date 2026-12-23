@@ -239,10 +239,10 @@ test("herdr.layout: install fails, naming the mods, while the layout would be he
   const live = join(m.app, "layouts", "automagik.json");
   // Herdr has run here (its own list of mods), without the ones the pack's layout names.
   writeFileSync(join(m.app, "installed.json"), "{}");
-  assert.throws(() => install(m.ctx(), P("herdr.layout"), packSource), /the automagik layout is not in place: changes, files, pane, workspace-chrome not in mods\//);
+  assert.throws(() => install(m.ctx(), P("herdr.layout"), packSource), /the automagik layout is not in place: changes, files, sheet-pane, sheet-side, sheet-tabs not in mods\//);
   assert.ok(!existsSync(live));
   assert.equal(readMarker(m.mods).layout, null, "asked for again: no longer recorded as uninstalled, so an update adds it");
-  for (const mod of ["changes", "files", "pane", "workspace-chrome"]) mkdirSync(join(m.mods, mod));
+  for (const mod of ["changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"]) mkdirSync(join(m.mods, mod));
   assert.equal(install(m.ctx(), P("herdr.layout"), packSource).changed, true);
   assert.ok(existsSync(live));
 });
