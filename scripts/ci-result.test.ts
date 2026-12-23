@@ -256,6 +256,12 @@ describe('the CI result job', () => {
       expect(result.stdout).toContain(`::error::CI jobs did not pass: ${job.name}`);
     });
 
+    test('still fails a push for a job that was cancelled or failed', () => {
+      for (const result of ['cancelled', 'failure']) {
+        expect(runResult('push', { ...needs, usagemeter: { result } }, list(mac())).status).toBe(1);
+      }
+    });
+
     test('still fails for another job\'s own failure', () => {
       const result = runResult('pull_request', { ...needs, repo: { result: 'failure' } }, list(mac()));
       expect(result.status).toBe(1);
@@ -273,6 +279,8 @@ describe('the CI result job', () => {
       ['miss a page', [{ ...first, jobs: [...first.jobs, ...second.jobs], total_count: 4 }]],
       ['have no count', [{ jobs: [...first.jobs, ...second.jobs] }]],
       ['repeat a job in place of another', [{ total_count: 4, jobs: [...first.jobs, ...second.jobs, ...second.jobs] }]],
+      ['repeat a job beside a count that agrees', [{ total_count: 3, jobs: [...first.jobs, ...second.jobs, ...second.jobs] }]],
+      ['change count between pages', [first, { ...second, total_count: 4 }]],
       ['do not show this job', [{ total_count: 2, jobs: [{ id: 0, ...passed }, { id: 1, ...mac() }] }]],
       ['show this job twice', list(mac(), self)],
     ])('fails when the run\'s jobs %s', (_, pages: unknown) => {

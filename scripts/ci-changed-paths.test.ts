@@ -896,7 +896,9 @@ describe('the Pocket Link aggregate', () => {
       expect(status('true', 'abandoned', 'success', event)).toBe(1);
       expect(status('true', 'success', 'success', event)).toBe(0);
     }
-    for (const result of ['failure', 'cancelled', 'skipped', '']) expect(status('true', result)).toBe(1);
+    for (const event of ['pull_request', 'push']) {
+      for (const result of ['failure', 'cancelled', 'skipped', '']) expect(status('true', result, 'success', event)).toBe(1);
+    }
     expect(status('false', 'abandoned')).toBe(1);
     expect(status('true', 'abandoned', 'failure')).toBe(1);
   });

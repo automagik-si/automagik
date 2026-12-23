@@ -2252,7 +2252,8 @@ jobs:
           echo "ran: ${OUTCOMES}"
 
   pocket-link-required:
-    # The stable check for Pocket Link, whichever OS legs ran. Branch protection requires CI result.
+    # The stable check for Pocket Link, whichever OS legs ran. CI result is the check
+    # a merge rests on (RFC 0029).
     name: Pocket Link bridge
     needs: [changes, pocket-link]
     if: always()
@@ -3546,7 +3547,7 @@ jobs:
             jobs="${RUNNER_TEMP}/ci-jobs.json"
             verdict='(map(.total_count) | unique) as $counts
               | map(.jobs[])
-              | if $counts != [unique_by(.id) | length] then error("the job list is not whole") else . end
+              | if $counts != [length] or length != (unique_by(.id) | length) then error("the job list is not whole") else . end
               | (map(select(.name == "CI result" and .conclusion == null))) as $self
               | if ($self | length) != 1 then error("this job is not listed once") else . - $self end
               | map(select(.conclusion != "success" and .conclusion != "skipped")
