@@ -4,9 +4,9 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { waitForLaunch } from './follow-smoke.mjs'
 import { safeDshLine } from './lib.mjs'
 import { omniJobFailure, omniSmokeErrorLines, untrustedOutput } from './omni-smoke-report.mjs'
+import { waitForLaunch } from './smoke-launch.mjs'
 
 const run = promisify(execFile)
 const image = process.argv[2] || 'automagik-server:local'
