@@ -38,7 +38,6 @@ async function joinedSolver(t, runTool) {
   const outside = `OUT-${randomBytes(8).toString('hex')}`
   writeFileSync(insidePath, inside)
   writeFileSync(outsidePath, outside)
-  t.after(() => rmSync(root, { recursive: true, force: true }))
   let questionGuard
   const world = nativeWorld(t, {
     managed: false, hidden: true,
@@ -65,6 +64,9 @@ async function joinedSolver(t, runTool) {
   Object.assign(ctx, { sessions: { get: id => id === chat.session.id ? chat.session : undefined, list: () => [chat.session] } })
   apply(ctx, { home })
   t.after(() => ctx.dispose())
+  // Last: hooks run in order, and one that throws skips the rest. A folder the team was still
+  // writing to could not be removed, so the fake agent was never stopped and this file never ended.
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
   const rt = ctx.provided.get('omniTeam')
   await rt.load()
   rt.state.workspaceId = teamWorkspace.id
