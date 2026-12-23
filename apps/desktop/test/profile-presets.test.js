@@ -755,7 +755,8 @@ sharedCases.push(
 
 // The preservation blockers on 17285c59: a group two presets share whose retired row only one of
 // them drops beside its replacement, in both orders; and an id a custom row that stays takes by
-// alias, in a preset that holds the replacement's id. Each literal control resolves to the same input.
+// alias, in a preset that holds the replacement's id: the retired row is renamed and the custom row
+// keeps the id it had. Each literal control resolves to the same input.
 const sharedGroup = "{id: own, name: 'cordis:group', group: true, config: [{id: tool-office, name: '@deepseek-ai/dsh-tool-office', "
   + 'disabled: !!bool true, config: {maxImages: 5}}]}'
 const ownDocument = "      - {id: tool-document, name: '@deepseek-ai/dsh-tool-document', disabled: true, config: {maxImages: 3}}\n"
@@ -783,8 +784,8 @@ for (const name of ['my-office', "'@deepseek-ai/dsh-tool-cordis'"]) {
     { id: 'tool-document', name: documentName, disabled: true, config: { maxImages: 3 } }))
   sharedCases.push(
     [`an id ${name} takes by alias beside the replacement's id`, inPreset(idAnchored, 'preset-ptc', block => edit(block, officeRow,
-      `      - ${custom}\n${ownDocument}`)), { 'preset-standard': presetWith('preset-standard', keepsId({})), 'preset-ptc': ptc },
-    ['      - id: &docid tool-office\n', `      - ${custom}\n`]],
+      `      - ${custom}\n${ownDocument}`)), { 'preset-ptc': ptc },
+    ['      - id: &docid tool-document\n', `      - ${custom.replace('*docid', 'tool-office')}\n`]],
     [`the same id written out for ${name}`, inPreset(old, 'preset-ptc', block => edit(block, officeRow,
       `      - ${custom.replace('*docid', 'tool-office')}\n${ownDocument}`)), { 'preset-ptc': ptc }, []],
   )
@@ -978,5 +979,137 @@ test('a comment after a flow row stays on that row when the upgrade adds one aft
     assert.ok(merged.includes(`${web} # mine\n`), path)
     assertUpgraded(merged)
     assert.equal(merge(merged), null, path)
+  }
+})
+
+// The independent review of 9efbbf91: three ways a valid profile lost a setting or failed to upgrade.
+const bothMerges = [['desktop', {}], ['read scope', { readScopeOnly: true }]]
+const retiredIn = config => rowsOf(config.plugins).filter(row => RETIRED.test(row.name))
+function upgradeOnce(input, options, check) {
+  parse(input)
+  const merged = mergePatch(yaml, input, shipped, options)
+  check(merged)
+  assert.equal(mergePatch(yaml, merged, shipped, options), null, 'a second merge changes nothing')
+}
+
+// The preset written once in an owner's row, and the text around it.
+const templated = (place, anchored = 'myPtc: &mine') => {
+  const start = old.indexOf('- id: preset-ptc\n')
+  const end = old.indexOf('\n- id: preset-cordis\n') + 1
+  const body = old.slice(start, end).trimEnd().split('\n').map((line, index) => `      ${index ? line : `  ${line.slice(2)}`}`)
+  return `${old.slice(0, start)}- id: owner-template\n  config:\n    ${anchored}\n${body.join('\n')}\n${place}${old.slice(end)}`
+}
+for (const [name, input, presetOf] of [
+  ['an insert item', templated('- insert:\n    - *mine\n'), rows => rows.flatMap(row => row.insert ?? []).find(row => row.id === 'preset-ptc')],
+  ['an item of a list on one line', templated('- insert: [*mine]\n'), rows => rows.flatMap(row => row.insert ?? []).find(row => row.id === 'preset-ptc')],
+  ['a top-level row', templated('- *mine\n'), rows => rows.find(row => row.id === 'preset-ptc')],
+  ['an insert list', templated('- insert: *list\n', 'rows: &list\n      -').replace('      -\n        ', '      - '),
+    rows => rows.flatMap(row => row.id === undefined ? row.insert ?? [] : []).find(row => row.id === 'preset-ptc')],
+]) {
+  test(`a preset an owner's template gives by alias is upgraded where it stands: ${name}`, () => {
+    for (const [mode, options] of bothMerges) {
+      upgradeOnce(input, options, merged => {
+        const template = text => parse(text).find(row => row.id === 'owner-template')
+        assert.deepEqual(template(merged), template(input), mode)
+        assert.deepEqual(presetOf(parse(merged)).config, expectedPreset('preset-ptc'), mode)
+      })
+    }
+  })
+}
+
+test('a template preset whose rows take a name from another preset is upgraded with it', () => {
+  const input = edit(inPreset(templated('- *mine\n'), 'preset-standard', block => edit(block, officeRow,
+    "      - id: tool-office\n        name: &pkg '@deepseek-ai/dsh-tool-office'\n")),
+  "            - id: tool-office\n              name: '@deepseek-ai/dsh-tool-office'\n",
+  '            - id: tool-office\n              name: *pkg\n            - {id: my-custom, name: my-custom, config: {x: *pkg}}\n')
+  for (const [mode, options] of bothMerges) {
+    upgradeOnce(input, options, merged => {
+      const template = text => parse(text).find(row => row.id === 'owner-template')
+      assert.deepEqual(template(merged), template(input), mode)
+      for (const id of IDS) assert.deepEqual(retiredIn(presetIn(merged, id)), [], `${mode} ${id}`)
+      assert.deepEqual(customOf(merged, 'preset-ptc').config, { x: '@deepseek-ai/dsh-tool-office' })
+    })
+  }
+})
+
+test('a template preset the upgrade has nothing to change in keeps its alias', () => {
+  const start = shipped.indexOf('- id: preset-ptc\n')
+  const end = shipped.indexOf('\n- id: preset-cordis\n') + 1
+  const body = shipped.slice(start, end).trimEnd().split('\n').map((line, index) => `      ${index ? line : `  ${line.slice(2)}`}`)
+  const input = `${shipped.slice(0, start)}- id: owner-template\n  config:\n    myPtc: &mine\n${body.join('\n')}\n- *mine\n${shipped.slice(end)}`
+  for (const [, options] of bothMerges) assert.equal(mergePatch(yaml, input, shipped, options), null)
+  // Another preset still on the old release changes the file, and the alias stays in it.
+  const mixed = inPreset(input, 'preset-cordis', () => inPreset(old, 'preset-cordis', block => block)
+    .slice(old.indexOf('- id: preset-cordis\n'), old.indexOf('- id: preset-minimal\n')))
+  const pending = inPreset(mixed, 'preset-standard', block => edit(block, "@deepseek-ai/dsh-tool-document'", "@deepseek-ai/dsh-tool-office'"))
+  for (const [, options] of bothMerges) upgradeOnce(pending, options, merged => assert.match(merged, /^- \*mine$/m))
+})
+
+test('a comment after a flow row’s comma stays valid when the row after it is dropped', () => {
+  const web = "{ id: tool-web, name: '@deepseek-ai/dsh-tool-web', config: { fetch: true, searchTimeoutMs: 60000 } },"
+  for (const twice of [false, true]) {
+    for (const last of [false, true]) {
+      const rows = webRow + officeRow + (twice ? officeRow : '')
+      const block = inPreset(old, 'preset-standard', text => {
+        const without = edit(edit(text, webRow, ''), officeRow, last ? documentRow : rows + documentRow)
+        return last ? without + rows : without
+      })
+      for (const gap of [' # web comment\n    ', '\n    ', '\n    # web comment\n    ']) {
+        const input = toFlow(block).replace(web, () => web + gap)
+        for (const [mode, options] of bothMerges) {
+          upgradeOnce(input, options, merged => {
+            const config = presetIn(merged, 'preset-standard')
+            assert.deepEqual(retiredIn(config), [], mode)
+            assert.deepEqual(rowsOf(config.plugins).map(row => row.id).toSorted(),
+              rowsOf(expectedPreset('preset-standard').plugins).map(row => row.id).toSorted())
+            assert.equal(merged.includes('# web comment'), gap.includes('#'))
+          })
+        }
+      }
+    }
+  }
+})
+
+const anchoredId = `      - id: &docid tool-office\n${office}`
+const anchoredName = "      - id: tool-office\n        name: &pkg '@deepseek-ai/dsh-tool-office'\n"
+const custom = settings => `      - id: my-custom\n        name: my-custom\n        config: ${settings}\n`
+const inStandard = rows => inPreset(old, 'preset-standard', block => edit(block, officeRow, rows))
+const customOf = (text, preset = 'preset-standard') => rowsOf(presetIn(text, preset).plugins).find(row => row.name === 'my-custom')
+const ownerRow = text => parse(text).find(row => row.id === 'owner-out')
+for (const [name, input, settingOf] of [
+  ['a plugin id in another preset', inPreset(inStandard(anchoredId), 'preset-cordis', block => `${block}      - id: *docid\n        name: my-custom\n`),
+    text => customOf(text, 'preset-cordis')],
+  ['a plugin id in the same preset', inStandard(`${anchoredId}      - id: g\n        group: true\n        config:\n          - id: *docid\n            name: my-custom\n`), customOf],
+  ['a config value by id', inStandard(anchoredId + custom('{ target: *docid }')), customOf],
+  ['a config value by name', inStandard(anchoredName + custom('{ x: [*pkg] }')), customOf],
+  ['a config key', inStandard(anchoredId + custom('{ *docid : 1 }')), customOf],
+  ['a config that takes the whole row', inStandard(`      - &row\n        id: tool-office\n${office}${custom('{ x: *row }')}`), customOf],
+  ['an adapter’s name in a config', inPreset(old, 'preset-standard', block => edit(block, `'${bot}/read-scope-files'`,
+    "&fs '@deepseek-ai/dsh-tool-fs'") + custom('{ x: *fs }')), customOf],
+  ['a key outside the presets', `${inStandard(anchoredId)}- id: owner-out\n  config:\n    *docid : 123\n`, ownerRow],
+  ['a key outside the presets, of a dropped row', `${inStandard(anchoredId + documentRow)}- id: owner-out\n  config:\n    *docid : 123\n`, ownerRow],
+]) {
+  test(`renaming an anchored retired row leaves what else takes its text: ${name}`, () => {
+    for (const [mode, options] of bothMerges) {
+      upgradeOnce(input, options, merged => {
+        assert.ok(settingOf(input), 'the fixture holds the setting')
+        assert.deepEqual(settingOf(merged), settingOf(input), mode)
+        for (const id of IDS) assert.deepEqual(retiredIn(presetIn(merged, id)), [], `${mode} ${id}`)
+        assert.equal(pluginIn(merged, 'preset-standard', 'tool-document').name, '@deepseek-ai/dsh-tool-document')
+        assert.equal(pluginIn(merged, 'preset-standard', 'tool-fs').name, `${bot}/read-scope-files`)
+      })
+    }
+  })
+}
+
+test('retired rows that share an anchored id and name are still renamed together', () => {
+  const both = `      - id: &docid tool-office\n        name: &pkg '@deepseek-ai/dsh-tool-office'\n`
+  const input = inPreset(inPreset(old, 'preset-standard', block => edit(block, officeRow, both)), 'preset-ptc',
+    block => edit(block, officeRow, '      - id: *docid\n        name: *pkg\n'))
+  for (const [, options] of bothMerges) {
+    upgradeOnce(input, options, merged => {
+      assertUpgraded(merged)
+      assert.match(merged, /- id: \*docid\n +name: \*pkg\n/)
+    })
   }
 })
