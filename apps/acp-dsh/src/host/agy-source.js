@@ -22,8 +22,8 @@ export const AGY_DOWNLOAD_PATH = '/antigravity-public/antigravity-cli/'
 export const AGY_SCRIPTS_BASE = 'https://antigravity.google/cli/'
 export const AGY_SCRIPTS = Object.freeze(['install.sh', 'install.ps1', 'install.cmd'])
 // The desktop platforms the scripts build a manifest name for (install.sh and install.ps1);
-// Termux's `android_<arch>` is not one.
-export const AGY_PLATFORMS = Object.freeze(['linux_amd64', 'linux_arm64', 'linux_amd64_musl', 'linux_arm64_musl',
+// Termux's `android_<arch>` is not one. Linux needs glibc: install.sh refuses musl.
+export const AGY_PLATFORMS = Object.freeze(['linux_amd64', 'linux_arm64',
   'darwin_amd64', 'darwin_arm64', 'windows_amd64', 'windows_arm64'])
 
 const VERSION = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
@@ -58,7 +58,7 @@ export function hostMusl() {
 }
 
 /**
- * The manifest name for this desktop: the scripts' own `<os>_<arch>[_musl]`. A desktop that is
+ * The manifest name for this desktop: the scripts' own `<os>_<arch>`. A desktop that is
  * not one of them gets Antigravity's own refusal, never the Claude Code and Codex one.
  * @param {{ platform?: string, arch?: string, musl?: boolean, translated?: boolean }} [options]
  */
@@ -66,7 +66,9 @@ export function agyPlatform({ platform = process.platform, arch = process.arch, 
   if (!['darwin', 'linux', 'win32'].includes(platform) || !['x64', 'arm64'].includes(arch)) {
     throw new Error(`Antigravity does not support ${platform}/${arch}`)
   }
-  if (platform === 'linux' && musl === undefined) musl = hostMusl()
+  if (platform === 'linux' && (musl ?? hostMusl())) {
+    throw new Error('Antigravity does not support Linux with musl (Alpine, for example): it needs glibc')
+  }
   if (platform === 'darwin' && arch === 'x64') {
     // A desktop started under Rosetta takes the native arm64 build, as install.sh does.
     if (translated === undefined) {
@@ -79,7 +81,7 @@ export function agyPlatform({ platform = process.platform, arch = process.arch, 
   const a = arch === 'x64' ? 'amd64' : 'arm64'
   if (platform === 'win32') return `windows_${a}`
   if (platform === 'darwin') return `darwin_${a}`
-  return musl ? `linux_${a}_musl` : `linux_${a}`
+  return `linux_${a}`
 }
 
 /**

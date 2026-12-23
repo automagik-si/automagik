@@ -82,8 +82,6 @@ test('T3: the manifest name for each desktop, and Antigravity\'s own refusal for
   const cases = [
     [{ platform: 'linux', arch: 'x64', musl: false }, 'linux_amd64'],
     [{ platform: 'linux', arch: 'arm64', musl: false }, 'linux_arm64'],
-    [{ platform: 'linux', arch: 'x64', musl: true }, 'linux_amd64_musl'],
-    [{ platform: 'linux', arch: 'arm64', musl: true }, 'linux_arm64_musl'],
     [{ platform: 'darwin', arch: 'x64', translated: false }, 'darwin_amd64'],
     [{ platform: 'darwin', arch: 'arm64' }, 'darwin_arm64'],
     [{ platform: 'darwin', arch: 'x64', translated: true }, 'darwin_arm64'],
@@ -97,6 +95,11 @@ test('T3: the manifest name for each desktop, and Antigravity\'s own refusal for
   for (const input of [{ platform: 'linux', arch: 'ia32' }, { platform: 'freebsd', arch: 'x64' }, { platform: 'win32', arch: 'ia32' }]) {
     assert.throws(() => agyPlatform(input), error => error.message.startsWith('Antigravity does not support') && !/Claude Code and Codex/.test(error.message))
   }
+  // Google publishes no musl build, and its own script refuses one.
+  for (const arch of ['x64', 'arm64']) {
+    assert.throws(() => agyPlatform({ platform: 'linux', arch, musl: true }), /^Error: Antigravity does not support Linux with musl/)
+  }
+  assert.ok(AGY_PLATFORMS.every(key => !key.includes('musl')))
 })
 
 test('T4: the manifest is read from the pinned host with no redirect, and only the pinned download passes', async () => {
