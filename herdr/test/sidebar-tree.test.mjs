@@ -24,6 +24,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseBots } from "../mods/am-sidebar/model.js";
 import { GOLDEN, load, trees, digest, cases, setSnapshot, sidebar, state } from "./sidebar-tree.mjs";
 import { all, textOf } from "./gpui-stub.mjs";
 
@@ -168,4 +169,37 @@ test("a folded machine's head says how many panes wait on the person; open, narr
   assert.equal(chip(), undefined, "nothing waits");
   assert.equal(chip({ blocked: 2, folded: false }), undefined, "open: the rows say it");
   assert.equal(chip({ blocked: 2, collapsed: true }), undefined, "the narrow rail has no room");
+});
+
+test("while names are hidden no real name, question or error is drawn, in a row or in a tooltip", async () => {
+  const Spaces = await load();
+  for (const collapsed of [false, true]) for (const hide of [false, true]) {
+    const snap = structuredClone(cases().find(([name]) => name.startsWith("synthetic n=4"))[1]);
+    for (const w of snap.spaces) w.name = `Zq${w.name}`;
+    for (const x of [...snap.panes, ...snap.agents]) if (/task|bot/.test(x.title ?? "")) x.title = `Zqtitle ${x.title}`;
+    for (const k of snap.terminals) if (k.name) k.name = `Zq${k.name}`;
+    const bot = (id, name, more) => ({ id, name, kind: "member", role: "", instructions: "", agent: "claude", look: { character: "gem", colour: "rose" }, ...more });
+    const project = (key, spaces, bots, categories = []) => ({ key, machine: null, spaces, ...parseBots(JSON.stringify({ version: 1, categories, bots })) });
+    // A main with two categories, both with a bot at work; a project whose bots have no main; one with no space.
+    snap.bots = [project("/work/s0", ["s0"], [bot("b-bot0aaaa", "Zqmain", { kind: "main" }), bot("b-bot0bbbb", "Zqone", { category: "c1" }), bot("b-bot1bbbb", "Zqtwo", { category: "c2" })],
+      [{ id: "c1", title: "Zqcategory one", sub: "Zqsub" }, { id: "c2", title: "Zqcategory two" }]),
+    { ...project("/work/Zqnotice", ["s1"], [bot("b-zz11zz11", "Zqlone")]), warnings: ["Zqnote about Zqlone"] }, project("/work/Zqspaceless", [], [bot("b-zz22zz22", "Zqafar", { kind: "main" })])];
+    const ask = snap.agents.find((a) => a.space === "s1");
+    Object.assign(snap.terminals.find((k) => k.address === ask.address), { status: "idle", labels: { "automagik-herdr.needs-owner": "Zqquestion?" } });
+    ask.status = "idle";
+    setSnapshot(snap, collapsed);
+    if (hide) state.shared.set("names.hidden", true);
+    const s = sidebar(Spaces, snap);
+    s.machines[0] = { name: "hx", state: "unreachable", why: 'a different core answers there ("x")' };
+    s.view = s.sideView();
+    s.view.reconnecting = { hx: { error: "Zqerror" } };
+    const real = s.prepareBots;
+    s.prepareBots = function prepareBots() { real.call(this); for (const tree of this.trees) for (const n of [tree.main]) if (n) {
+      n.warning = "Zqwarning"; n.parentMark = { parent: "Zqbox/t9", leadPanes: ["Zqbox/t2"], leadName: "Zqlead" }; } };
+    const drawnText = all(s.render({ notify() {} })).flatMap((n) => [n.props.tooltip, ...n.kids.filter((k) => typeof k === "string")]).filter((x) => /zq/i.test(x ?? ""));
+    if (hide) assert.deepEqual(drawnText, [], collapsed ? "rail" : "sidebar");
+    else for (const word of collapsed ? ["Zqspace", "Zqmain", "Zqquestion"] : ["Zqspace", "Zqmain", "Zqone", "Zqcategory one", "Zqsub", "Zqquestion", "Zqerror", "Zqwarning", "Zqbox", "Zqnotice: ", "Zqspaceless", "Zqtitle"]) {
+      assert.ok(drawnText.some((x) => x.includes(word)), `${word} is drawn while names show`);
+    }
+  }
 });

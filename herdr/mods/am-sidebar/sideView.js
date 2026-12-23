@@ -84,6 +84,9 @@ function cutout(el, selected, t, radius) {
   return div().rounded(radius).bg(t.chrome).child(selected ? ring.bg(t.selected) : ring);
 }
 
+// What a row says it waits on while names are hidden.
+const ASKED = "a question";
+
 export class SideView {
   // `side`: the sidebar (main.js), whose snapshot, bots, git and machines this draws.
   constructor(side) {
@@ -442,8 +445,10 @@ export class SideView {
       machine: m, terminalOf: (p) => side.coreTerminal(p), heldOf: (a) => side.heldOf(a), now: side.now });
     const text = machineAsksText(asks);
     if (!text) return null;
+    // Each is "space: question"; a made-up space name has no colon.
+    const line = (x) => (this.hidden ? `${x.slice(0, x.indexOf(": "))}: ${ASKED}` : x);
     const color = asks.blocked.length ? t.blocked : t.ansi3;
-    const tip = [...asks.blocked.map((x) => `Permission \u00b7 ${x}`), ...asks.owner.map((x) => `Waiting on you \u00b7 ${x}`)].join("\n");
+    const tip = [...asks.blocked.map((x) => `Permission \u00b7 ${line(x)}`), ...asks.owner.map((x) => `Waiting on you \u00b7 ${line(x)}`)].join("\n");
     return div().id(`machine-asks-${m ?? "local"}`).flex_none().px(6).h(18).rounded(5).bg(color + "26").text_size(10.5)
       .font_semibold().text_color(color).flex().items_center().tooltip(tip).child(text);
   }
@@ -456,6 +461,7 @@ export class SideView {
     const login = machine?.state === "needs_login", rebuilt = this.rebuilt(m, machine), repair = this.reconnecting[m];
     const label = names.machine(m) ?? "This computer";
     const state = (machine?.state ?? "asleep").replace(/_/g, " ");
+    const failed = repair?.error && this.unsaid(repair.error, "Couldn't connect."); // it can name the machine
     const dot = div().size(6).rounded(3).flex_none().bg(connected ? t.ansi2 : t.dim);
     const mark = icon(m ? "server" : "monitor", 13);
     const small = (el) => el.flex_none().px(4).rounded(4).hover((s) => s.bg(t.hover).text_color(t.foreground));
@@ -484,9 +490,9 @@ export class SideView {
         cx.notify();
       })))
       .when(!connected && !rebuilt && !login, (el) => el.child(div().flex_none().child(state)))
-      .when(rebuilt, (el) => el.child(div().flex_none().max_w(140).truncate().child(repair?.error || "rebuilt ·"))
+      .when(rebuilt, (el) => el.child(div().flex_none().max_w(140).truncate().child(failed || "rebuilt ·"))
         .child(div().id(`machine-connect-${m}`).flex_none().text_color(repair?.error ? t.blocked : t.muted).hover((s) => s.text_color(t.foreground))
-          .tooltip(repair?.error || "This machine was rebuilt or replaced. Click to connect to the new one.")
+          .tooltip(failed || "This machine was rebuilt or replaced. Click to connect to the new one.")
           .on_click((_e, cx) => { cx.stop_propagation(); this.reconnect(machine, cx); })
           .child(repair?.busy ? "Connecting…" : "Connect")))
       .when(connected, (el) => el.child(small(div().id(`machine-add-${id}`)).tooltip("New space there")
@@ -667,8 +673,8 @@ export class SideView {
           .when(sessions > 0, (el) => el.child(this.badge(sessions, status, w.active, !letters && !mark))))
         .child(div().flex_initial().min_w(compact ? 32 : SIDE_MIN).truncate().text_color(w.active ? t.foreground : t.muted)
           .child(emoji ? label.slice(emoji.length).trimStart() : label))
-        .when(Boolean(held), (el) => el.child(this.dot(`needs-space-${w.id}`, t.blocked, `Needs you: ${held}`)))
-        .when(Boolean(owner) && !held, (el) => el.child(this.dot(`owner-${w.id}`, t.ansi3, `Waiting on you: ${owner}`)))
+        .when(Boolean(held), (el) => el.child(this.dot(`needs-space-${w.id}`, t.blocked, `Needs you: ${this.unsaid(held)}`)))
+        .when(Boolean(owner) && !held, (el) => el.child(this.dot(`owner-${w.id}`, t.ansi3, `Waiting on you: ${this.unsaid(owner)}`)))
         .child(g ? this.gitTail(g, w, compact) : div().flex_1())
         .when(this.hover === id && !drag, (el) => el.child(this.plus(`space-add-${w.id}`, "New coding agent here", () => newAgent(w.id, side.newMenu !== false))))
         .when(canFold, (el) => el.child(this.agentsFold(w))));
@@ -745,7 +751,7 @@ export class SideView {
       .when(w.active, (el) => el.bg(t.selected)).when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", () => this.menu("space", { id: w.id }))
-      .tooltip([label, held ? `Needs you: ${held}` : owner ? `Waiting on you: ${owner}` : null].filter(Boolean).join(" · "))
+      .tooltip([label, held ? `Needs you: ${this.unsaid(held)}` : owner ? `Waiting on you: ${this.unsaid(owner)}` : null].filter(Boolean).join(" · "))
       .child(mark ? spaceTile(mark, fill) : letters ? letterTile(label, fill)
         : emoji ? div().text_size(14).child(emoji) : div().size(14).rounded(5).bg(fill))
       .child(div().absolute().right(2).text_size(10).text_color(quiet ? tone(t, status) : t.ansi3).child(glyph(quiet ? status : "done")));
@@ -782,8 +788,9 @@ export class SideView {
     const busy = side.runs(t, address);
     if (busy) return busy;
     const unread = status === "idle" && Boolean(this.unread[address]);
-    const el = side.status(t, { status: unread ? "done" : status }, side.reportOf(address), ownerQuestionOf(row ?? undefined, status, side.now), held, rate);
-    const asks = Boolean(ownerQuestionOf(row ?? undefined, status, side.now));
+    const question = ownerQuestionOf(row ?? undefined, status, side.now), asks = Boolean(question);
+    const el = side.status(t, { status: unread ? "done" : status }, side.reportOf(address), question && this.unsaid(question),
+      held && { ...held, question: this.unsaid(held.question) }, rate);
     // Only a listed agent settles its mark; a question outranks it.
     return this.rowOf.has(address) && status === "idle" && !asks ? unreadMark(t, address, status, unread, el) : el;
   }
@@ -804,6 +811,9 @@ export class SideView {
 
   // What a row says, made up while names are hidden (a program's own name stays).
   said(name, program) { return this.hidden ? alias.label(name, program?.name) : name; }
+
+  // Free text (a question, a warning, a note) can hold any name: while names are hidden, `plain` instead.
+  unsaid(text, plain = ASKED) { return this.hidden ? plain : text; }
 
   plainAgent({ terminal, a, subs }, pl) {
     const { side, t } = this;
@@ -848,7 +858,7 @@ export class SideView {
     const loud = status === "blocked" || status === "done" || (status === "idle" && this.unread[address]);
     return railCell(h_flex().id(`rail-agent-${address}`).relative().w(RAIL_CELL).h(26).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
       .when(side.snap.focused?.agent === address, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
-      .tooltip([this.said(name, program), held?.question].filter(Boolean).join(" · "))
+      .tooltip([this.said(name, program), held?.question && this.unsaid(held.question)].filter(Boolean).join(" · "))
       .on_click((_e, cx) => onClick(cx)).on_mouse_down("right", () => onMenu())
       .child(side.programIcon(program, 13, t) ?? icon("terminal", 13).text_color(t.dim))
       .child(div().absolute().right(2).text_size(10).text_color(loud ? tone(t, status === "idle" ? "done" : status) : status === "working" ? t.working : t.dim)
@@ -865,8 +875,9 @@ export class SideView {
       if (r.kind === "bot") return r.stopped && rail ? [] : this.bot(r, tree, pl + 14 * r.depth);
       if (rail) return [];
       if (r.kind === "notice") return [h_flex().id(`row-${r.id}`).h(24).flex_none().pl(pl).pr(8).items_center().text_size(11).text_color(t.dim)
-        .child(div().flex_1().min_w(0).truncate().child(`${base(tree.key)}: ${r.text}`))];
-      return [this.foldRow(`row-${r.id}`, r.kind === "category" ? r.title : r.text, r.open, pl, () => side.open.set(r.id, !r.open), r.sub, r.kind === "category")];
+        .child(div().flex_1().min_w(0).truncate().child(`${names.space(base(tree.key))}: ${r.text === "no main bot" ? r.text : this.unsaid(r.text, "its bots need a look")}`))];
+      const category = r.kind === "category", title = category && this.hidden ? alias.folder(r.title) : r.title;
+      return [this.foldRow(`row-${r.id}`, category ? title : r.text, r.open, pl, () => side.open.set(r.id, !r.open), r.sub && this.unsaid(r.sub, ""), category)];
     });
   }
 
@@ -901,9 +912,9 @@ export class SideView {
     const tag = (key, color, tip, text) => div().id(key).flex_none().text_size(10).text_color(color).tooltip(tip).child(text);
     const tags = [
       live?.duplicate ? tag(`dup-${b.id}`, t.blocked, "More than one pane carries this bot; the newest counts", "×2") : null,
-      n.parentMark ? tag(`parent-${b.id}`, t.muted, parentMarkText(n.parentMark), "↑") : null,
-      n.warning ? tag(`warn-${b.id}`, t.blocked, n.warning, "!") : null,
-      r.planned ? tag(`wave-${b.id}`, t.dim, b.planned.note || "Planned", `Wave ${b.planned.wave}`) : null,
+      n.parentMark ? tag(`parent-${b.id}`, t.muted, this.unsaid(parentMarkText(n.parentMark), "Its hc parent is not its lead's pane"), "↑") : null,
+      n.warning ? tag(`warn-${b.id}`, t.blocked, this.unsaid(n.warning, "This bot's setup needs a look"), "!") : null,
+      r.planned ? tag(`wave-${b.id}`, t.dim, (b.planned.note && this.unsaid(b.planned.note, "Planned")) || "Planned", `Wave ${b.planned.wave}`) : null,
     ].filter(Boolean);
     const mark = live || held
       ? this.mark(terminal, live ? facts.status : "blocked", { row: live ? side.byAddress.get(terminal) : null, held, rate: n.rateLimited ?? null })

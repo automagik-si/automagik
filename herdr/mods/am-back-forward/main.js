@@ -18,6 +18,10 @@ import * as H from "./history.js";
 // loading: it is read off the module instead, and an older Herdr is never "checking".
 const checking = () => typeof herdr.checking === "function" && Boolean(herdr.checking());
 
+// Herdr 0.1.13 knows only the left, right and middle mouse buttons and refuses any other name: there
+// the arrows are the only way back. Asked of an element nobody sees.
+const knowsSideButtons = () => { try { div().on_mouse_down("back", () => {}); return true; } catch { return false; } };
+
 const ROW_HEIGHT = 28;
 const STORE = "history";
 // The tab bar puts back each space's own panel on the render after a space switch; the
@@ -143,8 +147,7 @@ export default class BackForward extends View {
     const press = (e, cx) => this.mouseHistory(e, cx);
     return h_flex().size_full().bg(t.chrome).justify_center().px(6).gap(2).items_center()
       .on_mouse_down_out(press)
-      .on_mouse_down("back", press)
-      .on_mouse_down("forward", press)
+      .when(this.sideButtons ??= knowsSideButtons(), (el) => el.on_mouse_down("back", press).on_mouse_down("forward", press))
       .child(this.button(t, "back", "chevron-left", -1, "Back", available))
       .child(this.button(t, "forward", "chevron-right", 1, "Forward", available));
   }

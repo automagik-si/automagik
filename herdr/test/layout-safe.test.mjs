@@ -337,6 +337,23 @@ test("N17: a rollback puts the old layout back with the old folders: nothing nam
   assert.ok(h.shows());
 });
 
+test("a mod switched off once the layout stopped showing it comes back on when a rollback puts back the layout that shows it", async (t) => {
+  for (const edited of [false, true]) {
+    const h = packHome(t, { herdr: ["sheet-tabs"] }), off = join(h.app, "mods-disabled", "am-tabs");
+    assert.equal(await h.update(), "replaced");
+    mkdirSync(dirname(off), { recursive: true });
+    renameSync(join(h.mods, "am-tabs"), off);
+    if (edited) write(h.file, layout("am-sidebar")); // the person's own layout stays, so the mod stays off
+    const lines = [], back = rollback({ modsDir: h.mods, log: (l) => lines.push(l) });
+    assert.equal(back.layout, edited ? "kept" : "restored");
+    assert.ok(h.shows());
+    assert.deepEqual([existsSync(off), existsSync(join(h.mods, "am-tabs"))], [edited, !edited]);
+    assert.equal(lines.some((l) => l.includes("am-tabs is on again")), !edited);
+    rollback({ modsDir: h.mods });
+    assert.ok(h.shows());
+  }
+});
+
 test("N17: after a held layout, a rollback and a roll forward both keep the old one, never the held one", async (t) => {
   const h = packHome(t, { herdr: [] });
   assert.equal(await h.update(), "held");

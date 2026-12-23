@@ -22,7 +22,7 @@ registerHooks({
 const storage = { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, v) };
 Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true });
 const { default: BackForward } = await import("../mods/am-back-forward/main.js");
-const { index, nodes } = await import("./gpui-stub.mjs");
+const { index, nodes, refuses } = await import("./gpui-stub.mjs");
 
 const spaceList = (layout) => Object.entries(layout).map(([id, tabs]) => ({ id, tabs: tabs.map((tab) => ({ id: tab })) }));
 const ALL = spaceList({ a: ["a1", "a2"], b: ["b1"], "box/c": ["box/c1"] });
@@ -175,4 +175,16 @@ test("drawn: the history follows the focus and is kept; Back is live only with s
   assert.deepEqual(buttons(), [1, 0.45]);
   const again = mod(at("b", "b1"));
   assert.deepEqual(again.m.history.steps.map((s) => s.tab), ["a1", "b1"], "a new copy reads it back");
+});
+
+test("the mouse's own back and forward buttons are used where Herdr knows them, and never stop the arrows", () => {
+  const pressed = () => { const m = mod(at("a", "a1", "left")); return m.m.render(null, m.cx).__node.calls.filter(([c]) => c === "on_mouse_down").map(([, b]) => b); };
+  assert.deepEqual(pressed(), ["back", "forward"]);
+  refuses.buttons = ["left", "right", "middle"]; // Herdr 0.1.13
+  try {
+    assert.deepEqual(pressed(), []);
+    const t = mod(at("a", "a1", "left"));
+    index(t.m.render(null, t.cx));
+    assert.ok(nodes.has("back") && nodes.has("forward"));
+  } finally { refuses.buttons = null; }
 });

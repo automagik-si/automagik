@@ -10,6 +10,7 @@ import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 import { BEAT_MS, BEAT_STALE_MS, CHANGED, FRESH_MS, NOBODY, PaneRunner, REQUESTS_KEY, RUNNING_KEY, runningText } from "../mods/am-sidebar/paneActions.js";
 
 const { RowMenu, herdrIo, openRowMenu, rowOf } = await import("../mods/am-sidebar/rowMenuView.js");
+const { label } = await import("../mods/am-sidebar/sideAlias.js");
 
 const claude = { key: "claude", name: "Claude Code", agent: true };
 const term = (address, more = {}) => ({ address, state: "live", created_ms: 100, name: "fix-login", status: "idle", cwd: "/work/app", program: claude, foreground: { argv: ["claude"], cwd: "/work/app" }, labels: {}, ...more });
@@ -359,6 +360,15 @@ test("the sidebar runs one update per agent and machine, keeps it alive and drop
   s.release();
   await Promise.all(s.work);
   assert.deepEqual([s.shared.get(RUNNING_KEY), s.notes.length], [{}, 2]);
+});
+
+test("while names are hidden the menu and what it asks for say the name the row shows", async () => {
+  state.shared.set("names.hidden", true);
+  const m = open({ terminal: "t9", kind: "agent" });
+  assert.equal(rowOf({ terminal: "t9" }).name, label("fix login", "Claude Code"));
+  assert.doesNotMatch(m.text(), /fix login/i);
+  state.agentRows[0].title = "";
+  assert.equal(rowOf({ terminal: "t9", bot: { name: "Captain" } }).name, label("Captain"));
 });
 
 // ---- the sidebar's rows ----

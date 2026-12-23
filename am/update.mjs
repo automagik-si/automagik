@@ -979,6 +979,16 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
   // The layout the kept set's pack placed, read before the set moves (null: kept before v0.9).
   let keptLayout = null;
   try { if (isFile(join(prev, KEPT_LAYOUT))) keptLayout = readFileSync(join(prev, KEPT_LAYOUT)); } catch {}
+  // The mods the layout restoreLayout will put back shows. One of them the person switched off
+  // since (the layout rolled out did not show it) comes back on: Herdr drops a layout whose mod is off.
+  const shown = new Set();
+  try {
+    const live = join(dirname(resolve(modsDir)), PACK_LAYOUT);
+    if (keptLayout && !linkedLayout(live) && isFile(live) && readFileSync(live).equals(readFileSync(layoutRefOf(modsDir)))) {
+      for (const m of layoutNeeds(JSON.parse(keptLayout.toString("utf8"))).blocks) shown.add(m);
+    }
+  } catch {}
+  const onAgain = [];
   const next = freshPath(stateDirOf(modsDir), ".prev-next-");
   const moves = [];
   const out = [];
@@ -1001,9 +1011,10 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
       moves.push([live, join(next, m)]);
       out.push(m);
     } else if (owned.has(m) && exists(off) && !isLink(off)) {
-      // Switched off: the kept copy comes back where it is, still off.
+      // Switched off: the kept copy comes back where it is, still off, unless the layout needs it.
       carries.push([off, join(prev, m)]);
-      moves.push([off, join(next, m)], [join(prev, m), off]);
+      moves.push([off, join(next, m)], [join(prev, m), shown.has(m) ? live : off]);
+      if (shown.has(m)) onAgain.push(m);
       out.push(m);
       outOff.push(m);
       continue;
@@ -1131,6 +1142,7 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
     else warnings.push(`the folders rolled out are in ${next}`);
   }
   let layout = null;
+  for (const m of onAgain) log(`${m} is on again: the automagik layout this rollback puts back shows it, and Herdr drops a layout whose mod is off`);
   try { layout = restoreLayout({ modsDir, body: keptLayout, log }); } catch (error) { warnings.push(`the automagik layout was not put back (${error.message})`); }
   // The migration's edits whose mod left mods/ in this rollback are reverted from the journals
   // (an edit to a mod still installed stays); then the references follow the folders now in

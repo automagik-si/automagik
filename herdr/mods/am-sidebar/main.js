@@ -145,6 +145,7 @@ export default class Spaces extends View {
     this.folded = new Set(JSON.parse(localStorage.getItem("machines.folded") ?? "[]"));
     this.machineOrder = readMachineOrder(localStorage.getItem("machines.order"));
     this.refreshMachines(cx);
+    this.sideView(); // made here: Herdr refuses to make its scroll position while drawing
     // Hermes reports no status to the core: read its screen for the question footer.
     this.screen = {}; // terminal address -> "blocked" | null
     cx.timer.every(2500, (cx) => this.scanHermes(cx));
