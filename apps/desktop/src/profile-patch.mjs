@@ -1,6 +1,7 @@
 import { chmodSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join, resolve, sep } from 'node:path'
+import { isDeepStrictEqual } from 'node:util'
 
 const BOT_PACKAGE = '@automagik/bots-dsh'
 const ADAPTERS = new Map([
@@ -16,6 +17,20 @@ const PRESETS = new Map([
 ])
 const PRESET_IDS = new Set([...PRESETS.keys()].map(id => `preset-${id}`))
 const PRESET_NAME = '@deepseek-ai/dsh-agent-preset'
+// DSH 0.3.0-rc.2 replaced these packages. A preset that still names one cannot mount (#2635).
+const RETIRED_TOOLS = new Map([
+  ['tool-office', 'tool-document'],
+  ['tool-executor-ptc', 'tool-registry-ptc'],
+])
+// The other stock values 0.3.0-rc.2 changed in the presets that earlier builds copied into
+// profiles, all from DSH 0.2.2-rc.2: [plugin id, key, old value]. A value the owner changed stays.
+// `applyPatch: false` stays too: 0.3 mounts apply_patch when that key is absent.
+const OLD_PRESETS = new Map([
+  ['preset-standard', { added: ['tool-cordis'] }],
+  ['preset-ptc', { order: 2, values: [['skill-filesystem', 'config', undefined], ['tool-plugin-manager', 'disabled', true]] }],
+  ['preset-cordis', { order: 4, values: [['tool-skill', 'config', undefined]] }],
+  ['preset-minimal', { order: 3 }],
+])
 const JS_TAG = { tag: 'tag:yaml.org,2002:js', resolve: text => text }
 const PATCH_FILE = 'cordis.patch.yml'
 const SANDBOX_ID = 'automagik-sandbox'
@@ -33,7 +48,8 @@ export function parsePatch(yaml, text, { allowOpaque = false, keepSourceTokens =
   return document
 }
 
-function patchNodes(yaml, document) {
+// `aliased` holds every node an owner alias names: a value other rows take theirs from.
+function patchNodes(yaml, document, aliased = new Set()) {
   const resolve = node => yaml.isAlias(node) ? node.resolve(document) : node
   const getNode = (node, key) => {
     const row = resolve(node)
@@ -43,7 +59,7 @@ function patchNodes(yaml, document) {
     const value = getNode(node, key)
     return yaml.isScalar(value) ? value.value : value
   }
-  return { resolve, getNode, get }
+  return { resolve, getNode, get, aliased }
 }
 
 function readScopeRow(yaml, row) {
@@ -128,19 +144,187 @@ function presetRegistrations(yaml, nodes, row) {
   return yaml.isSeq(insert) ? insert.items.filter(plugin => nodes.get(plugin, 'name') === PRESET_NAME) : []
 }
 
-function adaptProfilePresets(yaml, patch, nodes, ids, available, replaceName) {
-  let changed = false
-  for (const row of patch.contents.items) {
+function profilePresets(yaml, patch, nodes, ids) {
+  return patch.contents.items.flatMap(row => {
     const override = yaml.isMap(nodes.resolve(row)) && !nodes.resolve(row).has('insert')
     const name = nodes.get(row, 'name')
     const presets = override && (name === undefined || name === PRESET_NAME)
       ? [row] : presetRegistrations(yaml, nodes, row)
-    for (const preset of presets) {
-      if (!ids.has(nodes.get(preset, 'id'))) continue
-      if (adaptPresetTools(yaml, nodes, nodes.get(preset, 'config'), available, replaceName).size > 0) changed = true
-    }
+    return presets.filter(preset => ids.has(nodes.get(preset, 'id')))
+  })
+}
+
+function adaptProfilePresets(yaml, patch, nodes, ids, available, replaceName) {
+  let changed = false
+  for (const preset of profilePresets(yaml, patch, nodes, ids)) {
+    if (adaptPresetTools(yaml, nodes, nodes.get(preset, 'config'), available, replaceName).size > 0) changed = true
   }
   return changed
+}
+
+// `shared` marks a row that is also another row's: it, or a list or config it sits in, is an alias
+// or named by one.
+function presetPlugins(yaml, nodes, config) {
+  const plugins = []
+  const visited = new Set()
+  const sharing = node => yaml.isAlias(node) || nodes.aliased.has(nodes.resolve(node))
+  function visit(node, inherited) {
+    const list = nodes.resolve(node)
+    if (!yaml.isSeq(list) || visited.has(list)) return
+    visited.add(list)
+    const listShared = inherited || sharing(node)
+    for (const item of list.items) {
+      const row = nodes.resolve(item)
+      if (!yaml.isMap(row)) continue
+      const shared = listShared || sharing(item)
+      plugins.push({ list, item, row, shared })
+      if (nodes.get(row, 'group') === true) visit(row.get('config', true), shared)
+    }
+  }
+  if (yaml.isMap(nodes.resolve(config))) visit(nodes.resolve(config).get('plugins', true), sharing(config))
+  return plugins
+}
+
+/**
+ * Read the managed presets as the owner wrote them, before any step changes one: a row two presets
+ * share, or a name a row takes by alias, is decided on what it was, whichever preset comes first.
+ * A tool is retired when no shipped preset names it and one names its replacement, so a preset that
+ * ships no replacement still loses it. Only a profile that still names a retired tool is on the old
+ * release: an old order or switch alone may be the owner's choice after the upgrade.
+ */
+function planUpgrade(yaml, nodes, presets, shipped) {
+  const { get } = nodes
+  const shippedNames = new Set([...shipped.values()].flatMap(config => presetPlugins(yaml, nodes, config)
+    .map(({ row }) => get(row, 'name'))))
+  const retired = new Map()
+  for (const [tool, successor] of RETIRED_TOOLS) {
+    const name = `@deepseek-ai/dsh-${tool}`
+    const next = `@deepseek-ai/dsh-${successor}`
+    if (!shippedNames.has(name) && shippedNames.has(next)) retired.set(name, { tool, successor, next })
+  }
+  const names = new Map()
+  // The presets that hold each row, and the rows in each preset that take each id value.
+  const holders = new Map()
+  const consumers = new Map()
+  const rowsIn = new Map()
+  for (const preset of presets) {
+    const rows = presetPlugins(yaml, nodes, get(preset, 'config')).map(({ row }) => row)
+    rowsIn.set(preset, { rows, names: new Set(rows.map(row => get(row, 'name'))) })
+    for (const row of rows) {
+      names.set(row, get(row, 'name'))
+      holders.set(row, (holders.get(row) ?? new Set()).add(preset))
+      const id = nodes.getNode(row, 'id')
+      if (id) consumers.set(id, [...consumers.get(id) ?? [], { preset, row }])
+    }
+  }
+  const nameOf = row => names.has(row) ? names.get(row) : get(row, 'name')
+  // A retired row beside its replacement leaves its preset; every other row stays there.
+  const drops = (preset, row) => {
+    const replacement = retired.get(nameOf(row))
+    return replacement !== undefined && rowsIn.get(preset).names.has(replacement.next)
+  }
+  return {
+    retired,
+    pending: [...names.values()].some(name => retired.has(name)),
+    nameOf,
+    drops,
+    // An id other rows take by alias is renamed in each of them with the row that holds it, and
+    // a row that takes its id by alias renames its own. Each of those rows that stays in a preset
+    // must not meet another row there that stays with the replacement's id.
+    idFree: (row, id, { successor }) => {
+      const takers = yaml.isAlias(id) ? [...holders.get(row) ?? []].map(preset => ({ preset, row })) : consumers.get(id) ?? []
+      return takers.every(({ preset, row }) => drops(preset, row) || !rowsIn.get(preset).rows
+        .some(other => get(other, 'id') === successor && !drops(preset, other)))
+    },
+  }
+}
+
+/**
+ * Bring one managed preset from DSH 0.2.2-rc.2's stock values to the shipped preset's. A row two
+ * presets share is renamed once, and a preset that has the replacement beside it drops its share.
+ * Where one preset drops a row inside a value another keeps, each already holds its own (split).
+ */
+function upgradePreset(yaml, nodes, id, config, shipped, edit, plan) {
+  const { get } = nodes
+  const old = OLD_PRESETS.get(id)
+  const plugins = presetPlugins(yaml, nodes, config)
+  const shippedPlugins = presetPlugins(yaml, nodes, shipped)
+  const named = (rows, name) => rows.find(({ row }) => get(row, 'name') === name)
+  const nameOf = row => plan.nameOf(edit.origin(row))
+  const withId = (rows, id) => rows.find(({ row }) => get(row, 'id') === id)
+  const set = (row, key, node) => {
+    const value = node.clone()
+    if (row.has(key)) edit.replaceValue(row, key, value)
+    else edit.addPair(row, key, value)
+    row.set(key, value)
+  }
+  // An anchored value is the owner's: other rows may take theirs from it. An alias is the
+  // owner's too: it says this setting follows another one, whatever that one's value is. So is
+  // an explicit tag, such as `!!bool true`: the stock value never carried one. A copy of such a
+  // value, one an upgrade step made, is still the owner's.
+  const owners = node => node && [node, edit.origin(node)].some(part => part.anchor || part.tag || yaml.isAlias(part))
+  const holds = (row, key, value) => get(row, key) === value && !owners(row.get(key, true))
+
+  let retired = false
+  const dropped = new Map()
+  for (const [name, replacement] of plan.retired) {
+    const { tool, successor, next } = replacement
+    const beside = plugins.some(({ row }) => nameOf(row) === next)
+    for (const { list, item, row } of plugins.filter(({ row }) => nameOf(row) === name)) {
+      retired = true
+      if (beside) {
+        dropped.set(list, (dropped.get(list) ?? new Set()).add(item))
+        continue
+      }
+      // Rename in place, so the owner's switch, settings and comments on the row stay. A row
+      // reached twice, or whose name follows a value another preset renamed, is renamed once.
+      if (get(row, 'name') !== next) {
+        edit.replaceText(row, 'name', next)
+        row.set('name', next)
+      }
+      const free = () => plan.idFree(edit.origin(row), edit.origin(row.get('id', true)), replacement)
+      if (get(row, 'id') === tool && !withId(plugins, successor) && free()) {
+        edit.replaceText(row, 'id', successor)
+        row.set('id', successor)
+      }
+    }
+  }
+  for (const [list, items] of dropped) {
+    edit.removeItems(list, items, undefined, { keepList: true })
+    list.items = list.items.filter(item => !items.has(item))
+  }
+
+  // Only a preset still on the old release gets the rest: later owner choices are not redone.
+  const newOrder = get(shipped, 'order')
+  // A config another preset or setting shares is the owner's, as a shared row is.
+  const oldOrder = plan.pending && old.order !== undefined && newOrder !== undefined && newOrder !== old.order
+    && yaml.isMap(config) && !nodes.aliased.has(config) && holds(config, 'order', old.order)
+  if (!retired && !oldOrder) return false
+  if (oldOrder) set(config, 'order', shipped.get('order', true))
+  for (const [plugin, key, value] of old.values ?? []) {
+    const next = withId(shippedPlugins, plugin)?.row
+    const mine = withId(plugins, plugin)
+    // A row another preset or setting shares is the owner's: its old value may be theirs there.
+    const own = mine?.shared ? undefined : mine?.row
+    if (own && next?.has(key) && get(own, 'name') === get(next, 'name') && holds(own, key, value)) {
+      set(own, key, next.get(key, true))
+    }
+  }
+  // A list another preset or setting shares takes no new row: it would appear there too.
+  const list = yaml.isMap(config) ? config.get('plugins', true) : undefined
+  const sharedList = nodes.aliased.has(config) || yaml.isAlias(list) || nodes.aliased.has(list)
+  for (const plugin of sharedList ? [] : old.added ?? []) {
+    const index = shippedPlugins.findIndex(({ row }) => get(row, 'id') === plugin)
+    if (index === -1 || withId(plugins, plugin) || named(plugins, get(shippedPlugins[index].row, 'name'))) continue
+    const { list } = shippedPlugins[index]
+    const before = list.items[list.items.indexOf(shippedPlugins[index].item) - 1]
+    const rows = get(config, 'plugins')
+    const place = rows.items.find(item => get(item, 'id') === get(before, 'id')) ?? rows.items.at(-1)
+    const added = shippedPlugins[index].row.clone()
+    edit.insertAfter(rows, place, added)
+    rows.items.splice(rows.items.indexOf(place) + 1, 0, added)
+  }
+  return true
 }
 
 function removeUnavailableAdapters(yaml, patch) {
@@ -232,6 +416,27 @@ export function replaceProfilePatch(file, text, mode) {
   }
 }
 
+// Where each alias in a document stands and where the value it names stands, as paths of keys and
+// indexes: the same for the file DSH reads and for the document the merge meant to write.
+function aliasPlaces(yaml, document) {
+  const place = new Map()
+  const aliases = []
+  const walk = (node, at) => {
+    if (!yaml.isNode(node)) return
+    place.set(node, at)
+    if (yaml.isAlias(node)) aliases.push(node)
+    else if (yaml.isMap(node)) {
+      for (const [index, pair] of node.items.entries()) {
+        const key = yaml.isScalar(pair.key) ? JSON.stringify(pair.key.value) : `#${index}`
+        walk(pair.key, `${at}/${key}?`)
+        walk(pair.value, `${at}/${key}`)
+      }
+    } else if (yaml.isSeq(node)) node.items.forEach((item, index) => walk(item, `${at}/${index}`))
+  }
+  walk(document.contents, '')
+  return new Map(aliases.map(alias => [place.get(alias), place.get(alias.resolve(document))]))
+}
+
 // Use the parsed document for merge decisions and the original source for owner text.
 function patchSource(yaml, patch, text) {
   const edits = []
@@ -255,12 +460,85 @@ function patchSource(yaml, patch, text) {
   const beforeNext = body => body.endsWith('\n') ? body : `${body}, `
   const indentLines = (body, indent) => body.replace(/^(?=.)/gm, ' '.repeat(indent))
   const startLine = offset => Math.max(text.charCodeAt(0) === 0xfeff ? 1 : 0, text.lastIndexOf('\n', offset - 1) + 1)
+  // A node that ends in a comment at its keys' indentation also takes in the next line's indent.
+  const blockEnd = offset => /^[ \t]*$/.test(text.slice(startLine(offset), offset)) ? startLine(offset) : offset
   const root = patch.contents.srcToken
+  // What keepAnchors moved back: the copy of each node (`copyOf`), the node each copy was made from
+  // (`madeFrom`), and the aliases whose place a copy took (`slots`). `moved` holds every node of a
+  // value already copied back: a value is copied at most once, so a chain of removed anchors, or
+  // a value that names its own anchor, expands only as far as it reaches.
+  // `splits` holds what separate set apart, each written out at its alias only if the upgrade changed it.
+  // `made` holds every node of those copies: they are written out from the document, never kept as text.
+  const relocation = {
+    copyOf: new Map(), madeFrom: new Map(), moved: new Set(), made: new Set(), slots: [], splits: [],
+    check: () => {}, unshadow: () => {},
+  }
   const original = new Map(patch.contents.items.map((row, index) => [row, root?.items[index]]))
 
-  function insertBlock(offset, body, indent) {
+  // The tokens before a block collection inside the patch: its key's colon or its dash, then its
+  // anchor, tag and comments. The patch's own top list has none.
+  function blockProps(token) {
+    const find = parent => {
+      for (const item of parent.items ?? []) {
+        if (item.value === token) return item.sep ?? item.start
+        if (item.value?.type === 'block-map' || item.value?.type === 'block-seq') {
+          const found = find(item.value)
+          if (found) return found
+        }
+      }
+    }
+    return root ? find(root) : undefined
+  }
+
+  function insertBlock(end, body, indent) {
+    const offset = blockEnd(end)
     const prefix = offset > startLine(offset) ? '\n' : ''
     insert(offset, prefix + indentLines(body, indent))
+  }
+
+  // One line in place of an alias: flow style, which also quotes multi-line strings, and no comments.
+  function writeAt(token, node) {
+    yaml.visit(node, {
+      Node: (_, part) => {
+        delete part.comment
+        delete part.commentBefore
+      },
+    })
+    fragment.contents = node
+    const body = fragment.toString({
+      directives: false, verifyAliasOrder: false, lineWidth: 0, collectionStyle: 'flow', flowCollectionPadding: false,
+    })
+    // A long or multi-line value takes more lines: each goes deeper than the line the alias is on.
+    const indent = ' '.repeat(/^[ \t]*/.exec(text.slice(startLine(token.offset)))[0].length + 2)
+    replace(token.offset, token.offset + token.source.length, body.trimEnd().replaceAll('\n', newline + indent))
+  }
+
+  // A copy of `node` and its parts. `own` keeps its place in the text: the copy stands where the
+  // node stood, takes its edits and keeps its anchors. Otherwise the copy is written out whole.
+  // `shared` says which parts other rows still take: their copies join `aliased`.
+  function duplicate(node, own, aliased, shared) {
+    const { madeFrom, copyOf } = relocation
+    const value = node.clone()
+    const parts = root => {
+      const list = []
+      yaml.visit(root, { Node: (_, part) => { list.push(part) }, Pair: (_, part) => { list.push(part) } })
+      return list
+    }
+    const from = parts(node)
+    for (const [index, part] of parts(value).entries()) {
+      if (yaml.isPair(part)) {
+        if (own) part.srcToken = from[index].srcToken
+        continue
+      }
+      madeFrom.set(part, from[index])
+      if (shared(from[index])) aliased.add(part)
+      if (own) copyOf.set(from[index], part)
+      else {
+        part.srcToken = undefined
+        delete part.anchor
+      }
+    }
+    return value
   }
 
   function appendFlow(token, body, count) {
@@ -270,8 +548,209 @@ function patchSource(yaml, patch, text) {
   }
 
   return {
-    removeItems(sequence, removed, managedComment) {
+    // The owner's node a step's copy was made from.
+    origin(node) {
+      while (relocation.madeFrom.has(node)) node = relocation.madeFrom.get(node)
+      return node
+    },
+    /**
+     * Set apart, before any step changes the document, each value a managed preset shares with a
+     * setting outside the managed presets (`roots`: each preset's config pair). The outside setting
+     * keeps the value as the owner wrote it: a value whose home is in a preset stays there for the
+     * upgrade, and each outside alias that reaches it takes a copy; a collection a preset takes by
+     * alias from outside becomes the preset's own copy. Each is written out only if the upgrade
+     * changes it, so an unchanged profile keeps its aliases.
+     */
+    separate(roots, targets, aliased) {
+      const configs = new Set(roots.map(pair => pair.value))
+      const targetOf = alias => targets.get(alias) ?? alias.resolve(patch)
+      // What a setting outside the presets holds or reaches by alias.
+      const external = new Set()
+      const outside = []
+      yaml.visit(patch, {
+        Node: (key, node, path) => {
+          if (configs.has(node)) return yaml.visit.SKIP
+          external.add(node)
+          if (yaml.isAlias(node) && key !== 'key') outside.push({ alias: node, parent: path.at(-1), key })
+          return undefined
+        },
+      })
+      // An alias to a preset's row or list reaches into its config too.
+      const reached = new Set()
+      const reach = node => yaml.visit(node, {
+        Node: (_, part) => {
+          if (reached.has(part)) return yaml.visit.SKIP
+          reached.add(part)
+          external.add(part)
+          if (yaml.isAlias(part)) reach(targetOf(part))
+          return undefined
+        },
+      })
+      for (const { alias } of outside) reach(targetOf(alias))
+
+      // Within the presets: values outside settings reach (`homes`), and the aliases (`taken`).
+      const homes = []
+      const taken = []
+      const inside = new Set()
+      const walk = (node, put, at) => {
+        if (yaml.isAlias(node)) return taken.push({ alias: node, put, at })
+        if (external.has(node)) return homes.push({ node, put, was: node.toJS(patch), parts: new Set() })
+        if (yaml.isMap(node)) {
+          for (const pair of node.items) walk(pair.value, value => { pair.value = value }, () => pair.value)
+        } else if (yaml.isSeq(node)) {
+          const at = value => node.items.includes(value) ? value : undefined
+          for (const [index, item] of node.items.entries()) walk(item, value => { node.items[index] = value }, at)
+        }
+        return undefined
+      }
+      for (const pair of roots) {
+        yaml.visit(pair.value, { Alias: (_, alias) => { inside.add(targetOf(alias)) } })
+        walk(pair.value, value => { pair.value = value }, () => pair.value)
+      }
+      for (const home of homes) yaml.visit(home.node, { Node: (_, part) => { home.parts.add(part) } })
+      const reaches = (node, parts) => {
+        let found = false
+        yaml.visit(node, {
+          Node: (_, part) => {
+            found = parts.has(part)
+            return found ? yaml.visit.BREAK : undefined
+          },
+        })
+        return found
+      }
+      // A copy as the owner wrote it, made before any step changes the preset's value: an alias
+      // inside it that also reaches that value takes a copy too.
+      const asWritten = (target, seen) => {
+        if (seen.has(target)) throw new Error('A preset value a setting outside the presets takes holds itself')
+        const value = duplicate(target, false, aliased, () => false)
+        yaml.visit(value, {
+          Alias: (_, alias) => {
+            const inner = targetOf(relocation.madeFrom.get(alias) ?? alias)
+            return homes.some(home => reaches(inner, home.parts)) ? asWritten(inner, new Set([...seen, target])) : undefined
+          },
+        })
+        return value
+      }
+      const copies = []
+      for (const { alias, parent, key } of outside) {
+        const hit = homes.filter(home => reaches(targetOf(alias), home.parts))
+        if (hit.length > 0) copies.push({ alias, parent, key, hit, value: asWritten(targetOf(alias), new Set()) })
+      }
+      for (const home of homes) {
+        home.copy = duplicate(home.node, true, aliased, part => inside.has(part))
+        home.put(home.copy)
+      }
+      for (const { alias, parent, key, hit, value } of copies) {
+        if (yaml.isPair(parent)) parent[key] = value
+        else parent.items[key] = value
+        const changed = nodes => hit.some(({ copy, was }) => !nodes.has(copy) || !isDeepStrictEqual(copy.toJS(patch), was))
+        relocation.splits.push({ alias, value, token: alias.srcToken, write: nodes => changed(nodes) ? value : undefined })
+      }
+      // A preset's own copy of an outside collection: an outside collection the copy takes by alias,
+      // at any depth, becomes part of the copy too, so no step reaches the outside one through it.
+      const ownCopy = (target, seen) => {
+        if (seen.has(target)) throw new Error('An outside value a preset takes holds itself')
+        const value = duplicate(target, false, aliased, part => aliased.has(part))
+        yaml.visit(value, {
+          Alias: (_, alias) => {
+            const inner = targetOf(relocation.madeFrom.get(alias) ?? alias)
+            return external.has(inner) && yaml.isCollection(inner) ? ownCopy(inner, new Set([...seen, target])) : undefined
+          },
+        })
+        return value
+      }
+      for (const { alias, put, at } of taken) {
+        const target = alias.resolve(patch)
+        if (!external.has(target) || !yaml.isCollection(target)) continue
+        const was = target.toJS(patch)
+        const value = ownCopy(target, new Set())
+        value.range = alias.range
+        put(value)
+        relocation.splits.push({
+          alias,
+          value,
+          token: alias.srcToken,
+          write: nodes => {
+            const now = at(value)
+            return now && nodes.has(now) && (now !== value || !isDeepStrictEqual(now.toJS(patch), was)) ? now : undefined
+          },
+        })
+      }
+    },
+    /**
+     * Give a preset (`roots`: each preset's config pair and the preset) its own copy of a value it
+     * takes by alias from another preset's config when a row inside that value would leave one of
+     * the two and stay in the other (`differs`, on the rows as the owner wrote them). Each preset
+     * then upgrades its own, and the copy is written out at the alias only if the upgrade changed it.
+     * Run after separate, before any step changes the document.
+     */
+    split(roots, targets, aliased, differs) {
+      const { copyOf, madeFrom } = relocation
+      const origin = node => {
+        while (madeFrom.has(node)) node = madeFrom.get(node)
+        return node
+      }
+      const latest = node => {
+        while (copyOf.has(node)) node = copyOf.get(node)
+        return node
+      }
+      const targetOf = alias => latest(targets.get(origin(alias)) ?? alias.resolve(patch))
+      const home = new Map()
+      for (const [pair, preset] of roots) yaml.visit(pair.value, { Node: (_, node) => { home.set(node, preset) } })
+      // The rows a value holds, at any depth and through its aliases; not the value itself.
+      const rowsIn = value => {
+        const rows = []
+        const seen = new Set([value])
+        const visit = node => {
+          const part = yaml.isAlias(node) ? targetOf(node) : node
+          if (!yaml.isCollection(part) || seen.has(part)) return
+          seen.add(part)
+          if (yaml.isMap(part)) rows.push(part)
+          for (const item of part.items) visit(yaml.isPair(item) ? item.value : item)
+        }
+        for (const item of value.items) visit(yaml.isPair(item) ? item.value : item)
+        return rows
+      }
+      const walk = (node, put, at, preset, seen) => {
+        if (yaml.isAlias(node)) {
+          const target = targetOf(node)
+          const from = home.get(target)
+          if (from === undefined || from === preset || !yaml.isCollection(target)) return
+          if (!rowsIn(target).some(row => differs(preset, from, origin(row)))) return
+          if (seen.has(target)) throw new Error('A preset value another preset takes holds itself')
+          const was = target.toJS(patch)
+          const value = duplicate(target, false, aliased, part => aliased.has(part))
+          value.range = node.range
+          put(value)
+          // An alias inside a copy has no text of its own: the copy around it is written out whole.
+          if (node.srcToken) {
+            relocation.splits.push({
+              alias: node,
+              value,
+              token: node.srcToken,
+              write: nodes => {
+                const now = at(value)
+                return now && nodes.has(now) && (now !== value || !isDeepStrictEqual(now.toJS(patch), was)) ? now : undefined
+              },
+            })
+          }
+          walk(value, put, at, preset, new Set([...seen, target]))
+        } else if (yaml.isMap(node)) {
+          for (const pair of node.items) walk(pair.value, value => { pair.value = value }, () => pair.value, preset, seen)
+        } else if (yaml.isSeq(node)) {
+          const at = value => node.items.includes(value) ? value : undefined
+          for (const [index, item] of node.items.entries()) walk(item, value => { node.items[index] = value }, at, preset, seen)
+        }
+      }
+      for (const [pair, preset] of roots) walk(pair.value, value => { pair.value = value }, () => pair.value, preset, new Set())
+    },
+    // A list, row or value without a source token was moved back from a removed row: it is
+    // written out whole where its alias stood (keepAnchors), so it takes no edit of its own here.
+    // `keepList`: a block list that loses every item is written `[]`, after its key or its dash
+    // and their anchor or tag: with no value at all, its key would read null.
+    removeItems(sequence, removed, managedComment, { keepList = false } = {}) {
       const token = sequence.srcToken
+      if (!token) return
       const commaAt = index => token.items[index]?.start.find(part => part.type === 'comma')
       const flow = token.type === 'flow-collection'
       let kept = 0
@@ -284,7 +763,9 @@ function patchSource(yaml, patch, text) {
           kept += 1
           continue
         }
-        let start = token.items[index].start.find(part => part.type === 'seq-item-ind')?.offset ?? item.range[0]
+        // A flow item's anchor and tag come before its value: they go with it.
+        const props = part => part.type === 'seq-item-ind' || (flow && (part.type === 'anchor' || part.type === 'tag'))
+        let start = token.items[index].start.find(props)?.offset ?? item.range[0]
         if (flow) {
           const comma = commaAt(index)
           if (comma) {
@@ -299,24 +780,54 @@ function patchSource(yaml, patch, text) {
             if (text.slice(previous, start).trim() === SANDBOX_COMMENT) start = previous
           }
         }
-        replace(start, item.range[flow ? 1 : 2], '')
+        replace(start, flow ? item.range[1] : blockEnd(item.range[2]), '')
       }
       const trailingComma = commaAt(sequence.items.length)
       if (flow && kept === 0 && trailingComma) replace(trailingComma.offset, trailingComma.offset + 1, '')
+      if (!flow && kept === 0 && keepList && sequence.items.length > 0) {
+        const props = blockProps(token)
+        const last = props?.findLast(part => ['map-value-ind', 'seq-item-ind', 'anchor', 'tag'].includes(part.type))
+        if (!last) throw new Error('The profile patch upgrade cannot write an emptied list')
+        insert(last.offset + last.source.length, ' []')
+      }
     },
-    replaceName(row, name) {
-      const source = row.get('name', true)?.srcToken
+    insertAfter(sequence, item, added) {
+      const token = sequence.srcToken
+      if (!token) return
+      const flow = token.type === 'flow-collection'
+      const fragment = new yaml.YAMLSeq(patch.schema)
+      fragment.items = [added]
+      const body = render(fragment, flow)
+      if (!flow) return insertBlock(item.range[1], body, token.indent)
+      const row = body.trim().replace(/,$/, '').replaceAll('\n', '\n' + ' '.repeat(token.indent))
+      // A comment on the comma's line still describes the row before it: the new row starts the next line.
+      const comment = /^[ \t]*,[ \t]*#[^\n]*\n([ \t]*)/.exec(text.slice(item.range[1]))
+      if (comment) insert(item.range[1] + comment[0].length, `${row},${newline}${comment[1]}`)
+      else insert(item.range[1], `, ${row}`)
+    },
+    replaceValue(row, key, value) {
+      const node = row.get(key, true)
+      const source = node.srcToken
+      if (!source) return
+      // The old value's tag goes with it: the new value brings its own.
+      const pair = row.items.find(pair => pair.value === node)
+      const tag = pair?.srcToken?.sep?.find(part => part.type === 'tag')
+      const start = tag && tag.offset < source.offset ? tag.offset : source.offset
+      replace(start, source.offset + source.source.length, render(value, false).trimEnd())
+    },
+    replaceText(row, key, text) {
+      const source = row.get(key, true)?.srcToken
       if (!source) return
       const token = structuredClone(source)
-      yaml.CST.setScalarValue(token, name, { afterKey: true, inFlow: row.flow })
+      yaml.CST.setScalarValue(token, text, { afterKey: true, inFlow: row.flow })
       if (token.type === 'block-scalar') token.source = token.source.replaceAll('\n', newline)
       replace(source.offset, source.offset + yaml.CST.stringify(source).length, yaml.CST.stringify(token))
     },
-    addDisabled(plugin, value) {
+    addPair(plugin, key, value) {
       const token = plugin.srcToken
       if (!token) return
       const flow = token.type === 'flow-collection'
-      const body = render(patch.createNode({ disabled: value }), flow)
+      const body = render(patch.createNode({ [key]: value }), flow)
       if (flow) appendFlow(token, body, plugin.items.length)
       else insertBlock(plugin.range[1], body, token.indent)
     },
@@ -328,7 +839,161 @@ function patchSource(yaml, patch, text) {
       const space = /\S/.test(text.charAt(offset)) ? ' ' : ''
       insert(offset, ` &${anchor}${space}`)
     },
-    finish() {
+    // `targets` maps each alias to the node it named before any row was removed, and `aliased`
+    // holds those nodes. When a node left with a removed row, the first alias still in the
+    // document takes its value and anchor, so the later aliases keep resolving to the same value.
+    // Run before each step that reads the document, so the step reads the moved value: a preset
+    // that follows another's removed row upgrades the value it now holds. A moved anchor in the way
+    // of another alias is dropped or renamed then too (unshadow), before any step reads through
+    // that alias, and an alias still naming another value refuses the merge (check): a step that
+    // read it would upgrade, or leave, rows the owner never put there.
+    relocate(targets, aliased) {
+      const { copyOf, madeFrom, moved, made, slots } = relocation
+      const present = new Set()
+      yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
+      const latest = node => {
+        while (copyOf.has(node)) node = copyOf.get(node)
+        return node
+      }
+      const targetOf = alias => {
+        let node = alias
+        while (madeFrom.has(node)) node = madeFrom.get(node)
+        const target = targets.get(node)
+        return target && latest(target)
+      }
+      const lost = target => target && !present.has(target)
+      const take = target => {
+        const nodes = []
+        yaml.visit(target, { Node: (_, node) => { nodes.push(node) } })
+        const value = target.clone()
+        const copies = []
+        yaml.visit(value, { Node: (_, node) => { copies.push(node) } })
+        for (const [index, copy] of copies.entries()) {
+          const node = nodes[index]
+          madeFrom.set(copy, node)
+          present.add(copy)
+          made.add(copy)
+          // Written out whole at the end, from the value as the upgrade leaves it.
+          copy.srcToken = undefined
+          if (aliased.has(node)) aliased.add(copy)
+          // A node already moved back keeps its one anchor there; this copy is an equal plain value.
+          if (moved.has(node)) delete copy.anchor
+          else {
+            moved.add(node)
+            copyOf.set(node, copy)
+          }
+        }
+        // An alias in the value whose anchor also left with a removed row takes that value too.
+        yaml.visit(value, {
+          Alias: (_, node) => {
+            const inner = targetOf(node)
+            return lost(inner) ? take(inner) : undefined
+          },
+        })
+        return value
+      }
+      yaml.visit(patch, {
+        Alias: (key, node, path) => {
+          const target = targetOf(node)
+          if (!lost(target)) return undefined
+          const value = take(target)
+          // Where the alias stood, for a removal that later takes the moved row out again.
+          value.range = node.range
+          if (node.srcToken) slots.push({ parent: path.at(-1), key, token: node.srcToken, value })
+          return value
+        },
+      })
+      // A moved anchor lands where its first alias stood, which can be after another of the owner's
+      // anchors of the same name, and then takes the aliases after it that mean that one. When the
+      // anchor in the copy is the one in the way: with no alias left that follows it, the copy drops
+      // it; when some still follow it, and all of them are written out from the document too, the
+      // anchor and those aliases take a name no one uses. Any other mix is left to check, to refuse.
+      relocation.unshadow = () => {
+        const done = new Set()
+        for (;;) {
+          const aliases = []
+          yaml.visit(patch, { Alias: (_, node) => { aliases.push(node) } })
+          const wrong = aliases.find(node => {
+            const target = targetOf(node)
+            return target && node.resolve(patch) !== target
+          })
+          const shadow = wrong?.resolve(patch)
+          if (!shadow || !made.has(shadow) || shadow.srcToken || done.has(shadow)) return
+          done.add(shadow)
+          const followers = aliases.filter(node => targetOf(node) === shadow)
+          if (followers.some(node => !made.has(node) || node.srcToken)) return
+          if (followers.length === 0) {
+            delete shadow.anchor
+            continue
+          }
+          const used = new Set()
+          yaml.visit(patch, { Node: (_, node) => { used.add(yaml.isAlias(node) ? node.source : node.anchor) } })
+          let name
+          for (let n = 2; !name; n++) {
+            const next = `${shadow.anchor}${n}`
+            if (!used.has(next) && !text.includes(`&${next}`) && !text.includes(`*${next}`)) name = next
+          }
+          shadow.anchor = name
+          for (const node of followers) node.source = name
+        }
+      }
+      relocation.check = () => yaml.visit(patch, {
+        // A moved anchor can share its name with another of the owner's anchors. Refuse the merge
+        // rather than let an alias after it follow another value.
+        Alias: (_, node) => {
+          const target = targetOf(node)
+          if (target && node.resolve(patch) !== target) {
+            throw new Error(`Alias *${node.source} would name another value after the upgrade`)
+          }
+        },
+      })
+      relocation.unshadow()
+      relocation.check()
+    },
+    keepAnchors(targets, aliased) {
+      const nodesIn = () => {
+        const present = new Set()
+        yaml.visit(patch, { Node: (_, node) => { present.add(node) } })
+        return present
+      }
+      const latest = node => {
+        while (relocation.copyOf.has(node)) node = relocation.copyOf.get(node)
+        return node
+      }
+      // What separate and split set apart and the upgrade left as it was keeps its alias in the
+      // text. The document takes that alias back in place of the copy, so a moved anchor that would
+      // take it is seen and dropped or renamed like any other (unshadow), and check refuses what is
+      // left: an alias kept as text still names the value it named, also when the two hold the same.
+      // A copy that no longer holds what its alias names stays a copy, for finish to refuse.
+      let present = nodesIn()
+      const writes = []
+      for (const { alias, value, token, write } of relocation.splits) {
+        const node = write(present)
+        if (node) {
+          writes.push({ token, write })
+          continue
+        }
+        const target = latest(targets.get(alias))
+        if (!present.has(value) || !present.has(target)) continue
+        if (!isDeepStrictEqual(target.toJS(patch), value.toJS(patch))) continue
+        yaml.visit(patch, { Node: (_, node) => node === value ? alias : undefined })
+      }
+      this.relocate(targets, aliased)
+      present = nodesIn()
+      for (const { parent, key, token, value } of relocation.slots) {
+        // A moved value stays at its alias, or the value a later step put there in its place.
+        const node = yaml.isPair(parent) ? parent[key] : value
+        if (!present.has(node) || (yaml.isSeq(parent) && !parent.items.includes(node))) continue
+        writeAt(token, node)
+      }
+      for (const { token, write } of writes) {
+        const node = write(present)
+        if (node) writeAt(token, node)
+      }
+      relocation.check()
+    },
+    // `same`: the text must also mean what the merged document holds.
+    finish({ same = false } = {}) {
       // A rendered fragment can refer to an anchor elsewhere in the merged document.
       const anchors = new Set()
       yaml.visit(patch, {
@@ -371,10 +1036,28 @@ function patchSource(yaml, patch, text) {
       let offset = 0
       let result = ''
       for (const { start, end, value } of edits.sort((a, b) => a.start - b.start || a.end - b.end)) {
+        // Two edits over one stretch of text would write a file no step meant.
+        if (start < offset) throw new Error('The profile patch upgrade overlapped its own edits')
         result += text.slice(offset, start) + value
         offset = end
       }
-      return result + text.slice(offset)
+      result += text.slice(offset)
+      // Read the file as DSH will before anyone writes it: it parses, and every alias resolves.
+      // `!!js` stays text here, never run.
+      const written = yaml.parseDocument(result, { customTags: [JS_TAG] })
+      if (written.errors.length) throw new Error(`The upgraded profile patch would not parse: ${written.errors[0].message}`)
+      if (written.contents !== null && !yaml.isSeq(written.contents)) throw new Error('The upgraded profile patch is not a sequence')
+      const value = written.toJS()
+      if (same && !isDeepStrictEqual(value, patch.toJS() ?? [])) {
+        throw new Error('The upgraded profile patch would not hold the upgraded settings')
+      }
+      // Equal values are not enough: an alias that names another value holding the same today
+      // would follow that one after the owner's next change. Each alias in the file must stand
+      // where the merged document has one and name the value that one names.
+      if (same && !isDeepStrictEqual(aliasPlaces(yaml, written), aliasPlaces(yaml, patch))) {
+        throw new Error('An alias in the upgraded profile patch would name another value')
+      }
+      return result
     },
   }
 }
@@ -453,7 +1136,11 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
 
   const items = patch.contents.items
   const sourceText = patchSource(yaml, patch, user)
-  const nodes = patchNodes(yaml, patch)
+  // What each owner alias names, before an upgrade drops a retired row that holds its anchor.
+  const aliasTargets = new Map()
+  yaml.visit(patch, { Alias: (_, node) => { aliasTargets.set(node, node.resolve(patch)) } })
+  const aliased = new Set(aliasTargets.values())
+  const nodes = patchNodes(yaml, patch, aliased)
   const { resolve: rowOf, get, getNode } = nodes
   const isOverride = node => yaml.isMap(rowOf(node)) && !rowOf(node).has('insert')
   const overridesOf = (id, name) => items.filter(node => isOverride(node) && get(node, 'id') === id
@@ -473,7 +1160,7 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
         // Keep the !!js tag without evaluating it or introducing a forward alias.
         const value = disabled.clone()
         delete value.anchor
-        if (!added) sourceText.addDisabled(plugin, value)
+        if (!added) sourceText.addPair(plugin, 'disabled', value)
         plugin.set('disabled', value)
         changed = true
       }
@@ -528,6 +1215,23 @@ export function mergePatch(yaml, user, shipped, { readScopeOnly = false, readSco
     changed = true
   }
 
-  if (adaptProfilePresets(yaml, patch, nodes, presetIds, true, sourceText.replaceName)) changed = true
-  return changed ? sourceText.finish() : null
+  const shippedPresets = new Map(rows.filter(row => presetIds.has(row.get('id'))).map(row => [row.get('id'), row.get('config')]))
+  const presets = profilePresets(yaml, patch, nodes, presetIds)
+  const plan = planUpgrade(yaml, nodes, presets, shippedPresets)
+  const configKey = pair => (yaml.isScalar(pair.key) ? pair.key.value : pair.key) === 'config'
+  const roots = new Map(presets.map(preset => [rowOf(preset).items.find(configKey), preset]).filter(([pair]) => pair))
+  sourceText.separate([...roots.keys()], aliasTargets, aliased)
+  sourceText.split([...roots], aliasTargets, aliased, (preset, from, row) => plan.drops(preset, row) !== plan.drops(from, row))
+  for (const preset of presets) {
+    const id = get(preset, 'id')
+    // A row an earlier preset removed, and this one takes by alias, is this one's to upgrade now.
+    sourceText.relocate(aliasTargets, aliased)
+    if (upgradePreset(yaml, nodes, id, get(preset, 'config'), shippedPresets.get(id), sourceText, plan)) changed = true
+  }
+  sourceText.relocate(aliasTargets, aliased)
+  const replaceName = (row, name) => sourceText.replaceText(row, 'name', name)
+  if (adaptProfilePresets(yaml, patch, nodes, presetIds, true, replaceName)) changed = true
+  if (!changed) return null
+  sourceText.keepAnchors(aliasTargets, aliased)
+  return sourceText.finish({ same: true })
 }
