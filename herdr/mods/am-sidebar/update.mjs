@@ -1160,7 +1160,7 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
       if (gone.length) log(staleLayoutLine(packLayout, gone));
     } catch {}
   }
-  return { pack: modsDir, prev, mods: set.mods, version: set.version, from: record.version ?? null, layout, reverted: reverted.restored, migration, hooks, warnings,
+  return { pack: modsDir, prev, mods: set.mods, version: set.version, from: record.version ?? null, switchedOn: onAgain, layout, reverted: reverted.restored, migration, hooks, warnings,
     ...(notes.length ? { notes } : {}) };
 }
 

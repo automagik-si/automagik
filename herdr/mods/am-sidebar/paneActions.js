@@ -444,9 +444,16 @@ export class PaneRunner {
     this.mine = new Map(); // runKey -> its entry in RUNNING_KEY
   }
 
+  /** Says a result. Names hidden since the menu asked: it was worded with the real ones, so `plain` instead. */
+  say(r, toast, plain = "It ended, and names were hidden meanwhile. Look at the terminal, or show names and try again.") {
+    const { get, notify } = this.host;
+    notify(r.hidden || get("names.hidden") !== true ? toast
+      : { ...toast, title: TITLES[r.what], body: plain });
+  }
+
   /** One look, on the sidebar's timer. */
   tick() {
-    const { get, set, notify, io } = this.host;
+    const { get, set, io } = this.host;
     const now = io.now();
     if ([...this.mine.values()].some((e) => now - e.beat >= BEAT_MS)) {
       for (const e of this.mine.values()) e.beat = now;
@@ -456,7 +463,10 @@ export class PaneRunner {
     if (!Object.keys(obj(waiting)).length) return;
     const { taken, busy, rest } = take(waiting, get(RUNNING_KEY), now);
     set(REQUESTS_KEY, rest);
-    for (const r of busy) notify(toast(r, r.what === "update" ? "An update is already running. Nothing was done." : "Another action is still running on it. Nothing was done.", "info"));
+    for (const r of busy) {
+      const body = r.what === "update" ? "An update is already running. Nothing was done." : "Another action is still running on it. Nothing was done.";
+      this.say(r, toast(r, body, "info"), body);
+    }
     for (const r of taken) this.start(r, now);
   }
 
@@ -466,7 +476,7 @@ export class PaneRunner {
   }
 
   start(r, now) {
-    const { get, set, notify, spawn, changed, io } = this.host;
+    const { get, set, spawn, changed, io } = this.host;
     const key = runKey(r);
     this.mine.set(key, { id: r.id, what: r.what, terminal: r.terminal, at: now, beat: now });
     this.publish(now);
@@ -477,7 +487,7 @@ export class PaneRunner {
       const left = alive(get(RUNNING_KEY), io.now());
       delete left[key];
       set(RUNNING_KEY, left);
-      if (said) notify(said);
+      if (said) this.say(r, said);
       changed();
     });
   }

@@ -346,6 +346,24 @@ function sidebar(now = 1_000_000) {
 }
 const update = (id, at, more = {}) => ({ [id]: { id, what: "update", terminal: "t9", agent: "claude", machine: null, name: "fix-login", at, ...more } });
 
+test("names hidden while an action runs: what it says then names nothing, and its button still works", async () => {
+  for (const hide of [false, true]) {
+    const s = sidebar();
+    s.shared.set(REQUESTS_KEY, update("a", s.clock.now, { terminal: "lab/t9", machine: "lab" }));
+    s.runner.tick();
+    if (hide) s.shared.set("names.hidden", true);
+    s.shared.set(REQUESTS_KEY, update("b", s.clock.now, { terminal: "lab/t9", machine: "lab" }));
+    s.runner.tick();
+    s.release();
+    await Promise.all(s.work);
+    assert.equal(s.notes.length, 2);
+    const said = s.notes.map((n) => `${n.title}\n${n.body}`).join("\n");
+    assert.match(s.notes[0].body, /^An update is already running/);
+    if (hide) assert.doesNotMatch(said, /lab|fix-login/);
+    else assert.match(said, /fix-login[^]*lab/);
+  }
+});
+
 test("the sidebar runs one update per agent and machine, keeps it alive and drops what is stale", async () => {
   const s = sidebar();
   s.shared.set(REQUESTS_KEY, { ...update("a", s.clock.now), ...update("old", s.clock.now - FRESH_MS) });
@@ -369,6 +387,7 @@ test("while names are hidden the menu and what it asks for say the name the row 
   assert.doesNotMatch(m.text(), /fix login/i);
   state.agentRows[0].title = "";
   assert.equal(rowOf({ terminal: "t9", bot: { name: "Captain" } }).name, label("Captain"));
+  assert.equal(open({ terminal: "t9" }).menu.request("update", "pin").hidden, true, "on this computer too");
   state.terminals = [term("lab/t9")];
   state.machineRows = [{ name: "lab", layout: "unavailable" }];
   const away = open({ terminal: "lab/t9" });
