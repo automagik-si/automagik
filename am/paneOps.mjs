@@ -92,9 +92,10 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
   if (typed) {
     // A full path in front may name the version that was replaced: the agent's own command finds the new one.
     // A script's runtime (`/usr/bin/bun /h/.bun/bin/omp`) goes with that path; any other word in front is the person's.
-    const { args } = agentArgv(own), lead = leadOf(own), run = agents[agent]?.run ?? [];
+    const { args } = agentArgv(own), lead = leadOf(own), run = leadOf(agents[agent]?.run ?? []);
     const agentsOwn = lead.length === 1 || (lead.length === 2 && RUNTIMES.has(base(lead[0])) && lead[1].startsWith("/"));
-    if (own[0]?.startsWith("/") && agentsOwn && run[0]) own = [...leadOf(run), ...args];
+    // A configured command the agent can't be found in (`env -C /dir node …`) is not guessed at: what ran is kept.
+    if (own[0]?.startsWith("/") && agentsOwn && agentKeyOfArgv(run, agents) === agent) own = [...run, ...args];
     return { agent, argv: [...KEPT, ...own, ...resume], ownPath: false, mode, session: id };
   }
   return { agent, argv: [...before, ...own, ...resume], ownPath: before.length > 0, mode, session: id };
