@@ -430,6 +430,16 @@ export function backupSettingsOrLog({ dshHome, version, log = () => {} }) {
   }
 }
 
+// The person sees this message when the app cannot start: it names the file and the ways out.
+function mergedPatch(file, shipped) {
+  try {
+    return mergeProfilePatch(readFileSync(file, 'utf8'), shipped)
+  } catch (error) {
+    throw new Error(`Your settings file could not be updated for this version:\n${file}\n\nReason: ${error.message}\n\n`
+      + 'Correct that file, or move it to another folder to start with the default settings. Then open the app again.', { cause: error })
+  }
+}
+
 /**
  * Put the shipped profile in place under DSH_HOME/profiles/omni. It is copied, not
  * linked: dsh routes a plugin's imports to its own packages only for files inside the
@@ -466,6 +476,10 @@ export async function installProfile({ dshHome, source }) {
     migrateRetired({ target, dshHome, shipped })
     // A component switched off under a provider row id that was renamed (RENAMED_ROWS).
     migrateRenamedRows({ target, dshHome })
+    // Before any package is replaced: a settings file that cannot be merged leaves them as they are.
+    const patch = join(target, 'cordis.patch.yml')
+    const shippedPatch = readFileSync(join(source, 'cordis.patch.yml'), 'utf8')
+    const merged = existsSync(patch) ? mergedPatch(patch, shippedPatch) : shippedPatch
     // Only the packages the app ships are replaced: a plugin the user installed (the market,
     // Settings → Plugins) stays, with its dependencies, and in package.json.
     for (const name of packagesIn(join(source, 'node_modules'))) {
@@ -487,9 +501,6 @@ export async function installProfile({ dshHome, source }) {
     if (!existsSync(join(target, 'pnpm-workspace.yaml')) && existsSync(join(source, 'pnpm-workspace.yaml'))) {
       cpSync(join(source, 'pnpm-workspace.yaml'), join(target, 'pnpm-workspace.yaml'))
     }
-    const patch = join(target, 'cordis.patch.yml')
-    const shippedPatch = readFileSync(join(source, 'cordis.patch.yml'), 'utf8')
-    const merged = existsSync(patch) ? mergeProfilePatch(readFileSync(patch, 'utf8'), shippedPatch) : shippedPatch
     if (merged !== null) {
       replaceProfilePatch(patch, merged, existsSync(patch) ? statSync(patch).mode & 0o777 : undefined)
     }
