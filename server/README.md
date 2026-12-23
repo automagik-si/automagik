@@ -471,12 +471,13 @@ plugin files; their dependencies come from its pruned offline store, and added p
 volume's own pnpm store, where DSH put them when it installed them. The frozen lock is the
 workspace's with the image's base resolutions swapped in: it never picks new versions of added
 plugins. pnpm indexes a git-hosted plugin (Omni's) by whether its scripts ran, so the update
-reuses the index of the files DSH installed instead of fetching them again. No runtime release
+reuses the index of the files DSH installed instead of fetching them again. A plugin installed from
+a local folder or archive is locked by its full path, so it must still be there. No runtime release
 download or registry access is needed; the image still ships no archive that bypasses the
 secrecy scan. All four installed versions, and every added plugin's, must verify before the
-staged profile replaces the old one. A failed attempt leaves the old profile running and reports
+staged profile replaces the old one. A failed attempt keeps the old profile and reports
 `update-rolled-back` with an unhealthy result, so a keeper can distinguish rollback from a
-successful update.
+successful update. [What an update reports](#what-an-update-reports) gives the reason.
 
 Fresh seeds also materialize those four tarballs on the data volume. Both seeds and upgrades
 retain them in the profile's `vendor/`, with matching lockfile integrity: any later
@@ -489,6 +490,57 @@ the image reports `update-rolled-back`.
 Owner-managed profiles are left alone.
 The desktop patch merger can place a new adapter row between a comment and the owner
 override it describes during migration. The override remains in effect.
+
+### What an update reports
+
+Before the staged profile replaces the old one, the image's DSH reads a copy of it without
+starting or running a plugin. If a Bot preset that is on names a tool the image does not have,
+or DSH cannot read the profile, the update is refused: every Bot on that preset would fail on
+its first message. The same check runs on the live profile at every start. Its result is in
+`/data/dsh/automagik-server-status.json`, beside `result`, and with it in `healthcheck.mjs --json`
+as `update`:
+
+| Field | Meaning |
+|---|---|
+| `whole` | `true`: every plugin and Bot preset that is on can load. `false`: at least one cannot. `null`: the check could not run, so nothing is claimed and the update is not refused for it |
+| `skippedPlugins` | The plugins that are on in the profile and that DSH will not load: `name`, `version`, `reason` (`dsh-version`, `not-installed`, `not-loadable` or `unreadable`) and, for `dsh-version`, the DSH range it `requires` |
+| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` |
+| `dsh` | The DSH version the three fields above are about; `null` when this DSH cannot read the profile at all |
+| `keptRows` | The ids of image rows in `cordis.patch.yml` that this profile holds with other settings. An update keeps them. Older images left no record of what they shipped, so an owner's change and an old image's value can look the same: both are kept and named. This does not change `whole` |
+| `rollback` | Only with `update-rolled-back`: `code`, `reason`, `step` and, when known, `items` (plugins, or a preset and its tool) and `detail` (an error code) |
+
+`updated` with `whole: true` is updated and complete; `updated` with `whole: false` is updated
+with a plugin or a preset off. `healthy` does not depend on `whole`: a plugin its owner added
+does not fail the server. An update never moves an added plugin to a version its owner did not
+choose, and never accepts a version risk for them.
+
+After a refused update the old plugins are on the new image. When the two images have different
+DSH series, the new DSH also skips the old Automagik plugins, so Bots are off, and
+`skippedPlugins` names them. **The container cannot recover from that by itself**: the DSH those
+plugins need is only in the previous image. Its keeper has to start the previous image again on
+the same volume, where it reports `matching-image`; then make the correction and update again. A
+keeper must take this from the exit code of `healthcheck.mjs`, or from `healthy` and `update` in
+its `--json`. The compact output still prints `401`, because DSH and its fence are up.
+
+| `rollback.code` | What happened |
+|---|---|
+| `interrupted` | The previous start stopped during the swap; the next start updates |
+| `profile-changed` | The profile was edited during the update; the next start updates |
+| `preset-tool-missing`, `profile-unloadable` | The check above refused the new profile |
+| `added-plugin-missing`, `added-plugin-changed` | An added plugin was not installed before, or came back at another version |
+| `added-plugin-source-missing` | The local folder or archive an added plugin was installed from is gone |
+| `plugin-refused`, `plugin-not-cached` | DSH refused an added plugin's version range, or a package is not in the volume's cache |
+| `install-failed`, `install-timeout`, `install-incomplete` | The install failed, took over two minutes, or ended without the image's versions |
+| `patch-unmergeable`, `packages-unmergeable` | `cordis.patch.yml`, or `package.json` and its lock, could not be merged |
+| `inputs-failed`, `copy-failed`, `disk-full`, `update-failed` | The volume or the profile folder refused a read or a write |
+
+The report holds fixed sentences, package names, versions and error codes, never a path, a
+setting or installer output. When the install is what failed, its output is in `install.log`
+beside that attempt's backup, redacted and readable by the server's user only.
+
+The check sees a tool that is missing. It does not see a tool that is installed and fails while
+starting: only the running DSH knows that.
+
 ### Omni in the image
 
 In the Welcome, power on Omni and choose **Install Omni here**. Welcome selects the install
@@ -721,6 +773,7 @@ that is up cannot conceal a stopped DSH. The check uses Node's `http`, not curl.
 | `followsImage`, `ownerManaged`, `reason` | Whether the seed matches the image, whether the owner opted out, and a fixed reason such as `matching-image`, `owner-managed`, `update-rolled-back`, `newer-than-image` or `missing-plugins`. `signed-update-ahead` means the signed release is serving ahead of the image. `self-update-unfinished` means the supervisor still owes a verdict and health fails. |
 | `dsh`, `gate` | Listener availability and HTTP status; `gate.enabled` says whether it is required |
 | `fence`, `healthy` | Fence status and overall result. Exit `0` requires healthy fences and a matching, owner-managed or signed-ahead profile |
+| `update` | Whether the profile is whole, and why an update was refused: see [What an update reports](#what-an-update-reports). Absent in gate mode, whose health check cannot read the DSH home, and when the last start's report is about another image or package manifest |
 | `multiuser` | Present in mode on. Both the unauthorized caller endpoint and the reserved missing route must give the expected responses for health |
 
 No launch URL, token, model key, raw installer diagnostics or home path is included. The startup
@@ -817,6 +870,7 @@ node server/secrecy.mjs --rootfs /tmp/rootfs --inventory secrecy
 | `in-image-smoke.mjs` | the checks that run inside the built image |
 | `entrypoint.mjs`, `native-worker-login.mjs`, `lib.mjs` | seed `/data`, first boot, key file, pnpm store, dsh, redacted log; the one pointer export and the required marker |
 | `profile-follow.mjs`, `profile-state.mjs` | ownership, staged offline update, backup and live version state |
+| `profile-check.mjs`, `profile-report.mjs` | what this DSH will not load from a profile; the safe report of an update |
 | `plugin-payload.mjs`, `offline-store.mjs` | local install inputs from scanned files; build-only dependency-cache preparation |
 | `healthcheck.mjs` | compact Docker health check and keeper JSON report |
 | `secrecy.mjs`, `secrecy-allowlist.json` | pre-push scan: rootfs extraction, inventory, rules (billing included) and the exact reviewed exceptions; `--repo` for the tracked files |

@@ -386,9 +386,11 @@ function checkCompositionLocation(fs, env, cwd, dshHome) {
   }
 }
 
-function composeProfile(appBoot, { fs, profile, dshHome, cwd, installAnchor, env }) {
+/** Let DSH's loader read a scratch copy of the profile. The caller closes it when done. */
+export function openComposition(appBoot, { fs = filesystem, profile, dshHome, cwd, installAnchor, env }) {
   checkCompositionLocation(fs, env, cwd, dshHome)
   const scratch = filesystem.mkdtempSync(join(COMPOSITION_TMP, 'automagik-composition-'))
+  const close = () => filesystem.rmSync(scratch, { recursive: true, force: true })
   try {
     const copy = join(scratch, profile)
     filesystem.mkdirSync(copy, { recursive: true })
@@ -399,16 +401,26 @@ function composeProfile(appBoot, { fs, profile, dshHome, cwd, installAnchor, env
     }
     copyProfileModules(profile, copy)
     copyProfileLookup(profile, copy, scratch)
-    const loaded = appBoot.loadProfile('dsh', PROFILE, installAnchor, dirname(dirname(copy)))
-    const context = {
-      name: PROFILE, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor,
-      startedBundles: loaded.layers.map(layer => layer.packageName), cwd, home: dshHome,
-      overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
+    const load = () => {
+      const loaded = appBoot.loadProfile('dsh', PROFILE, installAnchor, dirname(dirname(copy)))
+      const context = {
+        name: PROFILE, dir: loaded.dir, patchPath: loaded.patchPath, installAnchor,
+        startedBundles: loaded.layers.map(layer => layer.packageName), cwd, home: dshHome,
+        overlayPaths: [], telemetryDisabledEnv: env.DSH_TELEMETRY_DISABLED,
+      }
+      return { loaded, rows: appBoot.composeEntries([appBoot.readProfilePatches('dsh', context, loaded)]) }
     }
-    return [...entries(appBoot.composeEntries([appBoot.readProfilePatches('dsh', context, loaded)]))]
-  } finally {
-    filesystem.rmSync(scratch, { recursive: true, force: true })
+    return { load, close }
+  } catch (error) {
+    close()
+    throw error
   }
+}
+
+function composeProfile(appBoot, options) {
+  const composition = openComposition(appBoot, options)
+  try { return [...entries(composition.load().rows)] }
+  finally { composition.close() }
 }
 
 function publicKeysValid(fs, fd, expected) {

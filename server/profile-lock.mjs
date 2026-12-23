@@ -2,7 +2,7 @@
 // No resolution runs here: the combined lock retains exact package resolutions from the
 // installed workspace and the verified image. DSH validates/installs it frozen and offline.
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { externalPluginsOf, externalReleaseOrder, pluginsOf, vendorRelease } from './profile-state.mjs'
 
@@ -77,4 +77,28 @@ export function mergeImageProfile({ source, target, build, base = pluginsOf(buil
   image.dsh.profile.bundles.push(...current.dsh.profile.bundles.filter(name => !image.dsh.profile.bundles.includes(name)))
   writeFileSync(join(target, 'package.json'), `${JSON.stringify(image, null, 2)}\n`)
   return lock
+}
+
+/**
+ * Give the added plugins' own folders and archives their full path in the lock. pnpm locks them
+ * relative to the profile, and the staged copy is a folder deeper, where those paths lead nowhere.
+ */
+export function anchorLocalPlugins(value, profile, key) {
+  if (typeof value === 'string') {
+    if (key === 'specifier') return value // It must keep matching package.json.
+    if (key === 'directory') return value.startsWith('../') ? resolve(profile, value) : value
+    return value.replace(/(^|[@(])(link|file):(\.\.\/[^()]*)/g, (_, before, kind, path) => `${before}${kind}:${resolve(profile, path)}`)
+  }
+  if (Array.isArray(value)) return value.map(entry => anchorLocalPlugins(entry, profile))
+  if (!value || typeof value !== 'object') return value
+  return Object.fromEntries(Object.entries(value).map(([name, entry]) =>
+    [anchorLocalPlugins(name, profile), anchorLocalPlugins(entry, profile, name)]))
+}
+
+/** The full path of each root dependency that is a folder (`link`) or an archive or folder copy (`file`) outside the profile. */
+export function localPlugins(lock) {
+  return Object.entries(lock.importers['.'].dependencies).flatMap(([name, { version }]) => {
+    const [, kind, path] = /^(link|file):(\/[^()]*)/.exec(version) ?? []
+    return kind ? [{ name, kind, path }] : []
+  })
 }
