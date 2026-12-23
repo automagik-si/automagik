@@ -2,7 +2,7 @@
 // or let a skipped check through without an explicit unchanged-area output from `changes`.
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -26,11 +26,16 @@ function areaOutputs(value: string) {
   return Object.fromEntries(AREAS.map((area) => [area, value]));
 }
 
-function runResult(event: string, needs: Needs | string) {
+// `pages`: what the stand-in `gh` prints for the run's jobs; null makes it fail.
+function runResult(event: string, needs: Needs | string, pages: unknown = null) {
   const dir = mkdtempSync(join(tmpdir(), 'ci-result-'));
   try {
     const summary = join(dir, 'summary');
     writeFileSync(summary, '');
+    writeFileSync(join(dir, 'pages'), typeof pages === 'string' ? pages : JSON.stringify(pages));
+    writeFileSync(join(dir, 'gh'), pages === null ? '#!/bin/sh\nexit 1\n'
+      : '#!/bin/sh\n[ "$*" = "api --paginate --slurp the-jobs" ] || exit 64\ncat "$RUNNER_TEMP/pages"\n');
+    chmodSync(join(dir, 'gh'), 0o755);
     const result = spawnSync('bash', ['-c', step.run], {
       cwd: REPO,
       encoding: 'utf8',
@@ -38,6 +43,8 @@ function runResult(event: string, needs: Needs | string) {
         ...process.env,
         EVENT: event,
         RESULTS: typeof needs === 'string' ? needs : JSON.stringify(needs),
+        PATH: `${dir}:${process.env.PATH}`,
+        RUN_JOBS: 'the-jobs',
         RUNNER_TEMP: dir,
         GITHUB_STEP_SUMMARY: summary,
       },
@@ -195,6 +202,65 @@ describe('the CI result job', () => {
       expect(result.summary).toContain(`| plugin | ${status} |`);
     });
   }
+
+  describe('a job GitHub never gave a machine (abandoned)', () => {
+    // As the API lists them: run 49586954350's Mac jobs, and a passed one.
+    const mac = (extra = {}) => ({
+      name: 'usagemeter (macos-latest)', conclusion: 'cancelled', runner_id: 0, steps: [], labels: ['macos-latest'], ...extra,
+    });
+    const passed = { name: 'usagemeter (ubuntu-24.04)', conclusion: 'success', runner_id: 7, steps: [{}], labels: ['ubuntu-24.04'] };
+    const self = { name: 'CI result', conclusion: null, runner_id: 9, steps: [{}], labels: ['ubuntu-24.04'] };
+    const needs = { changes: { result: 'success' }, usagemeter: { result: 'abandoned' } };
+    const run = (event: string, ...jobs: object[]) => runResult(event, needs, [{ jobs: [passed, self] }, { jobs }]);
+
+    test('may read the run\'s jobs, and nothing else', () => {
+      expect(aggregate.permissions).toEqual({ actions: 'read' });
+      expect(step.env.RUN_JOBS).toBe('repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100');
+      expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
+    });
+
+    for (const event of ['pull_request', 'push', 'schedule', 'workflow_dispatch', 'merge_group']) {
+      test(`a missing Mac is reported as not run on a pull request or push, and fails elsewhere (event: ${event})`, () => {
+        const result = run(event, mac());
+        const allowed = event === 'pull_request' || event === 'push';
+        expect(result.status).toBe(allowed ? 0 : 1);
+        if (!allowed) return void expect(result.stdout).toContain('usagemeter (abandoned)');
+        expect(result.stdout).toContain('::warning::Not run, GitHub had no Mac for it: usagemeter (macos-latest)');
+        expect(result.summary).toContain('| usagemeter (macos-latest) | not run: GitHub had no Mac for it |');
+      });
+    }
+
+    test.each([
+      ['its Linux leg failed', { ...passed, conclusion: 'failure' }],
+      ['a Mac leg ran and failed', mac({ conclusion: 'failure', runner_id: 5, steps: [{}] })],
+      ['a Mac leg was cancelled after it started', mac({ runner_id: 5, steps: [{}] })],
+      ['a Mac job without a machine failed', mac({ conclusion: 'failure' })],
+      ['a Mac job was cancelled on its machine', mac({ runner_id: 5 })],
+      ['a Mac job was cancelled after a step', mac({ steps: [{}] })],
+      ['a Linux job never got a machine', mac({ name: 'usagemeter (ubuntu-24.04)', labels: ['ubuntu-24.04'] })],
+      ['a job names no machine', mac({ labels: [] })],
+      ['a job timed out', { ...passed, conclusion: 'timed_out' }],
+      ['a job has no result', { ...passed, conclusion: null }],
+    ])('still fails beside a missing Mac when %s', (_, job: any) => {
+      const result = run('pull_request', mac({ name: 'missing one' }), job);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain(`::error::CI jobs did not pass: ${job.name}`);
+    });
+
+    test('still fails for another job\'s own failure', () => {
+      const result = runResult('pull_request', { ...needs, repo: { result: 'failure' } }, [{ jobs: [mac()] }]);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('repo (failure)');
+    });
+
+    test('fails when the run\'s jobs cannot be read or show none unfinished', () => {
+      for (const pages of [null, '', 'not json', [], [{}], [{ jobs: [passed, self] }]]) {
+        const result = runResult('pull_request', needs, pages);
+        expect(result.status).toBe(1);
+        expect(result.stdout).toContain('usagemeter (abandoned, and the run\'s jobs could not be read)');
+      }
+    });
+  });
 
   test('fails a prerequisite failure and a skipped dependent', () => {
     const result = runResult('pull_request', {

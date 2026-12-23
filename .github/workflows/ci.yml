@@ -2294,6 +2294,8 @@ jobs:
           fi
           case "${CHANGED}:${TESTS}" in
             true:success) echo "Pocket Link passed on Linux and macOS" ;;
+            # GitHub never gave a leg a machine. CI result checks that it was only the Mac one.
+            true:abandoned) echo "::warning::A Pocket Link leg never got a runner: CI result decides" ;;
             false:skipped) echo "Pocket Link unchanged: no macOS runner needed" ;;
             *) echo "::error::Pocket Link coverage missing (changed=${CHANGED}, tests=${TESTS})"; exit 1 ;;
           esac
@@ -3431,7 +3433,8 @@ jobs:
     # RFC 0029 (f): the ruleset requires this aggregate alongside pr-reviewer. It needs every
     # other job, so add new jobs here too (scripts/ci-result.test.ts fails until they are listed).
     # A pull request can skip an unchanged area, and a push an unchanged Mac-only one. Any other
-    # skip fails the check.
+    # skip fails the check. On those two events a macOS job GitHub never gave a machine is reported
+    # as not run instead of failing the check; the nightly run stays red for one.
     name: CI result
     needs: [changes, nodes, repo, landing, brand-font, id, privacy, herdr, scheduler, am, am-linked-native, herdr-macos-doctor,
             runner-vm, pocket, pocket-link, pocket-link-required, meter, usagemeter, dsh-sandbox,
@@ -3461,11 +3464,15 @@ jobs:
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 5
+    permissions:
+      actions: read # the run's own job list, to tell a missing Mac from a failure
     steps:
       - name: Every job passed
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+          RUN_JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100
           RESULTS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
@@ -3504,11 +3511,16 @@ jobs:
           report="${RUNNER_TEMP}/ci-result.md"
           printf '| job | result |\n| --- | --- |\n' > "${report}"
           bad=()
+          abandoned=()
           while IFS= read -r line; do
             job="${line%% *}"
             result="${line#* }"
             printf '| %s | %s |\n' "${job}" "${result}" >> "${report}"
             if [[ "${result}" == success ]]; then
+              continue
+            fi
+            if [[ "${result}" == abandoned && ( "${EVENT}" == pull_request || "${EVENT}" == push ) ]]; then
+              abandoned+=("${job}")
               continue
             fi
             if [[ "${result}" == skipped && -n "${job}" ]]; then
@@ -3522,6 +3534,31 @@ jobs:
             fi
             bad+=("${job} (${result})")
           done < "${results}"
+
+          # `abandoned`: GitHub gave up finding a runner. A matrix job gets one result for all its
+          # legs, so read the run's jobs: every one that did not pass must be a macOS job that never
+          # started. Anything else, or a list that can't be read, fails.
+          if (( ${#abandoned[@]} > 0 )); then
+            jobs="${RUNNER_TEMP}/ci-jobs.json"
+            verdict='.[].jobs[] | select(.name != "CI result")
+              | select(.conclusion != "success" and .conclusion != "skipped")
+              | . + {missing: (.conclusion == "cancelled" and .runner_id == 0 and .steps == []
+                  and (.labels | length > 0 and all(startswith("macos-"))))}
+              | "\(if .missing then "missing" else "bad" end) \(.name)"'
+            if gh api --paginate --slurp "${RUN_JOBS}" > "${jobs}" &&
+              lines="$(jq -er "${verdict}" "${jobs}")"; then
+              while IFS= read -r line; do
+                if [[ "${line}" == "missing "* ]]; then
+                  printf '| %s | not run: GitHub had no Mac for it |\n' "${line#missing }" >> "${report}"
+                  printf '::warning::Not run, GitHub had no Mac for it: %s\n' "${line#missing }"
+                else
+                  bad+=("${line#bad }")
+                fi
+              done <<< "${lines}"
+            else
+              bad+=("${abandoned[*]} (abandoned, and the run's jobs could not be read)")
+            fi
+          fi
 
           cat "${report}"
           if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
