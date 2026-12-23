@@ -1160,3 +1160,79 @@ test('aliases inside a row the upgrade drops do not stop it, and one in a row it
     })
   }
 })
+
+// The independent review of d10e82a7: a copy inside a value others take, a repeated anchor name, and
+// text on more than one line.
+const officeSource = `- id: owner-src\n  config:\n    row: &docRow { id: tool-office, name: '@deepseek-ai/dsh-tool-office' }\n`
+const groupTakes = `      - id: grp\n        name: 'cordis:group'\n        group: true\n        config: &grpList\n          - *docRow\n`
+for (const [name, rows, inGroup] of [
+  ['renamed', groupTakes, [{ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' }]],
+  ['dropped', groupTakes + documentRow, []],
+]) {
+  test(`a setting that takes a list whose own aliased row is ${name} keeps the old row`, () => {
+    const input = `${officeSource}${inStandard(rows)}- id: owner-out\n  config: { saved: *grpList }\n`
+    for (const [mode, options] of bothMerges) {
+      upgradeOnce(input, options, merged => {
+        assert.deepEqual(ownerRow(merged), ownerRow(input), mode)
+        assert.deepEqual(parse(merged)[0], parse(input)[0], mode)
+        assert.deepEqual(pluginIn(merged, 'preset-standard', 'grp').config, inGroup, mode)
+        assert.deepEqual(retiredIn(presetIn(merged, 'preset-standard')), [], mode)
+      })
+    }
+  })
+}
+
+test('a group an owner’s template gives keeps its meaning beside a later anchor of the same name', () => {
+  const input = `- id: owner-tpl
+  config:
+    on: &flag true
+    list: &grpList [{ id: tool-office, name: '@deepseek-ai/dsh-tool-office' }]
+    group: &myGroup { id: grp, name: 'cordis:group', group: *flag, config: *grpList }
+- id: owner-other
+  config: { off: &flag false }
+${inPreset(old, 'preset-ptc', block => edit(block, officeRow, '      - *myGroup\n'))}`
+  for (const [mode, options] of bothMerges) {
+    upgradeOnce(input, options, merged => {
+      assert.deepEqual(parse(merged).slice(0, 2), parse(input).slice(0, 2), mode)
+      assert.deepEqual(pluginIn(merged, 'preset-ptc', 'grp'), { id: 'grp', name: 'cordis:group', group: true,
+        config: [{ id: 'tool-document', name: '@deepseek-ai/dsh-tool-document' }] }, mode)
+    })
+  }
+})
+
+test('text on several lines taken from a dropped row fits wherever the alias stood', () => {
+  for (const [text, value] of [['|\n            two\n            lines\n', 'two\nlines\n'], ['|+\n            two\n            lines\n\n\n', 'two\nlines\n\n\n'],
+    ['|2\n             lead\n            two\n', ' lead\ntwo\n'], ['>-\n            one\n            line\n\n            next\n', 'one line\nnext'],
+    ['one\n            line\n\n            next\n', 'one line\nnext']]) {
+    for (const taken of ['        config: { note: *n }\n', '        config:\n          note: *n # keep\n', '        config:\n          note: *n\n          more: [*n, 1]\n']) {
+      const input = inStandard(`${officeRow}        config:\n          note: &n ${text}${documentRow}${taken}`)
+      assert.equal(pluginIn(input, 'preset-standard', 'tool-document').config.note, value)
+      for (const [mode, options] of bothMerges) {
+        upgradeOnce(input, options, merged => {
+          assert.deepEqual(pluginIn(merged, 'preset-standard', 'tool-document').config, pluginIn(input, 'preset-standard', 'tool-document').config, mode)
+          assert.equal(merged.includes('# keep'), taken.includes('# keep'), mode)
+          assert.deepEqual(retiredIn(presetIn(merged, 'preset-standard')), [], mode)
+        })
+      }
+    }
+  }
+})
+
+test('an outside alias to an anchored order stays, as the order does', () => {
+  const input = `${inPreset(old, 'preset-cordis', block => edit(block, '    order: 4\n', '    order: &ord 4\n'))}- id: owner-out\n  config: { at: *ord }\n`
+  for (const [, options] of bothMerges) upgradeOnce(input, options, merged => {
+    assert.ok(merged.includes('config: { at: *ord }'))
+    assert.equal(presetIn(merged, 'preset-cordis').order, 4)
+  })
+})
+
+test('a row written out with an alias as a key in it fits where its alias stood', () => {
+  const input = `- id: owner-src\n  config: { key: &k other }\n${inStandard(`      - &row\n        id: tool-office\n${office}        config:\n          *k : 1\n${
+    custom('\n          deep:\n            - row: *row')}`)}`
+  for (const text of [input, input.replaceAll('\n', '\r\n')]) for (const [mode, options] of bothMerges) {
+    upgradeOnce(text, options, merged => {
+      assert.deepEqual(customOf(merged), customOf(text), mode)
+      assert.deepEqual(pluginIn(merged, 'preset-standard', 'tool-document').config, { other: 1 }, mode)
+    })
+  }
+})

@@ -49,8 +49,7 @@ export function parsePatch(yaml, text, { allowOpaque = false, keepSourceTokens =
 }
 
 // `aliased` holds every node an owner alias names: a value other rows take theirs from.
-function patchNodes(yaml, document, aliased = new Set()) {
-  const resolve = node => yaml.isAlias(node) ? node.resolve(document) : node
+function patchNodes(yaml, document, aliased = new Set(), resolve = node => yaml.isAlias(node) ? node.resolve(document) : node) {
   const getNode = (node, key) => {
     const row = resolve(node)
     return yaml.isMap(row) ? resolve(row.get(key, true)) : undefined
@@ -417,35 +416,46 @@ function detachPresets(yaml, user, shippedPresets) {
   yaml.visit(patch, { Alias: (_, alias) => { targets.set(alias, alias.resolve(patch)) } })
   if (targets.size === 0) return undefined
   const aliased = new Set(targets.values())
-  const nodes = patchNodes(yaml, patch, aliased)
+  // Read by what each alias named in the owner's text: beside a copy, its name can stand for another.
+  const nodes = patchNodes(yaml, patch, aliased, node => yaml.isAlias(node) ? targets.get(node) : node)
   const { get, getNode } = nodes
   const ids = new Set(shippedPresets.keys())
   const presets = profilePresets(yaml, patch, nodes, ids)
   const plan = planUpgrade(yaml, nodes, presets, shippedPresets)
 
-  // The values the upgrade changes, wherever they stand.
-  const touched = new Set()
-  const touch = node => { if (node) touched.add(node) }
-  for (const preset of presets) {
-    const config = get(preset, 'config')
-    const plugins = presetPlugins(yaml, nodes, config)
-    const names = new Set(plugins.map(({ row }) => get(row, 'name')))
-    for (const { row } of plugins) {
-      const name = get(row, 'name')
-      const retired = plan.retired.get(name)
-      if (!retired && ![...ADAPTERS.keys()].some(id => name === `@deepseek-ai/dsh-${id}`)) continue
-      touch(row)
-      touch(getNode(row, 'name'))
-      if (!retired) continue
-      touch(getNode(row, 'id'))
-      // A dropped row takes every anchor in it along.
-      if (names.has(retired.next)) yaml.visit(row, { Node: (_, node) => touch(node) })
+  // The values the upgrade changes in these presets, wherever they stand, and the rows it drops.
+  const changesIn = presets => {
+    const changed = new Set()
+    const leaving = new Set()
+    const change = node => { if (node) changed.add(node) }
+    for (const preset of presets) {
+      const config = get(preset, 'config')
+      const plugins = presetPlugins(yaml, nodes, config)
+      const names = new Set(plugins.map(({ row }) => get(row, 'name')))
+      for (const { row } of plugins) {
+        const name = get(row, 'name')
+        const retired = plan.retired.get(name)
+        if (!retired && ![...ADAPTERS.keys()].some(id => name === `@deepseek-ai/dsh-${id}`)) continue
+        change(row)
+        change(getNode(row, 'name'))
+        if (!retired) continue
+        change(getNode(row, 'id'))
+        // A dropped row takes every anchor in it along.
+        if (!names.has(retired.next)) continue
+        leaving.add(row)
+        yaml.visit(row, { Node: (_, node) => change(node) })
+      }
+      const old = OLD_PRESETS.get(get(preset, 'id'))
+      if (!plan.pending || !yaml.isMap(config)) continue
+      // An order or a list with an anchor is the owner's: the upgrade leaves it.
+      const order = getNode(config, 'order')
+      if (old.order !== undefined && get(config, 'order') === old.order && !aliased.has(order)) change(order)
+      const list = getNode(config, 'plugins')
+      if (old.added && !aliased.has(list)) change(list)
     }
-    const old = OLD_PRESETS.get(get(preset, 'id'))
-    if (!plan.pending || !yaml.isMap(config)) continue
-    if (old.order !== undefined && get(config, 'order') === old.order) touch(getNode(config, 'order'))
-    if (old.added) touch(getNode(config, 'plugins'))
+    return { changed, leaving }
   }
+  const touched = changesIn(presets).changed
   if (touched.size === 0) return undefined
 
   const some = (root, test) => {
@@ -550,15 +560,8 @@ function detachPresets(yaml, user, shippedPresets) {
   }
 
   // The second kind: what the upgrade changes in the presets' own text, for whoever else takes it.
-  const changing = new Set()
-  // A row the upgrade drops from its preset takes along the aliases in it that name a part of it.
-  const leaving = new Set()
-  for (const preset of inPlace) {
-    yaml.visit(preset, { Node: (_, node) => { if (touched.has(node)) changing.add(node) } })
-    const rows = presetPlugins(yaml, nodes, get(preset, 'config')).map(({ row }) => row)
-    const names = new Set(rows.map(row => get(row, 'name')))
-    for (const row of rows) if (names.has(plan.retired.get(get(row, 'name'))?.next)) leaving.add(row)
-  }
+  // A row it drops takes along the aliases in it that name a part of it.
+  const { changed: changing, leaving } = changesIn(inPlace)
   yaml.visit(patch, {
     Alias: (_, alias, path) => {
       const target = targets.get(alias)
@@ -643,22 +646,25 @@ function patchSource(yaml, patch, text) {
     insert(offset, prefix + indentLines(body, indent))
   }
 
-  // One line in place of an alias: flow style, which also quotes multi-line strings, and no comments.
+  // Flow style in place of an alias, with every line break in a string escaped, and no comments.
   function writeAt(token, node) {
     yaml.visit(node, {
       Node: (_, part) => {
         delete part.comment
         delete part.commentBefore
+        delete part.spaceBefore
+        if (yaml.isScalar(part) && (part.type?.startsWith('BLOCK_') || String(part.value).includes('\n'))) part.type = 'QUOTE_DOUBLE'
       },
     })
     fragment.contents = node
     const body = fragment.toString({
       directives: false, verifyAliasOrder: false, lineWidth: 0, collectionStyle: 'flow', flowCollectionPadding: false,
-    })
-    // A long or multi-line value takes more lines: each goes deeper than the innermost row or key on
-    // the line the alias is on.
+      doubleQuotedMinMultiLineLength: Infinity,
+    }).trimEnd()
+    // An alias as a key still starts a new line: it goes deeper than the innermost row or key on the
+    // line the value is written on.
     const indent = ' '.repeat(/^[ \t]*(?:- +)*/.exec(text.slice(startLine(token.offset)))[0].length + 2)
-    replace(token.offset, token.offset + token.source.length, body.trimEnd().replaceAll('\n', newline + indent))
+    replace(token.offset, token.offset + token.source.length, body.replaceAll('\n', newline + indent))
   }
 
   function appendFlow(token, body, count) {
