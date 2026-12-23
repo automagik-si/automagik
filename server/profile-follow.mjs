@@ -8,7 +8,7 @@ import { isDeepStrictEqual } from 'node:util'
 import * as yaml from 'yaml'
 import { hasReadScopeAdapters, mergePatch, replaceProfilePatch } from '../apps/desktop/src/profile-patch.mjs'
 import { pinStore, profileDirOf, PROFILE, safeDshLine, seedProfile, workspaceFileStat } from './lib.mjs'
-import { ADAPTER, basePlugins, externalPluginsOf, externalReleaseOrder, FOLLOW_STATUS, installedPlugins,
+import { ADAPTER, basePlugins, externalPluginsOf, externalReleaseOrder, FOLLOW_INSTALL_LOG, FOLLOW_STATUS, installedPlugins,
   isPreVaultImage, LEGACY_PLUGINS, markSeed, ownership, packageHash, pluginsOf, profileState, compareRelease,
   signedProfileReason, validBuild, vendorRelease, withoutExternalPlugins, writeJson, readJson } from './profile-state.mjs'
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
@@ -61,16 +61,32 @@ function patchRows(dir) {
 }
 
 /**
+ * A row without the one value of the 0.2.2 images' presets that the merge leaves in place: `applyPatch: false`
+ * on `tool-fs`, where newer images set nothing. What is equal to it is no choice of the owner's.
+ */
+function withoutOldValue(id, keys, shipped) {
+  if (!/^preset-(?:standard|ptc|cordis)$/.test(id) || !Array.isArray(keys.config?.plugins)) return keys
+  const isFs = plugin => plugin?.id === 'tool-fs'
+  if (shipped.config?.plugins?.find(isFs)?.config !== undefined) return keys
+  const plugins = keys.config.plugins.map(plugin => {
+    if (!isFs(plugin) || !isDeepStrictEqual(plugin.config, { applyPatch: false })) return plugin
+    const { config, ...rest } = plugin
+    return rest
+  })
+  return { ...keys, config: { ...keys.config, plugins } }
+}
+
+/**
  * The image's rows this profile holds with other settings. Older images left no record of what
  * they shipped, so an old image's value and an owner's cannot always be told apart: the merge
- * keeps both, and both are named.
+ * keeps both, and both are named, except the one known to be an old image's.
  */
 function keptImageRows(source, profile) {
   try {
     const mine = patchRows(profile)
     return [...patchRows(source)].filter(([id, { name, ...keys }]) => {
       const { name: ownName = name, ...ownKeys } = mine.get(id) ?? {}
-      return !isDeepStrictEqual(ownKeys, keys) || (name !== undefined && ownName !== name)
+      return !isDeepStrictEqual(withoutOldValue(id, ownKeys, keys), keys) || (name !== undefined && ownName !== name)
     }).map(([id]) => id)
   } catch { return undefined }
 }
@@ -85,20 +101,35 @@ class Rollback extends Error {
 
 const INSTALL_LOG = 'install.log'
 const LOG_TAIL = 64 * 1024
+// A path from the root, the home folder or above the working folder: they name the owner's folders.
+const PATH = String.raw`(?:~|\.\.(?:/\.\.)*)?/(?!/)`
+const QUOTED_PATH = new RegExp(`(["'\`])${PATH}.*?\\1`, 'g')
+const BARE_PATH = new RegExp(`(?<![\\w.~/<>@%+-])${PATH}[^\\s"'\`]+`, 'g')
 
-/** Name an install's failure from its output, and keep that output, redacted, with the backup. */
-function installFailure(error, staging, backup) {
+/**
+ * One line of installer output that may be kept. Signed URLs name their secrets in too many ways, so a
+ * query goes whole. `known` are paths to remove as they are: with a space in one, a pattern loses its end.
+ */
+function safeInstallLine(line, known) {
+  let safe = line.replace(/([?#])[^\s"'<>=?#]*=[^\s"'<>]*/g, '$1<redacted>').replace(/file:\/\/(?=\/)/gi, 'file:')
+  for (const path of known) safe = safe.replaceAll(path, '<path>')
+  return safeDshLine(safe.replace(QUOTED_PATH, '$1<path>$1').replace(BARE_PATH, '<path>'))
+}
+
+/** Name an install's failure from its output, and keep that output, redacted: one file, the last attempt's. */
+function installFailure(error, staging, dshHome, paths) {
   let log = ''
   try {
     log = readFileSync(join(staging, INSTALL_LOG), 'utf8')
     // Cut at a line: redaction does not know half a token.
     if (log.length > LOG_TAIL) log = log.slice(log.indexOf('\n', log.length - LOG_TAIL) + 1 || log.length)
-    writeFileSync(join(backup, INSTALL_LOG), `${log.split('\n').map(safeDshLine).join('\n')}\n`, { mode: 0o600 })
+    const safe = log.split('\n').map(line => safeInstallLine(line, paths)).join('\n')
+    writeFileSync(join(dshHome, FOLLOW_INSTALL_LOG), `${safe}\n`, { mode: 0o600, flag: 'wx' })
   } catch { /* The code below still names what it can. */ }
   if (error instanceof Rollback) return error
   const refused = [...log.matchAll(/ allow-version (\S+) --dsh-version /g)].map(match => match[1])
   if (refused.length) return new Rollback('plugin-refused', { items: refused })
-  const detail = /\b(?:ENOSPC|EDQUOT|ERR_PNPM_[A-Z0-9_]+)\b/.exec(log)?.[0]
+  const detail = /\b(?:ENOSPC|EDQUOT)\b/.exec(error?.code)?.[0] ?? /\b(?:ENOSPC|EDQUOT|ERR_PNPM_[A-Z0-9_]+)\b/.exec(log)?.[0]
   if (detail === 'ENOSPC' || detail === 'EDQUOT') return new Rollback('disk-full', { detail })
   if (detail?.startsWith('ERR_PNPM_NO_OFFLINE_')) return new Rollback('plugin-not-cached', { detail })
   return new Rollback(error?.code === 'ETIMEDOUT' ? 'install-timeout' : 'install-failed', { detail })
@@ -110,11 +141,15 @@ function rollbackFrom(error, stage) {
   return new Rollback(stage, { detail: error?.code })
 }
 
-/** An update a kill stopped leaves its staged copy. The caller holds the volume's lock, so no other start uses it. */
+const STAGED = '.image-update-'
+const discard = path => { try { rmSync(path, { recursive: true, force: true }) } catch { /* Tried again next start. */ } }
+
+/** An update a kill stopped leaves its staged copies. The caller holds the volume's lock, so no other start uses them. */
 function clearStaged(dshHome) {
-  for (const entry of readdirSync(dshHome, { withFileTypes: true })) {
-    if (entry.isDirectory() && /^\.image-update-[A-Za-z0-9]{6}$/.test(entry.name)) {
-      try { rmSync(join(dshHome, entry.name), { recursive: true, force: true }) } catch { /* Tried again next start. */ }
+  for (const dir of [dshHome, join(dshHome, 'backups')]) {
+    if (!existsSync(dir)) continue
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory() && /^\.image-update-[A-Za-z0-9]{6}$/.test(entry.name)) discard(join(dir, entry.name))
     }
   }
 }
@@ -218,13 +253,13 @@ async function record({ dshHome, target, source, build, result, check, rollback 
 /** Recover the directory-swap window before first-start seeding can mistake it for no profile. */
 function recoverSwap(target, source, names) {
   const previous = `${target}.image-previous`
-  if (!existsSync(previous)) return false
+  if (!existsSync(previous)) return
   if (!ownership(previous, source, { updateStore: updateStoreOf(target) }).managed) throw new Error('Unsupported previous image profile')
-  if (!existsSync(target)) { renameSync(previous, target); return true }
+  if (!existsSync(target)) return renameSync(previous, target)
   // A completed swap already has the new marker and coherent installed versions. An owner
   // edit afterwards wins: never replace it with the previous image's directory.
   const current = ownership(target, source)
-  if (!current.managed) return false
+  if (!current.managed) return
   // Recovery needs the recorded base, even when reporting can use a fallback inventory.
   const dependencies = current.imagePackage.dependencies ?? {}
   const base = basePlugins(current).filter(name => Object.hasOwn(dependencies, name))
@@ -232,7 +267,6 @@ function recoverSwap(target, source, names) {
   if (!LEGACY_PLUGINS.every(name => base.includes(name)) ||
       !base.every(name => plugins[name] === current.release)) throw new Error('Incomplete image profile swap')
   rmSync(previous, { recursive: true, force: true })
-  return false
 }
 
 export function followImage(options) {
@@ -250,7 +284,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   clearStaged(dshHome)
   if (updateRecovery(target) === 'recover') return done('self-update-unfinished')
   const names = pluginsOf(build)
-  const recovered = recoverSwap(target, source, names)
+  recoverSwap(target, source, names)
   if (!existsSync(target)) {
     if (!validBuild(build)) throw new Error('Invalid image metadata for first seed')
     const seeded = await seedProfile({ dshHome, source, release: build.automagik })
@@ -268,7 +302,6 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     try { markSeed(target, own.release, own.packageSha256); own = ownership(target, source) }
     catch (error) { return rolledBack(error, 'inputs-failed') }
   }
-  if (recovered) return rolledBack(undefined, 'interrupted')
   if (!own.managed) return done(own.reason)
   if (!validBuild(build)) return done('invalid-image-metadata')
   const plugins = installedPlugins(target, names)
@@ -316,9 +349,10 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     return done('update-required')
   }
 
-  let staging, stage = 'copy-failed'
+  let staging, saving, saved, stage = 'copy-failed'
   const previous = `${target}.image-previous`
   try {
+    discard(join(dshHome, FOLLOW_INSTALL_LOG))
     const listing = profileListing(target)
     const inputs = ['cordis.patch.yml', 'pnpm-lock.yaml'].map(name => [name, inputHash(target, name)])
     const extras = Object.keys(readJson(join(target, 'package.json')).dependencies)
@@ -326,14 +360,15 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     const addedVersions = Object.fromEntries(extras.map(name => [name, readJson(join(target, 'node_modules', name, 'package.json'))?.version]))
     const absent = extras.filter(name => typeof addedVersions[name] !== 'string')
     if (absent.length) throw new Rollback('added-plugin-missing', { items: absent })
-    const stamp = `${now().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
-    const backup = join(dshHome, 'backups', stamp)
-    mkdirSync(dirname(backup), { recursive: true, mode: 0o700 })
-    mkdirSync(backup, { mode: 0o700 })
+    // The backup takes its own name only when the live profile is about to move: a failed or
+    // stopped attempt changes nothing, so it leaves none.
+    const backups = join(dshHome, 'backups')
+    mkdirSync(backups, { recursive: true, mode: 0o700 })
+    saving = mkdtempSync(join(backups, STAGED))
     requireProfileDirectory(target)
-    await cp(target, join(backup, PROFILE), { recursive: true, verbatimSymlinks: true })
-    writeJson(join(backup, 'update.json'), { version: 1, from: own.signed ?? own.release, to: build.automagik })
-    staging = mkdtempSync(join(dshHome, '.image-update-'))
+    await cp(target, join(saving, PROFILE), { recursive: true, verbatimSymlinks: true })
+    writeJson(join(saving, 'update.json'), { version: 1, from: own.signed ?? own.release, to: build.automagik })
+    staging = mkdtempSync(join(dshHome, STAGED))
     const profile = profileDirOf(staging)
     mkdirSync(dirname(profile), { recursive: true })
     requireProfileDirectory(target)
@@ -370,35 +405,37 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       if (stale.length || (readScope && !hasReadScopeAdapters(profile))) throw new Rollback('install-incomplete', { items: stale })
       const changed = extras.filter(name => versionOf(name) !== addedVersions[name])
       if (changed.length) throw new Rollback('added-plugin-changed', { items: changed })
-    } catch (error) { throw installFailure(error, staging, backup) }
+    } catch (error) { throw installFailure(error, staging, dshHome, local.map(({ path }) => path)) }
     stage = 'update-failed'
     // pnpm links a plugin folder relative to where the staged profile is now, not where it will be.
     for (const { name, path } of local.filter(({ kind }) => kind === 'link')) {
       rmSync(join(profile, 'node_modules', name))
       symlinkSync(path, join(profile, 'node_modules', name))
     }
-    // Bots on a preset with a missing tool would fail on their first message: keep the old profile.
-    const found = check && await inspect(check, profile)
-    if (found?.unloadable) throw new Rollback('profile-unloadable')
-    if (found?.brokenPresets.length) {
-      throw new Rollback('preset-tool-missing', { items: found.brokenPresets.flatMap(({ preset, tools }) => tools.map(tool => `${preset}: ${tool}`)) })
-    }
+    // DSH would not start on a profile it cannot read. A preset with a missing tool costs only the Bots
+    // on it, while the old profile on this image may cost every Bot: that one goes ahead, and is reported.
+    if (check && (await inspect(check, profile))?.unloadable) throw new Rollback('profile-unloadable')
     // Keep the materialized inputs on the data volume for subsequent plugin installs; the
     // previous image's are only in the backup.
     pruneImageArchives(profile, previousFiles)
     markSeed(profile, build.automagik, undefined, withoutExternalPlugins(readJson(join(source, 'package.json'))))
     if (inputHash(target, 'package.json') !== own.packageSha256) return done('owner-managed')
     if (inputs.some(([name, hash]) => inputHash(target, name) !== hash) || profileListing(target) !== listing) throw new Rollback('profile-changed')
+    const stamp = `${now().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 8)}`
+    renameSync(saving, join(backups, stamp))
+    saved = join(backups, stamp)
     renameSync(target, previous)
     try { renameSync(profile, target) }
     catch (error) { renameSync(previous, target); throw error }
+    saved = undefined
     // Backup is already complete; failure to remove this extra copy is recoverable next start.
     try { rmSync(previous, { recursive: true, force: true }) } catch {}
   } catch (error) {
     if (!existsSync(target) && existsSync(previous)) renameSync(previous, target)
     return await rolledBack(error, stage)
   } finally {
-    if (staging) try { rmSync(staging, { recursive: true, force: true }) } catch {}
+    // With no live profile, not even the old one back, the backup stays.
+    for (const copy of [staging, saving, existsSync(target) && saved]) if (copy) discard(copy)
   }
   return done('updated')
 }

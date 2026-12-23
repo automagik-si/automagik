@@ -87,7 +87,8 @@ export function anchorLocalPlugins(value, profile, key) {
   if (typeof value === 'string') {
     if (key === 'specifier') return value // It must keep matching package.json.
     if (key === 'directory') return value.startsWith('../') ? resolve(profile, value) : value
-    return value.replace(/(^|[@(])(link|file):(\.\.\/[^()]*)/g, (_, before, kind, path) => `${before}${kind}:${resolve(profile, path)}`)
+    // Only the way up changes. Where the path ends does not matter, and parentheses do not tell.
+    return value.replace(/(^|[@(])(link|file):((?:\.\.\/)+)/g, (_, before, kind, up) => `${before}${kind}:${join(profile, up)}`)
   }
   if (Array.isArray(value)) return value.map(entry => anchorLocalPlugins(entry, profile))
   if (!value || typeof value !== 'object') return value
@@ -95,10 +96,13 @@ export function anchorLocalPlugins(value, profile, key) {
     [anchorLocalPlugins(name, profile), anchorLocalPlugins(entry, profile, name)]))
 }
 
+// What pnpm writes after a path: a patch, a hash, or the peers it was resolved with.
+const PEERS = /\((?:patch_hash=|[0-9a-f]{32}\)|(?:@[^()@/]+\/)?[^()@/\s]+@).*$/
+
 /** The full path of each root dependency that is a folder (`link`) or an archive or folder copy (`file`) outside the profile. */
 export function localPlugins(lock) {
   return Object.entries(lock.importers['.'].dependencies).flatMap(([name, { version }]) => {
-    const [, kind, path] = /^(link|file):(\/[^()]*)/.exec(version) ?? []
-    return kind ? [{ name, kind, path }] : []
+    const [, kind, path] = /^(link|file):(\/.*)/.exec(version) ?? []
+    return kind ? [{ name, kind, path: kind === 'link' ? path : path.replace(PEERS, '') }] : []
   })
 }

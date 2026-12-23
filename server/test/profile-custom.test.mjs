@@ -1,17 +1,17 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { chmodSync, cpSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { healthReport } from '../healthcheck.mjs'
 import { checkProfile, ProfileUnloadable } from '../profile-check.mjs'
 import { installOffline } from '../profile-follow.mjs'
-import { anchorLocalPlugins, readLock } from '../profile-lock.mjs'
+import { anchorLocalPlugins, localPlugins, readLock } from '../profile-lock.mjs'
 import { reportLines, rollbackCodes } from '../profile-report.mjs'
 import { FOLLOW_STATUS, packageHash } from '../profile-state.mjs'
 import { PLUGINS } from '../plugin-payload.mjs'
-import { addPlugin, CUSTOM_ROWS, customServer, HOSTED, installAnchor, installs, json, loadAppBoot, LOCAL, live, OLD_DSH,
-  OWNER_PRESET, RELEASE, skip, start, upgraded, write } from './fixtures/custom-profile.mjs'
+import { addPlugin, CUSTOM_ROWS, customServer, HOSTED, installAnchor, installs, json, linkPlugin, loadAppBoot, LOCAL, live, OLD_DSH,
+  OWNER_PRESET, pluginFolder, presetRegistry, RELEASE, skip, start, upgraded, write } from './fixtures/custom-profile.mjs'
 
 const files = ['package.json', 'pnpm-lock.yaml', 'cordis.patch.yml', 'automagik-server-profile']
 const bytes = profile => files.map(name => readFileSync(join(profile, name), 'utf8'))
@@ -33,40 +33,79 @@ test('a profile with the 0.2.2 presets moves to the image\'s and can start, with
   assert.doesNotMatch(patchOf(f), /dsh-tool-(office|executor-ptc)/)
   assert.match(patchOf(f), /dsh-tool-document[^]*dsh-tool-registry-ptc/)
   assert.ok(patchOf(f).includes(CUSTOM_ROWS))
-  // What is left of 0.2.2 in them is its `applyPatch: false`: kept, so named.
-  assert.deepEqual(report.keptRows, ['preset-standard', 'preset-ptc', 'preset-cordis'])
+  // What is left of 0.2.2 in them is the `applyPatch: false` its images shipped: no choice of the owner's.
+  assert.match(patchOf(f), /read-scope-files'\n +config:\n(?: +#.*\n)? +applyPatch: false/)
+  assert.deepEqual(report.keptRows, [])
 })
 
-test("an owner's preset that names a tool this DSH lacks refuses the update and says which one", { skip }, async t => {
-  const f = await customServer(t, { patch: live + OWNER_PRESET }), before = bytes(f.target)
-  for (const attempt of ['first', 'second']) {
-    const refused = await start(f)
-    assert.equal(refused.result, 'update-rolled-back', `${attempt} start`)
-    assert.deepEqual(bytes(f.target), before)
-    const { result, rollback } = status(f)
-    assert.equal(result, 'update-rolled-back')
-    assert.equal(rollback.code, 'preset-tool-missing')
-    assert.deepEqual(rollback.items, ['preset-team: @deepseek-ai/dsh-tool-office'])
-    assert.ok(rollback.reason.length > 20 && rollback.step.length > 20)
-    assert.deepEqual(leftovers(f), [])
-    // The refused profile is still the old one, so this DSH loads none of the Automagik plugins that are on.
-    const on = json(join(f.target, 'package.json')).dsh.profile.bundles.filter(name => PLUGINS.includes(name))
-    assert.ok(on.includes('@automagik/bots-dsh'))
-    assert.equal(status(f).whole, false)
-    assert.deepEqual(on.filter(name => !status(f).skippedPlugins.some(plugin => plugin.name === name)), [])
+test('an owner who set the same key, or anything else in a 0.2.2 preset, is still reported', { skip }, async t => {
+  const [head, ...rest] = live.split(/(?=^- id: preset-)/m)
+  const edit = (id, from, to) => {
+    const at = rest.findIndex(row => row.startsWith(`- id: ${id}\n`))
+    assert.ok(rest[at].includes(from), id)
+    rest[at] = rest[at].replace(from, to)
   }
-  const report = await health(f)
-  assert.equal(report.healthy, false)
-  assert.equal(report.reason, 'update-rolled-back')
-  assert.equal(report.update.rollback.code, 'preset-tool-missing')
-
-  // The updater cannot bring the old DSH back. The previous image can, on the volume as the refusal left it.
-  assert.equal((await start(f, f.old, { check: whole })).result, 'matching-image')
-  assert.equal((await health(f, f.old)).healthy, true)
-
-  write(join(f.target, 'cordis.patch.yml'), live + OWNER_PRESET.replaceAll('tool-office', 'tool-document'))
+  edit('preset-standard', 'applyPatch: false', 'applyPatch: true')
+  edit('preset-ptc', 'applyPatch: false', 'applyPatch: false\n          maxBytes: 7')
+  const f = await customServer(t, { patch: [head, ...rest].join('') })
   assert.equal((await start(f)).result, 'updated')
-  assert.equal(status(f).rollback, undefined)
+  assert.match(patchOf(f), /applyPatch: true/)
+  assert.deepEqual(status(f).keptRows, ['preset-standard', 'preset-ptc'])
+})
+
+const office = '@deepseek-ai/dsh-tool-office'
+const ownPreset = (id, plugins) => `- insert:\n    - id: preset-${id}\n      name: '@deepseek-ai/dsh-agent-preset'\n      config:\n        id: ${id}\n        plugins: ${plugins}\n`
+const leftover = ownPreset('old', "[ { id: tool-gone, name: '@example/never-installed' } ]")
+for (const [name, rows, brokenPresets] of [
+  ['a leftover preset that names a package never installed', leftover, [['preset-old', ['@example/never-installed']]]],
+  ["an owner's copy of a preset that names a tool this DSH dropped", OWNER_PRESET, [['preset-team', [office]]]],
+  ['a preset that takes its broken tools from another by a YAML alias',
+    OWNER_PRESET.replace('plugins:', 'plugins: &tools') + ownPreset('second', '*tools'), [['preset-team', [office]], ['preset-second', [office]]]],
+]) test(`${name} does not hold the update back, and is reported`, { skip }, async t => {
+  const f = await customServer(t, { patch: live + rows, releaseDsh: '>=0.2.2-rc.2' })
+  for (const expected of ['updated', 'matching-image']) {
+    assert.equal((await start(f)).result, expected)
+    const now = status(f)
+    assert.equal(now.whole, false)
+    assert.deepEqual(now.brokenPresets.map(({ preset, tools }) => [preset, tools]), brokenPresets)
+    for (const { step } of now.brokenPresets) assert.match(step, /cordis\.patch\.yml.*restart/)
+    // Every plugin is on, and so is every other preset: the four of the image's are among them.
+    assert.deepEqual(now.skippedPlugins, [])
+    assert.equal(now.defaultPresetBroken, false)
+    assert.equal(now.rollback, undefined)
+    // Nothing of the owner's is rewritten or switched off for them.
+    assert.ok(patchOf(f).endsWith(CUSTOM_ROWS + rows), patchOf(f).slice(-900))
+    const report = await health(f)
+    assert.equal(report.healthy, true)
+    assert.equal(report.update.result, expected)
+    assert.deepEqual(report.update.brokenPresets, now.brokenPresets)
+  }
+  assert.deepEqual(leftovers(f), [])
+  write(join(f.target, 'cordis.patch.yml'), upgraded)
+  await start(f)
+  assert.deepEqual([status(f).whole, status(f).brokenPresets], [true, []], 'and the correction shows on the next start')
+})
+
+test("DSH's own registry refuses only the preset whose tool is missing", { skip }, async t => {
+  const f = await customServer(t), presets = await presetRegistry(join(f.dir, 'registry'))
+  assert.deepEqual(await presets.list(), [
+    { id: 'broken', broken: 'tool (@example/never-installed): never started' }, { id: 'whole' }])
+  assert.equal((await presets.retain('whole')).mount.presetId, 'whole')
+  await assert.rejects(presets.retain('broken'), { code: 'agent-preset/invalid' })
+})
+
+for (const [name, config, broken] of [
+  ['set in the profile', 'default: team', true],
+  ['picked in the settings', 'default: standard\n    selectedDefault: team', true],
+  ['picked in the settings, over a broken one', 'default: team\n    selectedDefault: standard', false],
+  ['that an expression decides', 'default: !!js process.env.PRESET', null],
+]) test(`the default preset, which the main Bot uses unless its chat has another, is told apart: ${name}`, { skip }, async t => {
+  const f = await customServer(t, { patch: `${live}${OWNER_PRESET}- id: agent-preset-registry\n  config:\n    ${config}\n` })
+  const { result, report } = await start(f)
+  assert.equal(result, 'updated')
+  assert.equal(status(f).defaultPresetBroken, broken)
+  assert.equal((await health(f)).update.defaultPresetBroken, broken)
+  assert.equal(reportLines(report).filter(line => /main Bot/.test(line)).length, broken ? 1 : 0)
 })
 
 test('a server an older image already updated with a broken preset says so on its next start', { skip }, async t => {
@@ -75,7 +114,7 @@ test('a server an older image already updated with a broken preset says so on it
   assert.equal(Object.hasOwn(status(f), 'whole'), false)
   assert.equal((await start(f)).result, 'matching-image')
   assert.equal(status(f).whole, false)
-  assert.deepEqual(status(f).brokenPresets, [{ preset: 'preset-team', tools: ['@deepseek-ai/dsh-tool-office'] }])
+  assert.deepEqual(status(f).brokenPresets.map(({ preset, tools }) => [preset, tools]), [['preset-team', [office]]])
 })
 
 // Fault 2.
@@ -131,6 +170,20 @@ test('a profile the new DSH cannot read at all is refused', async t => {
   assert.equal(status(f).rollback.code, 'profile-unloadable')
   assert.equal(status(f).whole, false)
   assert.doesNotMatch(JSON.stringify(status(f)), /private detail/)
+  const report = await health(f)
+  assert.deepEqual([report.healthy, report.reason, report.update.rollback.code], [false, 'update-rolled-back', 'profile-unloadable'])
+  // The updater cannot bring the old DSH back. The previous image can, on the volume as the refusal left it.
+  assert.equal((await start(f, f.old, { check: whole })).result, 'matching-image')
+  assert.equal((await health(f, f.old)).healthy, true)
+})
+
+test('after a refusal across DSH versions, the status names every Automagik plugin that is off', { skip }, async t => {
+  const f = await customServer(t)
+  assert.equal((await start(f, f.next, { install: failing('no\n')(t, f) })).result, 'update-rolled-back')
+  const on = json(join(f.target, 'package.json')).dsh.profile.bundles.filter(name => PLUGINS.includes(name))
+  assert.ok(on.includes('@automagik/bots-dsh'))
+  assert.equal(status(f).whole, false)
+  assert.deepEqual(on.filter(name => !status(f).skippedPlugins.some(plugin => plugin.name === name)), [])
 })
 
 // Fault 3. DSH locks a local plugin by a path relative to the profile; the staged copy is a folder deeper.
@@ -159,6 +212,33 @@ test('an added plugin from a local archive survives the update; without its arch
   assert.deepEqual(lock.packages[`${name}@file:${archive}`].resolution, { tarball: `file:${archive}`, integrity: 'sha512-EXTRA' })
   assert.deepEqual(lock.packages[`${RELEASE}@https://releases.example.invalid/release-dsh-1.2.3.tgz`],
     before.packages[`${RELEASE}@https://releases.example.invalid/release-dsh-1.2.3.tgz`])
+})
+
+// As pnpm 10.34.6 locked these folders and archives.
+test('a path with parentheses is a path: in a folder, an archive and a peer', async t => {
+  const f = await customServer(t), workspace = join(f.dir, 'data', 'workspace'), folder = join(workspace, '(mine)', 'Plugins (old)', 'local-dsh')
+  const name = '@example/archive-dsh', archive = join(workspace, 'archive (2).tgz')
+  pluginFolder(folder, LOCAL, '1.0.0', '*')
+  linkPlugin(f.target, LOCAL, folder)
+  addPlugin(f.target, name, { version: '1.0.0', spec: 'file:../../../workspace/archive (2).tgz', dsh: '*' })
+  write(archive, 'archive')
+  assert.equal((await start(f, f.next, { check: whole })).result, 'updated', JSON.stringify(status(f).rollback))
+  assert.equal(realpathSync(join(f.target, 'node_modules', LOCAL)), realpathSync(folder))
+  const { dependencies } = readLock(f.target).importers['.']
+  assert.deepEqual([dependencies[LOCAL].version, dependencies[name].version], [`link:${folder}`, `file:${archive}`])
+
+  const locked = anchorLocalPlugins({ importers: { '.': { dependencies: {
+    a: { specifier: 'file:/w/a', version: 'file:../../../w/a (1).tgz(b@file:../../../w/(b) 3.tgz(c@..+..+w+c))' },
+    b: { specifier: 'file:/w/b', version: 'file:../../../w/(b) 3.tgz' },
+    c: { specifier: 'link:/w/c', version: 'link:../../../w/c (old)' },
+    d: { specifier: 'file:/w/d', version: 'file:../../../w/d (1)(@x/c@1.0.0)' },
+    e: { specifier: 'file:/w/e', version: 'file:../../../w/e.tgz(0123456789abcdef0123456789abcdef)' },
+  } } } }, '/v/dsh/profiles')
+  assert.deepEqual(localPlugins(locked), [
+    { name: 'a', kind: 'file', path: '/w/a (1).tgz' }, { name: 'b', kind: 'file', path: '/w/(b) 3.tgz' },
+    { name: 'c', kind: 'link', path: '/w/c (old)' }, { name: 'd', kind: 'file', path: '/w/d (1)' }, { name: 'e', kind: 'file', path: '/w/e.tgz' },
+  ])
+  assert.equal(locked.importers['.'].dependencies.a.version, 'file:/w/a (1).tgz(b@file:/w/(b) 3.tgz(c@..+..+w+c))')
 })
 
 test('local paths in a lock are anchored wherever pnpm writes them, and nothing else is', () => {
@@ -231,24 +311,73 @@ for (const [name, code, setup, detail, items] of [
   assert.deepEqual(leftovers(f), [])
 })
 
-test('a failed install leaves its redacted output beside the backup, for the owner only', async t => {
+const INSTALL_LOG = 'automagik-server-install.log'
+const savedLog = f => readFileSync(join(f.dshHome, INSTALL_LOG), 'utf8')
+test('a failed install leaves its redacted output beside the status, for the owner only', async t => {
   const f = await customServer(t)
   await start(f, f.next, { check: whole, install: failing(`fetch https://user:${secret}@registry.example.invalid/\nlast words\n`)(t, f) })
-  const [stamp] = readdirSync(join(f.dshHome, 'backups'))
-  const log = join(f.dshHome, 'backups', stamp, 'install.log')
-  assert.match(readFileSync(log, 'utf8'), /last words/)
-  assert.ok(!readFileSync(log, 'utf8').includes(secret))
-  assert.equal(statSync(log).mode & 0o777, 0o600)
+  assert.match(savedLog(f), /last words/)
+  assert.ok(!savedLog(f).includes(secret))
+  assert.equal(statSync(join(f.dshHome, INSTALL_LOG)).mode & 0o777, 0o600)
+})
+
+test('the saved install output holds no signed URL and no private path', async t => {
+  const f = await customServer(t), signature = 'a1b2c3d4'.repeat(8)
+  const text = [
+    `GET https://bucket.example.invalid/p.tgz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${signature}%2Fus-east-1&X-Amz-Signature=${signature}&X-Amz-Security-Token=${signature} - 403`,
+    `GET https://storage.example.invalid/p.tgz?X-Goog-Signature=${signature}`, `GET https://cdn.example.invalid/p.tgz?Expires=1&Policy=${signature}&Key-Pair-Id=${signature}`,
+    `GET /p.tgz?sv=2&skoid=${signature}`, `GET https://cdn.example.invalid/?a?b=1&jwt=${signature}`, `moved to "https://cdn.example.invalid/p.tgz#jwt=${signature}"`,
+    `ENOENT: no such file or directory, open '/data/workspace/Private Client (old)/plugin/package.json'`,
+    `ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND link:${f.local}: not found (../../../workspace/private-client/x)`,
+    '    at open (file:///home/private-client/x.mjs:1:2)', `linked ~/private-client/x and /srv/private-client`,
+    `${LOCAL}@1.0.0 needs a/b.js; https://registry.example.invalid/@example/tool failed 3/4`,
+  ].join('\n')
+  await start(f, f.next, { check: whole, install: failing(`${text}\n`)(t, f) })
+  const log = savedLog(f)
+  assert.ok(!log.includes(signature) && !log.includes(f.dir) && !/private|client/i.test(log), log)
+  // What the owner needs from it is still there.
+  for (const kept of ['https://bucket.example.invalid/p.tgz', '- 403', 'ENOENT: no such file or directory, open', 'ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND',
+    `${LOCAL}@1.0.0 needs a/b.js; https://registry.example.invalid/@example/tool failed 3/4`]) assert.ok(log.includes(kept), `${kept}\n${log}`)
 })
 
 test('a long install log is cut at a line, so half a token never outlives its redaction', async t => {
   const f = await customServer(t)
   const tail = `${'x'.repeat(99)}\n`.repeat(655) // The cut falls inside the token on the line before.
   await start(f, f.next, { check: whole, install: failing(`fetch https://user:${secret}@registry.example.invalid/\n${tail}`)(t, f) })
-  const [stamp] = readdirSync(join(f.dshHome, 'backups'))
-  const log = readFileSync(join(f.dshHome, 'backups', stamp, 'install.log'), 'utf8')
-  assert.match(log, /^x{99}\n/)
-  assert.doesNotMatch(log, /registry\.example/)
+  assert.match(savedLog(f), /^x{99}\n/)
+  assert.doesNotMatch(savedLog(f), /registry\.example/)
+})
+
+const backups = f => existsSync(join(f.dshHome, 'backups')) ? readdirSync(join(f.dshHome, 'backups')) : []
+test('failed updates leave no backup and one bounded log, however many and whatever the cause', async t => {
+  const f = await customServer(t), before = bytes(f.target), flood = failing(`${'word '.repeat(19)}\n`.repeat(4_000))(t, f)
+  const swapBlocked = `${f.target}.image-previous`
+  const causes = {
+    'install-failed': { install: flood, check: whole },
+    'profile-unloadable': { check: async () => { throw new ProfileUnloadable() } },
+    'install-incomplete': { install: () => {}, check: whole },
+    'disk-full': { install: () => { throw Object.assign(new Error('write'), { code: 'ENOSPC' }) }, check: whole },
+    'profile-changed': { check: whole, install: args => {
+      installs(f.next)(args)
+      utimesSync(join(f.target, 'cordis.patch.yml'), new Date(), new Date())
+    } },
+    // The last step before the live profile moves: its place aside is taken.
+    'update-failed': { check: whole, install: args => {
+      installs(f.next)(args)
+      write(join(swapBlocked, 'taken'), '')
+    } },
+  }
+  for (let round = 0; round < 3; round++) for (const [code, options] of Object.entries(causes)) {
+    assert.equal((await start(f, f.next, options)).result, 'update-rolled-back', code)
+    rmSync(swapBlocked, { recursive: true, force: true })
+    assert.equal(status(f).rollback.code, code)
+    assert.deepEqual(bytes(f.target), before)
+    assert.deepEqual([backups(f), leftovers(f)], [[], []], code)
+    if (code === 'install-failed') assert.ok(savedLog(f).length > 1_000 && savedLog(f).length <= 65 * 1024)
+  }
+  assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
+  assert.equal(backups(f).length, 1)
+  assert.equal(existsSync(join(f.dshHome, INSTALL_LOG)), false, 'the log is of an attempt that no longer matters')
 })
 
 const killed = `
@@ -275,20 +404,29 @@ test('a start killed during the install changes nothing, and the next start fini
   await closed
   assert.deepEqual(bytes(f.target), before)
   assert.equal(leftovers(f).length, 1, 'the kill left the staged copy')
+  assert.deepEqual(backups(f).filter(name => !name.startsWith('.image-update-')), [], 'and no backup that looks like one')
   write(join(f.dshHome, '.image-update-note'), "not a folder, so not the updater's")
   assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
   assert.deepEqual(leftovers(f), ['.image-update-note'])
+  assert.equal(backups(f).length, 1, "only the finished update's")
   assert.deepEqual(addedVersions(f), added)
 })
 
-test('a start stopped inside the swap puts the old profile back, says so, and the next one updates', async t => {
+test('a start stopped inside the swap puts the old profile back, and the next one updates it', async t => {
+  const f = await customServer(t)
+  renameSync(f.target, `${f.target}.image-previous`)
+  assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
+  assert.equal(existsSync(`${f.target}.image-previous`), false)
+  assert.deepEqual(addedVersions(f), added)
+  assert.equal((await start(f, f.next, { check: whole })).result, 'matching-image')
+})
+
+test('a start stopped inside the swap is whole again on the previous image', async t => {
   const f = await customServer(t), before = bytes(f.target)
   renameSync(f.target, `${f.target}.image-previous`)
-  assert.equal((await start(f, f.next, { check: whole })).result, 'update-rolled-back')
+  assert.equal((await start(f, f.old, { check: whole })).result, 'matching-image')
   assert.deepEqual(bytes(f.target), before)
-  assert.equal(status(f).rollback.code, 'interrupted')
-  assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
-  assert.equal(status(f).rollback, undefined)
+  assert.equal((await health(f, f.old)).healthy, true)
 })
 
 test('going back keeps the newer profile and says so; the backup returns the old one', async t => {
@@ -332,16 +470,17 @@ test('health repeats only a current, well-formed update report', async t => {
 test('the startup log says in words what the status file holds', () => {
   assert.deepEqual(reportLines({ whole: true, dsh: '0.3.0-rc.2', skippedPlugins: [], brokenPresets: [], keptRows: [] }), [])
   assert.deepEqual(reportLines(undefined), [])
-  const [rollback, off, gone, preset, kept] = reportLines({
-    whole: false, dsh: '0.3.0-rc.2', keptRows: ['web', 'preset-ptc'],
+  const [rollback, off, gone, main, preset, kept] = reportLines({
+    whole: false, dsh: '0.3.0-rc.2', keptRows: ['web', 'preset-ptc'], defaultPresetBroken: true,
     skippedPlugins: [releaseOff, { name: '@example/gone-dsh', version: null, reason: 'not-installed' }],
-    brokenPresets: [{ preset: 'preset-team', tools: ['@example/tool'] }],
+    brokenPresets: [{ preset: 'preset-team', tools: ['@example/tool'], step: 'Replace it.' }],
     rollback: { code: 'install-failed', reason: 'It failed.', step: 'Try again.', items: ['@example/a'], detail: 'ERR_PNPM_X' },
   })
   assert.equal(rollback, 'update not applied (install-failed): It failed. Try again. [@example/a; ERR_PNPM_X]')
   assert.equal(off, `plugin off: ${RELEASE} 1.2.3 needs DSH ${OLD_DSH}; this image has 0.3.0-rc.2`)
   assert.equal(gone, 'plugin off: @example/gone-dsh is not installed')
-  assert.equal(preset, 'Bot preset cannot start: preset-team needs @example/tool, which this image does not have')
+  assert.equal(main, 'the default Bot preset cannot start: every chat made without naming another preset fails, normally the main Bot\'s too')
+  assert.equal(preset, 'Bot preset cannot start: preset-team needs @example/tool, which is not installed. Replace it.')
   assert.equal(kept, 'kept as this profile has them, not as the image ships them: web, preset-ptc')
   assert.deepEqual(reportLines({ whole: false, dsh: null, skippedPlugins: [], brokenPresets: [] }), ['this DSH cannot read the profile, so the server cannot start'])
   assert.deepEqual(reportLines({ whole: null }), ['could not check which plugins and Bot presets this DSH will load'])
@@ -350,6 +489,7 @@ test('the startup log says in words what the status file holds', () => {
 test('every rollback code is in the README, and none tells the owner to accept a version risk', () => {
   const readme = readFileSync(new URL('../README.md', import.meta.url), 'utf8')
   for (const code of rollbackCodes) assert.ok(readme.includes(`\`${code}\``), code)
+  for (const gone of ['preset-tool-missing', 'interrupted']) assert.ok(!rollbackCodes.includes(gone) && !readme.includes(`\`${gone}\``), gone)
   assert.doesNotMatch(readFileSync(new URL('../profile-report.mjs', import.meta.url), 'utf8'), /accept-risk|allow-version/)
 })
 

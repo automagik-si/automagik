@@ -44,6 +44,7 @@ export const OWNER_PRESET = `- insert:
     - id: preset-team
       name: '@deepseek-ai/dsh-agent-preset'
       config:
+        id: team
         order: 9
         plugins:
           - id: tool-bash
@@ -162,6 +163,28 @@ export const installs = img => ({ profile }) => {
     if (!existsSync(resolve(profile, path))) throw new Error(`ENOENT: ${resolve(profile, path)}`)
     if (kind === 'link') link(profile, name, resolve(profile, path))
   }
+}
+
+/** DSH's own preset registry with two presets: one whole, one that names a package nobody installed. */
+export async function presetRegistry(dir) {
+  const load = name => import(pathToFileURL(createRequire(installAnchor).resolve(`@deepseek-ai/${name}`)))
+  const [{ Context }, { Loader }, { AgentPresetRegistry }] = await Promise.all(
+    ['cordis', 'cordis-plugin-loader', 'dsh-agent-preset-registry'].map(load))
+  write(join(dir, 'node_modules/@example/tool/package.json'), '{"name":"@example/tool","version":"1.0.0","type":"module","exports":"./main.js"}')
+  write(join(dir, 'node_modules/@example/tool/main.js'), 'export const name = "tool"; export function apply() {}')
+  const ctx = new Context()
+  ctx.baseUrl = pathToFileURL(`${dir}/`).href
+  await ctx.plugin(Loader, {})
+  for (const [name, value] of Object.entries({ sessionProjections: { register: async () => ({ stateOf: () => null }) }, agents: {} })) {
+    ctx.provide(name)
+    ctx.set(name, value)
+  }
+  await ctx.plugin(AgentPresetRegistry, { default: 'whole' })
+  const presets = ctx.get('agentPresets')
+  for (const [id, name] of [['broken', '@example/never-installed'], ['whole', '@example/tool']]) {
+    await presets.register({ id, plugins: [{ id: 'tool', name }] })
+  }
+  return presets
 }
 
 /** One container start on this volume, checked by the DSH the image carries; `check: null` is an image that has no check. */

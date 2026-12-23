@@ -5,7 +5,7 @@ import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { openComposition } from './profile-multiuser.mjs'
 
-const PRESET = '@deepseek-ai/dsh-agent-preset'
+const PRESET = '@deepseek-ai/dsh-agent-preset', PRESETS = `${PRESET}-registry`
 const PACKAGE = /^(?:@[\w.-]+\/[\w.-]+|[\w-][\w.-]*)(?=\/|$)/
 // The conditions DSH's stock rows use, read for a profile on Linux without evaluating them.
 const STOCK_CONDITIONS = new Map([
@@ -75,15 +75,20 @@ export async function checkProfile({ appBoot, installAnchor, profile, dshHome, c
     for (const { packageName } of loaded.skippedBundles) {
       if (!judge(packageName, 'not-loadable')) skip(packageName, 'not-installed')
     }
-    const brokenPresets = []
+    const brokenPresets = [], brokenIds = new Set()
+    let defaultId
     for (const row of rowsOn(rows)) {
       const name = packageOf(row.name)
       if (name && !judge(name)) skip(name, 'not-installed')
+      if (row.name === PRESETS) defaultId = row.config?.selectedDefault ?? row.config?.default
       if (row.name !== PRESET || !Array.isArray(row.config?.plugins)) continue
-      // One tool that never starts makes DSH reject the whole preset, and the Bots on it with it.
+      // One tool that never starts makes DSH reject the whole preset, and the chats on it. Other presets start.
       const tools = [...rowsOn(row.config.plugins)].map(tool => packageOf(tool.name)).filter(tool => tool && !judge(tool))
-      if (tools.length) brokenPresets.push({ preset: row.id, tools: [...new Set(tools)] })
+      if (!tools.length) continue
+      brokenPresets.push({ preset: row.id, tools: [...new Set(tools)] })
+      brokenIds.add(row.config.id)
     }
-    return { dsh: appBoot.getDshRuntimeVersion(), skippedPlugins: [...skipped.values()], brokenPresets }
+    return { dsh: appBoot.getDshRuntimeVersion(), skippedPlugins: [...skipped.values()], brokenPresets,
+      defaultPresetBroken: typeof defaultId === 'string' ? brokenIds.has(defaultId) : null }
   } finally { composition.close() }
 }

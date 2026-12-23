@@ -463,8 +463,10 @@ stops without changing anything. A DSH home that is the volume root, under any p
 `.automagik-profile-state.lock` in the DSH home orders the writers of the gate's profile state.
 Keep both files in place.
 
-Before installing, the image saves the complete old profile, including its package manifest,
-lock and installed dependencies, under `/data/dsh/backups/<UTC>/automagik-web`. Installation runs
+Before installing, the image copies the complete old profile, including its package manifest,
+lock and installed dependencies. That copy becomes `/data/dsh/backups/<UTC>/automagik-web` right
+before the new profile takes the old one's place; an attempt that fails or is stopped earlier
+changed nothing, and leaves no backup. Installation runs
 in a separate staging profile through `dsh plugin install --offline --frozen-lockfile --prod
 --ignore-scripts --force`. Its local tarballs are materialized from the image's inspected, unpacked
 plugin files; their dependencies come from its pruned offline store, and added plugins from the
@@ -477,7 +479,9 @@ download or registry access is needed; the image still ships no archive that byp
 secrecy scan. All four installed versions, and every added plugin's, must verify before the
 staged profile replaces the old one. A failed attempt keeps the old profile and reports
 `update-rolled-back` with an unhealthy result, so a keeper can distinguish rollback from a
-successful update. [What an update reports](#what-an-update-reports) gives the reason.
+successful update. [What an update reports](#what-an-update-reports) gives the reason. A start
+stopped while the two profiles change places puts the old one back on the next start, which then
+updates it.
 
 Fresh seeds also materialize those four tarballs on the data volume. Both seeds and upgrades
 retain them in the profile's `vendor/`, with matching lockfile integrity: any later
@@ -494,9 +498,8 @@ override it describes during migration. The override remains in effect.
 ### What an update reports
 
 Before the staged profile replaces the old one, the image's DSH reads a copy of it without
-starting or running a plugin. If a Bot preset that is on names a tool the image does not have,
-or DSH cannot read the profile, the update is refused: every Bot on that preset would fail on
-its first message. The same check runs on the live profile at every start. Its result is in
+starting or running a plugin. It refuses the update only if DSH cannot read the profile at all.
+The same check runs on the live profile at every start. Its result is in
 `/data/dsh/automagik-server-status.json`, beside `result`, and with it in `healthcheck.mjs --json`
 as `update`:
 
@@ -504,15 +507,23 @@ as `update`:
 |---|---|
 | `whole` | `true`: every plugin and Bot preset that is on can load. `false`: at least one cannot. `null`: the check could not run, so nothing is claimed and the update is not refused for it |
 | `skippedPlugins` | The plugins that are on in the profile and that DSH will not load: `name`, `version`, `reason` (`dsh-version`, `not-installed`, `not-loadable` or `unreadable`) and, for `dsh-version`, the DSH range it `requires` |
-| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` |
-| `dsh` | The DSH version the three fields above are about; `null` when this DSH cannot read the profile at all |
-| `keptRows` | The ids of image rows in `cordis.patch.yml` that this profile holds with other settings. An update keeps them. Older images left no record of what they shipped, so an owner's change and an old image's value can look the same: both are kept and named. This does not change `whole` |
-| `rollback` | Only with `update-rolled-back`: `code`, `reason`, `step` and, when known, `items` (plugins, or a preset and its tool) and `detail` (an error code) |
+| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` and the `step` to take |
+| `defaultPresetBroken` | `true`: DSH's default preset is one of them, so every chat made without naming another preset fails, normally the main Bot's too. `null`: which preset is the default is not known here |
+| `dsh` | The DSH version the four fields above are about; `null` when this DSH cannot read the profile at all |
+| `keptRows` | The ids of image rows in `cordis.patch.yml` that this profile holds with other settings. An update keeps them. Older images left no record of what they shipped, so an owner's change and an old image's value can look the same: both are kept and named. The one exception is `applyPatch: false` in the presets of the images with DSH 0.2.2: it is what they shipped, so it is kept and not named. This does not change `whole` |
+| `rollback` | Only with `update-rolled-back`: `code`, `reason`, `step` and, when known, `items` (plugins) and `detail` (an error code) |
 
 `updated` with `whole: true` is updated and complete; `updated` with `whole: false` is updated
 with a plugin or a preset off. `healthy` does not depend on `whole`: a plugin its owner added
 does not fail the server. An update never moves an added plugin to a version its owner did not
 choose, and never accepts a version risk for them.
+
+A Bot preset that names a tool the image does not have does not stop the update. DSH turns down
+the chats on that preset and starts every other one, while refusing the update could leave every
+Bot off (below). The preset stays exactly as its owner wrote it, and on, until they take the
+`step`. A keeper should warn about any `brokenPresets`, and first of all about
+`defaultPresetBroken: true`. The check knows the default preset, not the one a chat was made with:
+that is in DSH's own Session log.
 
 After a refused update the old plugins are on the new image. When the two images have different
 DSH series, the new DSH also skips the old Automagik plugins, so Bots are off, and
@@ -524,9 +535,8 @@ its `--json`. The compact output still prints `401`, because DSH and its fence a
 
 | `rollback.code` | What happened |
 |---|---|
-| `interrupted` | The previous start stopped during the swap; the next start updates |
 | `profile-changed` | The profile was edited during the update; the next start updates |
-| `preset-tool-missing`, `profile-unloadable` | The check above refused the new profile |
+| `profile-unloadable` | The check above: this image's DSH cannot read the new profile |
 | `added-plugin-missing`, `added-plugin-changed` | An added plugin was not installed before, or came back at another version |
 | `added-plugin-source-missing` | The local folder or archive an added plugin was installed from is gone |
 | `plugin-refused`, `plugin-not-cached` | DSH refused an added plugin's version range, or a package is not in the volume's cache |
@@ -535,8 +545,9 @@ its `--json`. The compact output still prints `401`, because DSH and its fence a
 | `inputs-failed`, `copy-failed`, `disk-full`, `update-failed` | The volume or the profile folder refused a read or a write |
 
 The report holds fixed sentences, package names, versions and error codes, never a path, a
-setting or installer output. When the install is what failed, its output is in `install.log`
-beside that attempt's backup, redacted and readable by the server's user only.
+setting or installer output. When the install is what failed, the last 64 KiB of its output are in
+`/data/dsh/automagik-server-install.log`, readable by the server's user only, without credentials,
+URL queries or full paths. The next attempt to update removes it.
 
 The check sees a tool that is missing. It does not see a tool that is installed and fails while
 starting: only the running DSH knows that.
