@@ -179,6 +179,16 @@
       "why": "a test fixture host address, not a real one"
     },
     {
+      "file": "herdr/test/am-markdown-faces.test.mjs",
+      "text": "/home/ana",
+      "why": "a test fixture home path, not a host account"
+    },
+    {
+      "file": "herdr/test/am-markdown-faces.test.mjs",
+      "text": "/Users/ana",
+      "why": "a test fixture home path, not a host account"
+    },
+    {
       "file": "apps/desktop/test/herdr-space.test.js",
       "text": "/home/ana",
       "why": "a test fixture home path, not a host account"
