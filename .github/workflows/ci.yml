@@ -1004,7 +1004,7 @@ jobs:
 
   herdr:
     # The herdr pack (herdr/, the old automagik-herdr CI): the real Herdr app's loader on every
-    # pack mod (two pinned Linux builds of it, headless), its tests, a syntax check of every pack mod
+    # pack mod (a pinned Linux herdr-app, headless), its tests, a syntax check of every pack mod
     # and its tooling, shellcheck on the installer and the CLI's shell scripts, and its catalog
     # index (its version is the root's: `bun run check` above). Plain JavaScript that Herdr loads as
     # it is: no install, no dependencies. On the newest Node 22 and on 24, the tests' floor: the
@@ -1094,9 +1094,8 @@ jobs:
         run: bash "$GITHUB_WORKSPACE/.github/scripts/apt-canonical-sources.sh"
 
       # The app's own mod loader, not a stand-in: every PACK_MODS mod of the pack built from this
-      # commit must load in both pinned Linux builds, 0.1.13 (the floor) and 0.1.21. #624's node:url
-      # import passed the pack's tests and failed only here, so this runs before them and prints
-      # herdr-app's own output.
+      # commit must load in the pinned Linux herdr-app. #624's node:url import passed the pack's
+      # tests and failed only here, so this runs before them and prints herdr-app's own output.
       # One matrix leg is enough: the loader does not depend on the job's Node. It is the release
       # Node's leg, named by the `nodes` job's output and never by a literal, so a change to
       # .github/node-versions.json cannot leave this check with no leg to run on. libxkbcommon-x11-0
@@ -1203,9 +1202,8 @@ jobs:
           # Hand the downloaded debs back to the runner user so actions/cache can save them.
           sudo chown -R "$(id -u):$(id -g)" /var/cache/apt/archives
 
-      # Both pins on every run (PINS in the script): one build's failure or missing download never
-      # skips the other, and the last line names each version's result. Keep the verified floor
-      # build, 0.1.13, for the Tests step's standalone check.
+      # Keep the verified pinned build for the Tests step's
+      # standalone check.
       - name: Every pack mod loads in herdr-app
         id: app
         if: matrix.node == needs.nodes.outputs.release && matrix.shard == 1
@@ -1220,7 +1218,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
           # test/standalone-check.test.mjs runs `herdr-app check` on every am-* mod for real only with
           # AUTOMAGIK_HERDR_APP_CHECK=1 and HERDR_APP_BIN naming the app. It lives in shard 1, which
-          # runs the floor build on the app-check leg. An unverified feed skips the real check.
+          # runs the pinned build on the app-check leg. An unverified feed skips the real check.
           AUTOMAGIK_HERDR_APP_CHECK: >-
             ${{ matrix.node == needs.nodes.outputs.release && matrix.shard == 1 &&
                 steps.app.outputs.outcome != 'unverified' && '1' || '' }}
