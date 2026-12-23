@@ -885,6 +885,47 @@ test('an update adds the settings a newer build ships and keeps every one the us
   assert.equal(mergeProfilePatch(shipped, shipped), null)
 })
 
+test('a settings file an update cannot merge is named, and no package is replaced before it is put right', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'omni-desktop-refused-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const source = join(root, 'shipped')
+  const build = (id) => {
+    mkdirSync(join(source, 'node_modules', 'plugin'), { recursive: true })
+    writeFileSync(join(source, 'node_modules', 'plugin', 'package.json'), JSON.stringify({ name: 'plugin', version: id }))
+    writeFileSync(join(source, 'package.json'), '{}')
+    writeFileSync(join(source, '.build-id'), id)
+  }
+  const shipped = '- id: web\n  config:\n    searchProvider: auto\n'
+  build('1.0.0')
+  writeFileSync(join(source, 'cordis.patch.yml'), shipped)
+  const dshHome = join(root, 'dsh')
+  const { target } = await installProfile({ dshHome, source })
+  const file = join(target, 'cordis.patch.yml')
+  const version = () => JSON.parse(readFileSync(join(target, 'node_modules', 'plugin', 'package.json'), 'utf8')).version
+  const broken = '- id: web\n  config: { searchProvider: brave\n'
+  writeFileSync(file, broken)
+  build('2.0.0')
+  for (let start = 0; start < 2; start += 1) {
+    await assert.rejects(installProfile({ dshHome, source }), (error) => {
+      assert.ok(error.message.includes(file), error.message)
+      assert.match(error.message, /Reason: \S.*\n\nCorrect that file, or move it to another folder/)
+      return true
+    })
+    assert.equal(version(), '1.0.0')
+    assert.equal(readFileSync(file, 'utf8'), broken)
+  }
+  // The two ways out the message gives.
+  writeFileSync(file, '- id: web\n  config: { searchProvider: brave }\n')
+  assert.equal((await installProfile({ dshHome, source })).installed, true)
+  assert.equal(version(), '2.0.0')
+  assert.match(readFileSync(file, 'utf8'), /brave/)
+  build('3.0.0')
+  rmSync(file)
+  assert.equal((await installProfile({ dshHome, source })).installed, true)
+  assert.equal(version(), '3.0.0')
+  assert.equal(readFileSync(file, 'utf8'), shipped)
+})
+
 test('an existing profile gets pnpm settings and the newer build\'s settings on update', async (t) => {
   const root = mkdtempSync(join(tmpdir(), 'omni-desktop-migrate-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
