@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
@@ -99,10 +99,12 @@ if (command === 'logs') {
 if (command === 'exec') console.log(JSON.stringify(!args.join(' ').includes('omni-github-install') ? { value: true }
   : { error: read('told') ? 'the install began signed in' : 'ENOENT launch-url' }))
 `, { mode: 0o755 })
+  // The stand-in and Node are all the smoke can start: never the machine's own docker.
+  symlinkSync(process.execPath, join(dir, 'node'))
   const smoke = fileURLToPath(new URL('../omni-smoke.mjs', import.meta.url))
   const result = spawnSync(process.execPath, [smoke, 'image:test'], {
     encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, PATH: [dir, dirname(process.execPath), process.env.PATH].join(delimiter) },
+    env: { ...process.env, PATH: dir },
   })
   assert.equal(result.status, 1, result.stderr)
   assert.match(result.stderr, /OMNI SMOKE FAILED: the install began signed in/)
