@@ -189,7 +189,7 @@ gate_herdr_imports() {
   (cd herdr && node --test test/mod-imports.test.mjs)
 }
 
-# Every shipped mod loads in the pinned herdr-app (release.yml's "Every pack mod loads in herdr-app").
+# Every shipped mod loads in both pinned herdr-app builds (release.yml's "Every pack mod loads in herdr-app").
 gate_herdr_app() {
   node .github/scripts/herdr-app-check.mjs --strict
 }
