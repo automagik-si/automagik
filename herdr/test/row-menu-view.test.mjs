@@ -101,12 +101,12 @@ test("what a row is: its name, folder, agent and machine from what the sidebar l
 // Herdr's own snapshot (fixtures/sidebar/owner-2026-11-02.json) names Claude Code "claude-code"
 // and gives no `foreground`.
 test("an agent as Herdr reports it: its program's key is the one Update knows", () => {
-  const real = (address, key) => {
-    const { foreground: _none, ...t } = term(address, { program: { key, agent: true } });
+  const real = (address, key, agent) => {
+    const { foreground: _none, ...t } = term(address, { program: { key, agent } });
     return t;
   };
   const labels = (p) => { const m = open(p); return all(m.draw()).filter((n) => n.click).map(textOf); };
-  const show = (key) => { state.terminals = [real("t9", key)]; state.agentRows[0].program = { key, agent: true }; };
+  const show = (key, agent = true) => { state.terminals = [real("t9", key, agent)]; state.agentRows[0].program = { key, agent }; };
   show("claude-code");
   assert.equal(rowOf({ terminal: "t9" }).agent, "claude");
   assert.ok(labels({ terminal: "t9", kind: "agent" }).includes("Update Claude Code…"));
@@ -119,7 +119,10 @@ test("an agent as Herdr reports it: its program's key is the one Update knows", 
   const saved = { ...bot, agent: "claude-code" };
   assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: saved }).agent, "antigravity", "the agent that runs, not the one the bot is saved with");
   assert.ok(labels({ terminal: "t9", kind: "bot", bot: saved }).includes("Update Antigravity…"));
-  show("zsh");
+  show("my-agent");
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: saved }).agent, "my-agent", "an agent runs that has no update here");
+  assert.ok(!labels({ terminal: "t9", kind: "bot", bot: saved }).some((l) => l.startsWith("Update")), "never the saved one's");
+  show("zsh", false);
   assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: saved }).agent, "claude", "no agent runs there: the saved one, by any of its names");
   assert.equal(rowOf({ terminal: "t9" }).agent, "zsh", "a program that is no agent keeps its key");
   assert.ok(!labels({ terminal: "t9", kind: "agent" }).some((l) => l.startsWith("Update")));
@@ -223,6 +226,15 @@ test("Update: the version there now, then one toast that says only what was read
   await m.click("update-now");
   assert.deepEqual(cli, ["agent update claude --check", "agent update claude"]);
   assert.deepEqual(state.notes.map((n) => n.body), ["Claude Code is still 2.4.1. Done."]);
+});
+
+test("Update on a bot running another agent than its saved one checks and updates the one that runs", async () => {
+  state.am = (words) => (words.includes("--check") ? { ok: true, before: "0.9" } : { ok: true, state: "same", before: "0.9", after: "0.9", last: "Done." });
+  state.terminals = [term("t9", { foreground: { argv: ["/usr/bin/node", "/opt/x/bin/codex.js"], cwd: "/work/app" } })];
+  const m = open({ terminal: "t9", kind: "bot", bot: { bot: "b-1", name: "Reviewer", project: "/p", agent: "claude", live: "t9", liveCreated: 100, focus: "t9", focusCreated: 100 } });
+  await m.click("update");
+  await m.click("update-now");
+  assert.deepEqual(cli, ["agent update codex --check", "agent update codex"]);
 });
 
 test("quick rows act through Herdr and close; Copy says Copied first", async () => {

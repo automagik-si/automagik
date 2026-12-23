@@ -46,7 +46,9 @@ export function rowOf(p) {
   const front = agentKeyOfArgv(t?.foreground?.argv) ?? t?.program?.key ?? a?.program?.key ?? null;
   // The agent that runs, which a restart with another one or an edited bot makes differ from the bot's
   // saved one. Herdr's word for a program ("claude-code", "agy") is not always our key.
-  const agent = resolveAgent(front) ?? bot?.agent ?? front;
+  // An agent that runs and that we don't know keeps its own key: the saved one isn't what runs.
+  const unknown = Boolean(front && (t?.program?.agent ?? a?.program?.agent));
+  const agent = resolveAgent(front) ?? (unknown ? front : bot?.agent ?? front);
   return {
     kind: p.kind ?? (bot ? (terminal ? "bot" : "stopped") : "agent"), terminal,
     name: bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal || "This terminal"),

@@ -15,6 +15,8 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /** What runs a script whose first line names it: the command line then starts with it. */
 const RUNTIMES = new Set(["node", "bun", "deno", "python", "python3", "ruby"]);
+/** A command up to and with the agent's executable: its runtime or `env` words too, none of its flags. */
+const leadOf = (argv) => argv.slice(0, argv.length - agentArgv(argv).args.length);
 /** Session labels: a new conversation gets none of the old one's. */
 const SESSION_LABELS = ["agent.session", "revive.session", "revive.agent"];
 /** Marks of one launch, never of the terminal's place or owner. */
@@ -90,9 +92,9 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
   if (typed) {
     // A full path in front may name the version that was replaced: the agent's own command finds the new one.
     // A script's runtime (`/usr/bin/bun /h/.bun/bin/omp`) goes with that path; any other word in front is the person's.
-    const { args } = agentArgv(own), lead = own.slice(0, own.length - args.length);
+    const { args } = agentArgv(own), lead = leadOf(own), run = agents[agent]?.run ?? [];
     const agentsOwn = lead.length === 1 || (lead.length === 2 && RUNTIMES.has(base(lead[0])) && lead[1].startsWith("/"));
-    if (own[0]?.startsWith("/") && agentsOwn && agents[agent]?.run?.[0]) own = [agents[agent].run[0], ...args];
+    if (own[0]?.startsWith("/") && agentsOwn && run[0]) own = [...leadOf(run), ...args];
     return { agent, argv: [...KEPT, ...own, ...resume], ownPath: false, mode, session: id };
   }
   return { agent, argv: [...before, ...own, ...resume], ownPath: before.length > 0, mode, session: id };
