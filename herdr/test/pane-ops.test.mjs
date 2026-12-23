@@ -209,6 +209,13 @@ test("what runs again keeps the person's own words", () => {
   assert.deepEqual(plan(["claude", "fix the login bug"], ["claude"]).argv, ["claude", "--resume", SID], "its first prompt isn't sent again");
   const typed = plan(["/bin/zsh", "-l"], ["/opt/x/2.1/bin/claude", "--model", "opus"]);
   assert.deepEqual([typed.argv.slice(2), typed.ownPath], [['"$@"; exec "${SHELL:-sh}" -i', "sh", "claude", "--model", "opus", "--resume", SID], false], "typed into a shell: the shell stays");
+  // An agent that is a script shows its runtime in front (a #! line): the runtime is not the agent.
+  const words = (front) => plan(["/bin/zsh", "-l"], front, { fresh: true }).argv.slice(4);
+  assert.deepEqual(words(["/usr/bin/bun", "/h/.bun/bin/omp", "--model=kimi/k3"]), ["omp", "--model=kimi/k3"]);
+  assert.deepEqual(words(["/usr/bin/node", "/opt/x/bin/codex.js", "--model", "gpt"]), ["codex", "--model", "gpt"]);
+  for (const typed of [["/usr/bin/node", "--max-old-space-size=8192", "/opt/x/bin/codex.js"], ["/usr/bin/nice", "/opt/x/bin/claude"], ["bun", "/h/.bun/bin/omp"]]) {
+    assert.deepEqual(words(typed), typed, "anything else in front of the agent is the person's own");
+  }
   assert.deepEqual(plan(["sh", "-c", "claude --model opus"], ["claude", "--model", "opus"]).argv, ["sh", "-c", 'claude --model opus "$@"', "sh", "--resume", SID]);
   assert.deepEqual(plan(["claude"], ["codex"]), { refused: "no-command" }, "which of the two isn't known");
   assert.deepEqual(plan(["hermes"], ["hermes"], { session: null }), { refused: "no-session" });

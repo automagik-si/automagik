@@ -44,7 +44,9 @@ export function rowOf(p) {
   const machine = p.machine ?? bot?.machine ?? machineOf(terminal);
   const focusedPane = all.find((x) => x?.address === bot?.terminal);
   const front = agentKeyOfArgv(t?.foreground?.argv) ?? t?.program?.key ?? a?.program?.key ?? null;
-  const agent = bot?.agent ?? front; // Herdr's word for a program ("claude-code", "agy") is not always our key
+  // The agent that runs, which a restart with another one or an edited bot makes differ from the bot's
+  // saved one. Herdr's word for a program ("claude-code", "agy") is not always our key.
+  const agent = resolveAgent(front) ?? bot?.agent ?? front;
   return {
     kind: p.kind ?? (bot ? (terminal ? "bot" : "stopped") : "agent"), terminal,
     name: bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal || "This terminal"),

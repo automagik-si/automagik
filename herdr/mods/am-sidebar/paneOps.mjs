@@ -5,7 +5,7 @@
 // failure without a core. Apache-2.0.
 
 import { bareShellInForeground, unwrapKeep } from "./launchArgs.js";
-import { agentKeyOfArgv, resumeArgs, resumesById, withoutResume } from "./models.js";
+import { agentArgv, agentKeyOfArgv, resumeArgs, resumesById, withoutResume } from "./models.js";
 import { carriedLabels, commandArgv, doomedHelpers, helperArgs, helperCwd, paneCommand, paneSession, sessionId, takesWords, withoutPrompt } from "./restart.js";
 import { BUSY, machineOf } from "./rowMenu.js";
 import { paneFacts, samePin } from "./paneActions.js";
@@ -13,6 +13,8 @@ import { paneFacts, samePin } from "./paneActions.js";
 const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
+/** What runs a script whose first line names it: the command line then starts with it. */
+const RUNTIMES = new Set(["node", "bun", "deno", "python", "python3", "ruby"]);
 /** Session labels: a new conversation gets none of the old one's. */
 const SESSION_LABELS = ["agent.session", "revive.session", "revive.agent"];
 /** Marks of one launch, never of the terminal's place or owner. */
@@ -87,7 +89,10 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
   let own = withoutPrompt(withoutResume(agent, typed ? front : program));
   if (typed) {
     // A full path in front may name the version that was replaced: the agent's own command finds the new one.
-    if (own[0]?.startsWith("/") && agents[agent]?.run?.[0]) own = [agents[agent].run[0], ...own.slice(1)];
+    // A script's runtime (`/usr/bin/bun /h/.bun/bin/omp`) goes with that path; any other word in front is the person's.
+    const { args } = agentArgv(own), lead = own.slice(0, own.length - args.length);
+    const agentsOwn = lead.length === 1 || (lead.length === 2 && RUNTIMES.has(base(lead[0])) && lead[1].startsWith("/"));
+    if (own[0]?.startsWith("/") && agentsOwn && agents[agent]?.run?.[0]) own = [agents[agent].run[0], ...args];
     return { agent, argv: [...KEPT, ...own, ...resume], ownPath: false, mode, session: id };
   }
   return { agent, argv: [...before, ...own, ...resume], ownPath: before.length > 0, mode, session: id };

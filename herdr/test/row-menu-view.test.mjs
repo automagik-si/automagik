@@ -116,8 +116,11 @@ test("an agent as Herdr reports it: its program's key is the one Update knows", 
   assert.equal(rowOf({ terminal: "t9" }).agent, "antigravity");
   assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "antigravity");
   assert.ok(labels({ terminal: "t9", kind: "bot", bot }).includes("Update Antigravity…"));
-  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "claude-code" } }).agent, "claude", "its own agent, by any of its names");
+  const saved = { ...bot, agent: "claude-code" };
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: saved }).agent, "antigravity", "the agent that runs, not the one the bot is saved with");
+  assert.ok(labels({ terminal: "t9", kind: "bot", bot: saved }).includes("Update Antigravity…"));
   show("zsh");
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: saved }).agent, "claude", "no agent runs there: the saved one, by any of its names");
   assert.equal(rowOf({ terminal: "t9" }).agent, "zsh", "a program that is no agent keeps its key");
   assert.ok(!labels({ terminal: "t9", kind: "agent" }).some((l) => l.startsWith("Update")));
 });
