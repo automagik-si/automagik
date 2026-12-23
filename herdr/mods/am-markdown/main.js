@@ -18,7 +18,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, hc, shared, setShared, notify, focused, nextCommand, readTextFile, watchFolder } from "herdr";
-import { markdownCandidates, resolve, label } from "./marks.js";
+import { markdownCandidates, resolve, label, nameAndFolder } from "./marks.js";
 import { openDefault } from "./open.js";
 
 
@@ -403,6 +403,7 @@ export default class MdMenu extends View {
         );
     const markRow = (md, i) => {
       const at = list.length + i;
+      const { name, folder } = nameAndFolder(md.rel);
       return h_flex()
         .id(`mm-${i}`)
         .h(31)
@@ -416,7 +417,15 @@ export default class MdMenu extends View {
         .hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.openMark(md, cx))
         .child(svg("mods/workspace-chrome/file-text.svg").size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().min_w(0).truncate().child(md.rel))
+        .child(
+          h_flex()
+            .flex_1()
+            .min_w(0)
+            .gap(7)
+            .items_center()
+            .child(div().flex_none().child(name))
+            .when(Boolean(folder), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11).text_color(t.dim).child(folder))),
+        )
         .when(Boolean(md.on), (el) => el.child(div().text_size(11).text_color(t.dim).child(md.on)));
     };
     return v_flex()
