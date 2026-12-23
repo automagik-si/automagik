@@ -211,11 +211,16 @@ describe('the CI result job', () => {
     const passed = { name: 'usagemeter (ubuntu-24.04)', conclusion: 'success', runner_id: 7, steps: [{}], labels: ['ubuntu-24.04'] };
     const self = { name: 'CI result', conclusion: null, runner_id: 9, steps: [{}], labels: ['ubuntu-24.04'] };
     const needs = { changes: { result: 'success' }, usagemeter: { result: 'abandoned' } };
-    const run = (event: string, ...jobs: object[]) => runResult(event, needs, [{ jobs: [passed, self] }, { jobs }]);
+    // Two pages, each with the count of the whole list, as GitHub sends them.
+    const list = (...jobs: object[]) => {
+      const all = [passed, self, ...jobs].map((job, id) => ({ id, ...job }));
+      return [all.slice(0, 2), all.slice(2)].map(page => ({ total_count: all.length, jobs: page }));
+    };
+    const run = (event: string, ...jobs: object[]) => runResult(event, needs, list(...jobs));
 
     test('may read the run\'s jobs, and nothing else', () => {
       expect(aggregate.permissions).toEqual({ actions: 'read' });
-      expect(step.env.RUN_JOBS).toBe('repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/jobs?per_page=100');
+      expect(step.env.RUN_JOBS).toBe('repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs?per_page=100');
       expect(step.env.GH_TOKEN).toBe('${{ github.token }}');
     });
 
@@ -239,6 +244,10 @@ describe('the CI result job', () => {
       ['a Mac job was cancelled after a step', mac({ steps: [{}] })],
       ['a Linux job never got a machine', mac({ name: 'usagemeter (ubuntu-24.04)', labels: ['ubuntu-24.04'] })],
       ['a job names no machine', mac({ labels: [] })],
+      ['a job asked for more than a macOS label', mac({ labels: ['macos-15', 'self-hosted'] })],
+      ['a job ended neutral', { ...passed, conclusion: 'neutral' }],
+      ['a job with a similar name failed', { ...passed, name: 'CI results page', conclusion: 'failure' }],
+      ['another job took this one\'s name and failed', { ...self, conclusion: 'failure' }],
       ['a job timed out', { ...passed, conclusion: 'timed_out' }],
       ['a job has no result', { ...passed, conclusion: null }],
     ])('still fails beside a missing Mac when %s', (_, job: any) => {
@@ -248,17 +257,45 @@ describe('the CI result job', () => {
     });
 
     test('still fails for another job\'s own failure', () => {
-      const result = runResult('pull_request', { ...needs, repo: { result: 'failure' } }, [{ jobs: [mac()] }]);
+      const result = runResult('pull_request', { ...needs, repo: { result: 'failure' } }, list(mac()));
       expect(result.status).toBe(1);
       expect(result.stdout).toContain('repo (failure)');
     });
 
-    test('fails when the run\'s jobs cannot be read or show none unfinished', () => {
-      for (const pages of [null, '', 'not json', [], [{}], [{ jobs: [passed, self] }]]) {
-        const result = runResult('pull_request', needs, pages);
-        expect(result.status).toBe(1);
-        expect(result.stdout).toContain('usagemeter (abandoned, and the run\'s jobs could not be read)');
-      }
+    const [first, second] = list(mac());
+    test.each([
+      ['cannot be read', null],
+      ['are empty', ''],
+      ['are not JSON', 'not json'],
+      ['have no page', []],
+      ['have a page without jobs', [{}]],
+      ['show none unfinished', list()],
+      ['miss a page', [{ ...first, jobs: [...first.jobs, ...second.jobs], total_count: 4 }]],
+      ['have no count', [{ jobs: [...first.jobs, ...second.jobs] }]],
+      ['repeat a job in place of another', [{ total_count: 4, jobs: [...first.jobs, ...second.jobs, ...second.jobs] }]],
+      ['do not show this job', [{ total_count: 2, jobs: [{ id: 0, ...passed }, { id: 1, ...mac() }] }]],
+      ['show this job twice', list(mac(), self)],
+    ])('fails when the run\'s jobs %s', (_, pages: unknown) => {
+      const result = runResult('pull_request', needs, pages);
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('usagemeter (abandoned, and the run\'s jobs could not be read in full)');
+    });
+
+    test('fails when two jobs never got a machine and the list shows one', () => {
+      const result = runResult('push', { ...needs, 'acp-macos': { result: 'abandoned' } }, list(mac()));
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('usagemeter acp-macos (abandoned, and the run\'s jobs could not be read in full)');
+      expect(runResult('push', { ...needs, 'acp-macos': { result: 'abandoned' } }, list(mac(), mac({ name: 'acp' }))).status).toBe(0);
+    });
+
+    test('names a Linux job that never got a machine when no Mac is missing', () => {
+      const result = run('pull_request', mac({ name: 'usagemeter (ubuntu-24.04)', labels: ['ubuntu-24.04'] }));
+      expect(result.status).toBe(1);
+      expect(result.stdout).toContain('::error::CI jobs did not pass: usagemeter (ubuntu-24.04)');
+    });
+
+    test('is the only job with its name', () => {
+      expect(Object.values(ci.jobs as Record<string, any>).filter((job) => job.name === 'CI result')).toHaveLength(1);
     });
   });
 
