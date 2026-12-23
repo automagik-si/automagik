@@ -11,7 +11,7 @@ import { gzipSync } from "node:zlib";
 import {
   POINTER_SIG_URL, POINTER_URL, applyUpdate, checkForUpdate, compareVersions, downloadUpdate, fetchPointer, installUpdate, noticeText, packKeys,
   packOfPointer, parseSums, verifyPointer,
-  checkMods, markerOf, moveHooks, offDirOf, packOut, pickUpdate, tightenLedgers, writeMarker, repairInstall, setupHome, toCheck, prevSetOf, readMarker, readVersion, relinkCli, rollback, staleLayoutLine, stateDirOf, unsafeEntries, verifySha256,
+  checkMods, markerOf, moveHooks, offDirOf, packOut, pickUpdate, placeLayout, tightenLedgers, writeMarker, repairInstall, setupHome, toCheck, prevSetOf, readMarker, readVersion, relinkCli, rollback, staleLayoutLine, stateDirOf, unsafeEntries, verifySha256,
   autoFileOf, autoStatus, lockOf, managedPack, olderSequence, overtaken, readAuto, takeLock, writeAuto,
 } from "../mods/am-sidebar/update.mjs";
 import { CHECK_FILE, RESTORE_FILE, formatMarker, OFF_BY_DEFAULT, parseMarker } from "../mods/am-sidebar/release.js";
@@ -940,20 +940,34 @@ function tarballWithLayout(version, layout, mods = MODS) {
   execFileSync("tar", ["czf", out, "-C", tree, ...mods, "layouts"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
   return { path: out, buf: readFileSync(out), src };
 }
-/** An app home at 0.1.0 whose pack placed LAYOUT_V1 (live and reference), and a 0.2.0 release with LAYOUT_V2. */
-function layoutHome() {
+/** Herdr's own mods in a fake app home, and installed.json, Herdr's list of them (it has run here). */
+function stockMods(home, names) {
+  for (const m of names) {
+    mkdirSync(join(home, "mods", m), { recursive: true });
+    writeFileSync(join(home, "mods", m, "main.js"), `// Herdr's ${m}\n`);
+    writeFileSync(join(home, "mods", m, "mod.json"), "{}\n");
+  }
+  writeFileSync(join(home, "installed.json"), JSON.stringify(Object.fromEntries(names.map((m) => [m, {}]))));
+}
+/**
+ * An app home at 0.1.0 whose pack placed LAYOUT_V1 (live and reference), and a 0.2.0 release
+ * shipping `ships` with LAYOUT_V2 (or `next`). `stock`: the mods in mods/ that are not the pack's, by
+ * default the ones both layouts name (no layout is held for a mod missing from mods/).
+ */
+function layoutHome({ next = LAYOUT_V2, ships = MODS, stock = ["workspace-status", "am-status"] } = {}) {
   const { home, mods } = appHome("0.1.0");
+  stockMods(home, stock);
   mkdirSync(join(home, "layouts"));
   writeFileSync(join(home, "layouts", "automagik.json"), LAYOUT_V1);
   writeFileSync(join(home, "automagik-herdr", "automagik.json"), LAYOUT_V1);
-  const t = tarballWithLayout("0.2.0", LAYOUT_V2);
+  const t = tarballWithLayout("0.2.0", next, ships);
   // The signed herdr-lane pointer to 0.2.0 and its tarball.
   const url = "https://dl.test/v0.2.0/automagik-herdr-pack-0.2.0.tgz";
   const table = { ...served("0.2.0", { url, body: t.buf }), [url]: t.buf };
   const live = () => readFileSync(join(home, "layouts", "automagik.json"), "utf8");
   const ref = () => readFileSync(join(home, "automagik-herdr", "automagik.json"), "utf8");
   const done = () => { rmSync(t.src, { recursive: true, force: true }); rmSync(home, { recursive: true, force: true }); };
-  return { home, mods, table, live, ref, done };
+  return { home, mods, table, tgz: t.path, live, ref, done };
 }
 
 test("installUpdate places the release's layout over the last pack's own (what `automagik-herdr update` runs)", async () => {
@@ -987,8 +1001,204 @@ test("installUpdate keeps a layout the person edited (D8), and adds one that is 
   } finally { g.done(); }
 });
 
+// ---- The layout gate: a release's layout is held while a mod its blocks name is not in mods/ ----
+// Herdr drops such a layout for plain Herdr, and the sidebar and its updater go off the screen.
+
+/** The next default layout, in short: Herdr's sheet-* (0.1.19 or later), a new pack mod, the pack's menu. */
+const NEXT_LAYOUT = `${JSON.stringify({ id: "root", children: [
+  { id: "top", content: { mod: "sheet-side", props: { part: "top" } } },
+  { id: "spaces", content: { mod: "am-sidebar" } },
+  { id: "nav", type: "row", children: [{ id: "tabs", content: { mod: "sheet-tabs" } }, { id: "back", content: { mod: "am-back-forward" } }] },
+], terminal_menu: "am-markdown" }, null, 2)}\n`;
+const nextHome = () => layoutHome({ next: NEXT_LAYOUT, ships: [...MODS, "am-back-forward"] });
+/** The release's layout as placeLayout reads it from an unpacked tarball. */
+function unpacked(home, body) {
+  const tgzDir = join(home, "tgz");
+  mkdirSync(join(tgzDir, "layouts"), { recursive: true });
+  writeFileSync(join(tgzDir, "layouts", "automagik.json"), body);
+  return tgzDir;
+}
+const update = (h, opts = {}) => installUpdate({ keys, fetch: fakeFetch(h.table), env: {}, modsDir: h.mods, ...opts });
+
+test("N9: a release's layout naming mods this Herdr lacks is held: the layout, its reference and the record stay, and it is said", async () => {
+  const h = nextHome();
+  try {
+    const lines = [];
+    const r = await update(h, { log: (l) => lines.push(l), landingId: "apply-1" });
+    assert.equal(r.installed.version, "0.2.0", "the pack itself is updated");
+    assert.equal(r.installed.layout, "held");
+    assert.deepEqual(r.installed.layoutHeld, { missing: ["sheet-side", "sheet-tabs"], off: [] }, "am-back-forward came with the pack; am-markdown is only the menu");
+    assert.equal(h.live(), LAYOUT_V1);
+    assert.equal(h.ref(), LAYOUT_V1, "the reference stays, so the next run still knows the layout as the pack's own");
+    assert.ok(existsSync(join(h.mods, "am-back-forward", "main.js")));
+    const line = lines.find((l) => l.startsWith("Held the automagik layout"));
+    assert.match(line, /0\.2\.0 ships: it shows sheet-side, sheet-tabs, not in mods\/.*Herdr 0\.1\.19 or later.*update Herdr.*next update/);
+    // The sidebar's notice says it (a note, so the update is not a failed one: no exit 4).
+    assert.deepEqual(r.installed.warnings, []);
+    assert.deepEqual(r.installed.notes, [line]);
+    const saved = JSON.parse(readFileSync(join(h.home, "automagik-herdr", "held-mods.json"), "utf8"));
+    assert.deepEqual([saved.version, saved.notes, saved.landingId], ["0.2.0", [line], "apply-1"]);
+  } finally { h.done(); }
+});
+
+test("`am update` says a held layout after its summary", async () => {
+  const h = nextHome();
+  try {
+    const text = await cmdUpdate({}, [], { modsDir: h.mods, env: { AUTOMAGIK_HERDR_METER: "0" }, keys, fetch: fakeFetch(h.table) });
+    assert.match(text, /^Updated Automagik Herdr 0\.1\.0 → 0\.2\.0\./);
+    assert.match(text, /\nHeld the automagik layout 0\.2\.0 ships: it shows sheet-side, sheet-tabs, not in mods\//);
+  } finally { h.done(); }
+});
+
+test("N9: once Herdr has the mods, the next update places the held layout; so does a rerun of the same release", async () => {
+  const h = nextHome();
+  const t3 = tarballWithLayout("0.3.0", NEXT_LAYOUT, [...MODS, "am-back-forward"]);
+  try {
+    assert.equal((await update(h)).installed.layout, "held");
+    // Still missing one: held again, with only that one named.
+    stockMods(h.home, ["workspace-status", "sheet-side"]);
+    const again = await repairInstall({ tgzPath: h.tgz, version: "0.2.0", modsDir: h.mods });
+    assert.deepEqual([again.layout, again.layoutHeld, again.changed], ["held", { missing: ["sheet-tabs"], off: [] }, false]);
+    assert.equal(h.live(), LAYOUT_V1);
+
+    stockMods(h.home, ["workspace-status", "sheet-side", "sheet-tabs"]);
+    const url = "https://dl.test/v0.3.0/automagik-herdr-pack-0.3.0.tgz";
+    const r = await update({ ...h, table: { ...served("0.3.0", { url, body: t3.buf }), [url]: t3.buf } });
+    assert.equal(r.installed.version, "0.3.0");
+    assert.equal(r.installed.layout, "replaced");
+    assert.equal(r.installed.layoutHeld, undefined);
+    assert.equal(h.live(), NEXT_LAYOUT);
+    assert.equal(h.ref(), NEXT_LAYOUT);
+    assert.equal(existsSync(join(h.home, "automagik-herdr", "held-mods.json")), false, "the note is gone with the hold");
+  } finally { h.done(); rmSync(t3.src, { recursive: true, force: true }); }
+  const g = nextHome();
+  try {
+    assert.equal((await update(g)).installed.layout, "held");
+    stockMods(g.home, ["workspace-status", "sheet-side", "sheet-tabs"]);
+    const r = await repairInstall({ tgzPath: g.tgz, version: "0.2.0", modsDir: g.mods });
+    assert.deepEqual([r.layout, r.changed], ["replaced", true]);
+    assert.equal(g.live(), NEXT_LAYOUT);
+  } finally { g.done(); }
+});
+
+test("N9: a mod the person switched off holds the layout, Herdr's or the pack's, and the line says to turn it on", async () => {
+  for (const mod of ["sheet-tabs", "am-tabs"]) {
+    const h = layoutHome({ next: NEXT_LAYOUT.replace("am-back-forward", "am-tabs"), ships: MODS });
+    try {
+      stockMods(h.home, ["workspace-status", "sheet-side", "sheet-tabs"]);
+      mkdirSync(join(h.home, "mods-disabled"));
+      renameSync(join(h.mods, mod), join(h.home, "mods-disabled", mod));
+      const lines = [];
+      const r = await update(h, { log: (l) => lines.push(l) });
+      assert.equal(r.installed.layout, "held", mod);
+      assert.deepEqual(r.installed.layoutHeld, { missing: [mod], off: [mod] });
+      assert.equal(h.live(), LAYOUT_V1);
+      const line = lines.find((l) => l.startsWith("Held the automagik layout"));
+      assert.match(line, new RegExp(`Switched off: ${mod} \\(turn it on in the Mods panel\\)`));
+      assert.doesNotMatch(line, /update Herdr/, "nothing Herdr lacks");
+      assert.ok(existsSync(join(h.home, "mods-disabled", mod, "main.js")), "it stays off");
+    } finally { h.done(); }
+  }
+});
+
+test("N9: a missing terminal_menu does not hold the layout (Herdr shows its own menu), nor does a mod that is a link", async () => {
+  const h = nextHome();
+  try {
+    stockMods(h.home, ["workspace-status", "sheet-side"]);
+    mkdirSync(join(h.home, "checkout", "sheet-tabs"), { recursive: true });
+    symlinkSync(join(h.home, "checkout", "sheet-tabs"), join(h.mods, "sheet-tabs"));
+    assert.equal(existsSync(join(h.mods, "am-markdown")), false);
+    const r = await update(h);
+    assert.equal(r.installed.layout, "replaced");
+    assert.equal(h.live(), NEXT_LAYOUT);
+  } finally { h.done(); }
+});
+
+test("the gate leaves edited, linked and removed layouts as they were: kept or left out, never held", async () => {
+  const record = (h) => readMarker(h.mods);
+  const place = (h, rec = record(h)) => {
+    const held = [];
+    const placed = placeLayout({ modsDir: h.mods, tgzDir: unpacked(h.home, NEXT_LAYOUT), record: rec, onHeld: (x) => held.push(x) });
+    return { placed, held };
+  };
+  const edited = nextHome(), linked = nextHome(), removed = nextHome();
+  try {
+    const mine = LAYOUT_V1.replace('"root"', '"mine"');
+    writeFileSync(join(edited.home, "layouts", "automagik.json"), mine);
+    assert.deepEqual(place(edited), { placed: "kept", held: [] });
+    assert.equal(edited.live(), mine);
+
+    const live = join(linked.home, "layouts", "automagik.json"), target = join(linked.home, "target.json");
+    writeFileSync(target, LAYOUT_V1);
+    rmSync(live);
+    symlinkSync(target, live);
+    assert.deepEqual(place(linked), { placed: "kept", held: [] });
+    assert.ok(lstatSync(live).isSymbolicLink());
+    assert.equal(readFileSync(target, "utf8"), LAYOUT_V1);
+
+    rmSync(join(removed.home, "layouts", "automagik.json"));
+    assert.deepEqual(place(removed, { ...record(removed), layout: "removed" }), { placed: "removed", held: [] });
+    assert.equal(existsSync(join(removed.home, "layouts", "automagik.json")), false);
+    assert.equal(record(removed).layout, "removed");
+  } finally { for (const h of [edited, linked, removed]) h.done(); }
+});
+
+test("with no layout there: held once Herdr has run (nothing added), added as before in a home it has not run in yet", () => {
+  const h = nextHome();
+  try {
+    rmSync(join(h.home, "layouts", "automagik.json"));
+    const tgzDir = unpacked(h.home, NEXT_LAYOUT);
+    const place = () => placeLayout({ modsDir: h.mods, tgzDir, record: readMarker(h.mods) });
+    assert.equal(place(), "held");
+    assert.equal(existsSync(join(h.home, "layouts", "automagik.json")), false);
+    // No installed.json: Herdr puts its own mods in on its first launch, so none can be missed yet.
+    rmSync(join(h.home, "installed.json"));
+    assert.equal(place(), "added");
+    assert.equal(h.live(), NEXT_LAYOUT);
+  } finally { h.done(); }
+});
+
+test("a held layout keeps the mods it names: one the release retires stays in mods/, and leaves once the layout is placed", async () => {
+  const old = NEXT_LAYOUT.replace("sheet-side", "workspace-status").replace("sheet-tabs", "am-tabs").replace("am-back-forward", "am-sidebar");
+  const h = layoutHome({ next: NEXT_LAYOUT.replace("am-back-forward", "am-sidebar"), ships: ["am-sidebar"] });
+  const t3 = tarballWithLayout("0.3.0", NEXT_LAYOUT.replace("am-back-forward", "am-sidebar"), ["am-sidebar"]);
+  try {
+    for (const f of [join(h.home, "layouts", "automagik.json"), join(h.home, "automagik-herdr", "automagik.json")]) writeFileSync(f, old);
+    const r = await update(h);
+    assert.equal(r.installed.layout, "held");
+    assert.deepEqual([r.installed.retired, r.installed.held], [[], [{ mod: "am-tabs", layouts: ["automagik"] }]]);
+    assert.ok(existsSync(join(h.mods, "am-tabs", "main.js")), "the layout on the screen still has every mod it names");
+    stockMods(h.home, ["workspace-status", "sheet-side", "sheet-tabs"]);
+    const url = "https://dl.test/v0.3.0/automagik-herdr-pack-0.3.0.tgz";
+    const next = await update({ ...h, table: { ...served("0.3.0", { url, body: t3.buf }), [url]: t3.buf } });
+    assert.equal(next.installed.layout, "replaced");
+    assert.deepEqual([next.installed.retired, next.installed.held], [["am-tabs"], []]);
+  } finally { h.done(); rmSync(t3.src, { recursive: true, force: true }); }
+});
+
+test("a held layout the migration rewrites is still the pack's own: a later run replaces it, and a rollback puts its bytes back", async () => {
+  // workspace-status → am-status (#387) is the migration's edit, not the person's.
+  const shown = `${JSON.stringify({ id: "root", children: [{ id: "spaces", content: { mod: "am-sidebar" } }, { id: "status", content: { mod: "workspace-status" } }] }, null, 2)}\n`;
+  const start = async () => {
+    const h = layoutHome({ next: NEXT_LAYOUT.replace("am-back-forward", "am-status"), ships: [...MODS, "am-status"], stock: ["workspace-status"] });
+    for (const f of [join(h.home, "layouts", "automagik.json"), join(h.home, "automagik-herdr", "automagik.json")]) writeFileSync(f, shown);
+    assert.equal((await update(h)).installed.layout, "held");
+    assert.equal(h.live(), shown.replace("workspace-status", "am-status"), "the migration ran on it");
+    return h;
+  };
+  const h = await start(), g = await start();
+  try {
+    stockMods(h.home, ["workspace-status", "sheet-side", "sheet-tabs"]);
+    assert.equal((await repairInstall({ tgzPath: h.tgz, version: "0.2.0", modsDir: h.mods })).layout, "replaced");
+    const back = rollback({ modsDir: g.mods });
+    assert.equal(back.layout, "restored");
+    assert.equal(g.live(), shown);
+    assert.equal(g.ref(), shown);
+  } finally { h.done(); g.done(); }
+});
+
 test("#387: an update swaps a kept layout's workspace-status for am-status and says so; a rollback to a pack without am-status puts it back", async () => {
-  const h = layoutHome();
+  const h = layoutHome({ stock: ["workspace-status"] });
   const withStatus = tarballWithLayout("0.2.0", LAYOUT_V2, [...MODS, "am-status"]);
   const url = "https://dl.test/v0.2.0/automagik-herdr-pack-0.2.0.tgz";
   const table = { ...served("0.2.0", { url, body: withStatus.buf }), [url]: withStatus.buf };
@@ -1018,7 +1228,7 @@ test("#387: an update swaps a kept layout's workspace-status for am-status and s
 });
 
 test("#387: an update leaves a kept layout placing workspace-status twice and says why", async () => {
-  const h = layoutHome();
+  const h = layoutHome({ stock: ["workspace-status"] });
   const withStatus = tarballWithLayout("0.2.0", LAYOUT_V2, [...MODS, "am-status"]);
   const url = "https://dl.test/v0.2.0/automagik-herdr-pack-0.2.0.tgz";
   const table = { ...served("0.2.0", { url, body: withStatus.buf }), [url]: withStatus.buf };

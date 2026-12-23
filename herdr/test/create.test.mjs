@@ -1121,23 +1121,27 @@ function fakeCli(answer, code = 0, stderr = "") {
   writeFileSync(join(bin, "run.sh"), `shift\nprintf '%s\\n' "$*" >> "${bin}/args.log"\ncat "${bin}/answer.json"\ncat "${bin}/error.txt" >&2\nexit ${code}\n`);
   return () => readFileSync(join(bin, "args.log"), "utf8").trim().split("\n");
 }
+// The form's own restart: the Bots list's Restart and Switch's Apply & restart still use it.
+const pressRestart = async ({ form, cx }, machine = null, options = {}) => { form.restart({ key: project, machine }, OMP, cx, options); await cx.settle(); };
 const menu = (extra = {}) => open({ form: "menu", bot: OMP.id, name: OMP.name, planned: false, machine: null, terminal: null, live: null, ...extra });
 
 const editAndHistory = ["Edit bot…", "History ▸"];
 const switchAgent = "Switch agent / model… ▸";
-const runningRows = ["Open pane", "Restart", "New conversation", switchAgent, "Stop", ...editAndHistory, "Unlink pane", "Delete…"];
+// Open, Restart, New conversation and Stop moved to the row's own menu: row-menu.test.mjs holds
+// their rows, pane-actions.test.mjs what they run and say.
+const runningRows = [switchAgent, ...editAndHistory, "Unlink pane", "Delete…"];
 const stopPin = "fakecore/t5/1";
 for (const [name, props, expected] of [
   ["running", { live: "t5", deletePin: stopPin, terminal: "t3" }, runningRows],
   ["stopped", { terminal: "t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
-  ["label-only", { focus: "t5", terminal: "t3" }, ["Open pane", "Restart", switchAgent, ...editAndHistory, "Delete…"]],
-  ["no attachment evidence yet", { live: "t5" }, runningRows.filter((row) => row !== "Stop")],
+  ["label-only", { focus: "t5", terminal: "t3" }, [switchAgent, ...editAndHistory, "Delete…"]],
+  ["no attachment evidence yet", { live: "t5" }, runningRows],
   ["planned", { planned: true, live: "t5", deletePin: stopPin }, [...editAndHistory, "Delete…"]],
   ["linked-online", { machine: "vm", live: "vm/t5", deletePin: stopPin }, runningRows],
-  ["linked label-only", { machine: "vm", focus: "vm/t5" }, ["Open pane", "Restart", switchAgent, ...editAndHistory, "Delete…"]],
+  ["linked label-only", { machine: "vm", focus: "vm/t5" }, [switchAgent, ...editAndHistory, "Delete…"]],
   ["linked-stopped", { machine: "vm", terminal: "vm/t3" }, ["Start", switchAgent, "Link focused pane", ...editAndHistory, "Delete…"]],
   ["linked-offline", { machine: "vm", stale: true, live: "vm/t5", deletePin: stopPin }, ["History ▸"]],
-  ["paired Hermes", { live: "t5", deletePin: stopPin, hermes: { profile: "default" } }, ["Open pane", "Restart", "Stop", ...editAndHistory, "Unlink pane", "Delete…"]],
+  ["paired Hermes", { live: "t5", deletePin: stopPin, hermes: { profile: "default" } }, [...editAndHistory, "Unlink pane", "Delete…"]],
   ["stopped paired Hermes", { terminal: "t3", hermes: { profile: "default" } }, ["Start", "Link focused pane", ...editAndHistory, "Delete…"]],
 ]) {
   test(`PR 5 ordered menu rows for a ${name} bot`, async () => {
@@ -1147,83 +1151,6 @@ for (const [name, props, expected] of [
     assert.deepEqual(rows, expected);
   });
 }
-
-for (const machine of [null, "vm"]) {
-  test(`menu Stop on ${machine ?? "this computer"} calls the CLI once and refreshes`, async () => {
-    const terminal = machine ? "vm/t5" : "t5";
-    const stopped = !machine;
-    const args = fakeCli({ id: OMP.id, stopped, ...(stopped ? { terminal } : { running: false }) });
-    const { draw, click } = await menu({ machine, live: terminal, deletePin: stopPin });
-    draw();
-    await click("menu-stop");
-    const on = machine ? " --machine vm" : "";
-    assert.deepEqual(args(), [`stop ${OMP.id} --project ${project}${on} --expect-pane ${stopPin} --json`]);
-    assert.deepEqual(state.runs, [["am-sidebar.refresh", undefined]]);
-    assert.deepEqual(state.closed, ["o9"]);
-    assert.equal(state.notes.at(-1)?.body, stopped ? `Stopped ${OMP.name}.` : `${OMP.name} isn't running.`);
-  });
-}
-
-test("menu Stop retries separately for work and helpers, retaining the pane pin", async () => {
-  // checkRmIdle and checkRmStop in automagik-herdr.mjs, with the test bot's name and helper count.
-  const working = `${OMP.name} is working. Wait for an idle pane or pass --force to stop it now.`;
-  const helpers = "2 helper panes will also stop. Pass --confirm-helpers to confirm.";
-  const args = fakeCli({ refused: "working", error: working }, 1, `am: ${working}`);
-  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
-  draw();
-  await click("menu-stop");
-  assert.match(textOf(draw()), /The bot is working\. Stopping it now will interrupt its work\./);
-  assert.equal(textOf(nodes.get("menu-stop-force")), "Stop anyway");
-  assert.equal(nodes.has("bot-copy-recovery"), false);
-  fakeCli({ refused: "helpers", helpers: 2, error: helpers }, 1, `am: ${helpers}`);
-  await click("menu-stop-force");
-  const body = textOf(draw());
-  assert.match(body, /2 helper panes will also stop\./);
-  assert.doesNotMatch(body, /--|b-ompaaaaaaa|\/proj/);
-  assert.equal(textOf(nodes.get("menu-stop-helpers")), "Stop with its helpers");
-  assert.equal(nodes.has("bot-copy-recovery"), false);
-  fakeCli({ id: OMP.id, stopped: true, terminal: "vm/t5" });
-  await click("menu-stop-helpers");
-  const command = `stop ${OMP.id} --project ${project} --machine vm --expect-pane ${stopPin}`;
-  assert.deepEqual(args(), [
-    `${command} --json`, `${command} --force --json`, `${command} --force --confirm-helpers --expect-helpers 2 --json`,
-  ]);
-});
-
-for (const [refused, error, copy] of [
-  // rmPaneChanged in automagik-herdr.mjs.
-  ["pane-changed", "The bot's pane changed. Check the bot and try again.", "The bot's pane changed. Reopen its menu to try again."],
-  // assertOwner in actOnBotAttachment in automagik-herdr.mjs.
-  ["pane-owner", "The pane may belong to another bot. Nothing was changed.", "This pane or one of its helpers may belong to another bot. Check the panes before stopping."],
-  // assertNoUnboundRmPane in automagik-herdr.mjs, with the stop-only suffix.
-  ["unbound-pane", "The pane is running without an attachment record, so it cannot be stopped from here. Stop it in its own terminal.",
-    "Another pane carries this bot's name but isn't linked to it. Stop that pane in its own terminal."],
-  // pane action error after appendLinkedDetach fails in automagik-herdr.mjs.
-  ["detach-failed", "The pane was stopped, but its attachment couldn't be closed. Couldn't detach the pane on its machine. Check its attachment and try again.",
-    "The pane stopped, but its link couldn't be cleared. Check the bot's pane before trying again."],
-]) {
-  test(`menu Stop maps ${refused} to plain copy without offering the failed command`, async () => {
-    fakeCli({ refused, error, ...(refused === "detach-failed" ? { paneAction: "stopped" } : {}) }, 1, `am: ${error}`);
-    const { form, draw, click } = await menu({ live: "t5", deletePin: stopPin });
-    draw();
-    await click("menu-stop");
-    assert.equal(form.error, copy);
-    assert.doesNotMatch(textOf(draw()), /--|b-ompaaaaaaa|\/proj/);
-    for (const id of ["menu-stop-force", "menu-stop-helpers", "bot-copy-recovery"]) assert.equal(nodes.has(id), false, id);
-  });
-}
-
-test("menu Stop interrupted by Herdr offers a pinned terminal retry", async () => {
-  fakeCli(null, 143);
-  const { cx, form, draw, click } = await menu({ live: "t5", deletePin: stopPin });
-  draw();
-  await click("menu-stop");
-  assert.equal(form.error, `Herdr was interrupted while stopping ${OMP.name}. Check the panes before retrying from a terminal.`);
-  draw();
-  assert.equal(textOf(nodes.get("bot-copy-recovery")), "Copy command");
-  await click("bot-copy-recovery");
-  assert.equal(cx.clip, `am stop ${OMP.id} --project ${project} --expect-pane ${stopPin}`);
-});
 
 test("PR 5 closed linked Hermes menu omits headers and permanent notes", async () => {
   const { draw, click } = await menu({ machine: "vm", live: "vm/t5", hermes: { profile: "default" } });
@@ -1245,8 +1172,6 @@ test("PR 5 menu actions retain their single CLI invocation and cancellation uses
   const calls = fakeCli({ terminal: "t5", canceled: true });
   for (const [action, props, args] of [
     ["start", {}, ["start", OMP.id, "--project", project, "--space", "s1"]],
-    ["restart", { live: "t5" }, ["restart", OMP.id, "--project", project]],
-    ["restart-fresh", { live: "t5" }, ["restart", OMP.id, "--project", project, "--fresh"]],
     ["attach", { terminal: "t3" }, ["attach", OMP.id, "t3", "--project", project]],
     ["detach", { live: "t5" }, ["detach", OMP.id, "--project", project]],
     ["inspect", {}, ["history", OMP.id, "--project", project]],
@@ -1296,7 +1221,7 @@ const duplicateStartError = "pi-bot has duplicate live labels in vm/t5, vm/t6; i
 const startTimeoutError = "hc run on vm didn't answer within 15 s; vm/t8 may be a worker still starting on a chosen agent home (its launch in automagik-herdr/workers.jsonl is unresolved); it can't be a Bot's seat. It was left as it is."; // 6693–6699, 15877
 const treeTurnError = "hc get t7 failed (offline): --tree can't tell whether it is mid-turn. Nothing was started."; // 8365, 8388
 
-for (const action of ["stop", "delete"]) {
+for (const action of ["delete"]) {
   test(`#2300 menu ${action} keeps the unreachable machine and its cause`, async () => {
     seed([MAIN, OMP]);
     // remoteKeyOf's CliError and fake-hc's execUnanswered message.
@@ -1305,27 +1230,13 @@ for (const action of ["stop", "delete"]) {
     const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
     draw();
     await click(`menu-${action}`);
-    if (action === "delete") {
-      draw();
-      await click("delete-stop");
-    }
+    draw();
+    await click("delete-stop");
     assert.ok(textOf(draw()).includes("Herdr couldn't reach vm (vm stopped answering). Check the connection and try again."));
     assert.equal(nodes.has("bot-copy-recovery"), false);
     assert.equal(calls().length, 1);
   });
 }
-
-test("#2301 Stop omits empty parentheses when the linked machine's cause cleans to nothing", async () => {
-  seed([MAIN, OMP]);
-  // unreachable at automagik-herdr.mjs:882, with a punctuation-only hc message.
-  const error = "vm can't be reached: .";
-  fakeCli({ refused: "machine-unreachable", error }, 1, `am: ${error}\n`);
-  const { draw, click } = await menu({ machine: "vm", live: "vm/t5", deletePin: stopPin });
-  draw();
-  await click("menu-stop");
-  const text = textOf(draw());
-  assert.ok(text.includes("Herdr couldn't reach vm. Check the connection and try again."), text);
-});
 
 for (const save of [false, true]) {
   test(`#2301 ${save ? "Save & start" : "Start"} offers the CLI's deadline recovery command`, async (t) => {
@@ -1546,10 +1457,9 @@ for (const [name, action, refused, error, expected] of [
       : action === "attach" ? { terminal: "t3" } : action === "linked-start" ? { machine: "vm" } : {};
     const { form, cx, draw, click } = await menu(props);
     draw();
-    if (action === "restart-tree") {
-      form.restart({ key: project }, OMP, cx, { tree: true });
-      await cx.settle();
-      assert.match(calls()[0], / --tree --json$/);
+    if (action.startsWith("restart")) {
+      await pressRestart({ form, cx }, null, action === "restart-tree" ? { tree: true } : {});
+      if (action === "restart-tree") assert.match(calls()[0], / --tree --json$/);
     } else await click(`menu-${action === "linked-start" ? "start" : action}`);
     assert.ok(textOf(draw()).includes(expected), textOf(draw()));
     if (!name.startsWith("unmapped")) {
@@ -1716,45 +1626,6 @@ test("menu Edit bot opens the Edit form for the bot and closes the menu", async 
   assert.deepEqual(state.closed, ["o9"]);
 });
 
-test("menu Focus: the bot's pane by agent.focus when Herdr shows it", async () => {
-  seed([MAIN, OMP]);
-  state.panes = [{ terminal: "t5" }];
-  try {
-    const { draw, click } = await menu({ live: "t5" });
-    draw();
-    await click("menu-focus");
-  } finally { state.panes = []; }
-  assert.deepEqual(state.runs.at(-1), ["agent.focus", { terminal: "t5" }]);
-  assert.deepEqual(state.closed, ["o9"]);
-});
-
-test("menu Focus: the session the menu was drawn for is focused (#1875)", async () => {
-  seed([MAIN, OMP]);
-  state.panes = [{ terminal: "t5" }];
-  state.terminals = [{ address: "t5", state: "live", created_ms: 200 }];
-  try {
-    const { draw, click } = await menu({ live: "t5", liveCreated: 200 });
-    draw();
-    await click("menu-focus");
-  } finally { state.panes = []; state.terminals = []; }
-  assert.deepEqual(state.runs.at(-1), ["agent.focus", { terminal: "t5" }]);
-  assert.deepEqual(state.closed, ["o9"]);
-});
-
-test("menu Focus: a pane reused after the menu was drawn is not focused (#1875)", async () => {
-  seed([MAIN, OMP]);
-  state.panes = [{ terminal: "t5" }];
-  state.terminals = [{ address: "t5", state: "live", created_ms: 300 }];
-  try {
-    // The menu was drawn for the t5 generated at 200; the address now names another session.
-    const { draw, click } = await menu({ live: "t5", liveCreated: 200 });
-    draw();
-    await click("menu-focus");
-  } finally { state.panes = []; state.terminals = []; }
-  assert.equal(state.runs.filter(([name]) => name === "agent.focus").length, 0, "the click is unavailable");
-  assert.deepEqual(state.closed, ["o9"], "the menu closes rather than acting on the replacement");
-});
-
 test("menu Detach: the CLI's detach for the bot and its project; a refusal is shown", async () => {
   seed([MAIN, OMP]);
   const args = fakeCli({ id: OMP.id, detached: ["t5"] });
@@ -1813,7 +1684,7 @@ test("Attach with an empty known list says it is looking until discovery answers
   assert.match(textOf(index(form.render(cx))), /No bots on this computer yet/);
 });
 
-// ---- #88 review: pick while discovering, a failed prompt read, Focus as the row's click, busy labels ----
+// ---- #88 review: pick while discovering, a failed prompt read, busy labels ----
 
 test("Bot settings (pick) with an empty known list says it is looking, never New bot alone, until discovery answers", async () => {
   state.spaces = [{ id: "s1", folder: project, machine: null }];
@@ -1832,33 +1703,6 @@ test("Bot settings (pick) with an empty known list says it is looking, never New
   assert.ok(nodes.has("pick-new"), "discovery answered with no bot: New bot");
 });
 
-test("menu Focus does what the row's click does: a kept pane with no pane opens as a tab after its starter's", async () => {
-  seed([MAIN, OMP]);
-  state.panes = [{ terminal: "t1", tab: "tab1" }];
-  state.spaces = [{ id: "s1", folder: project, machine: null, tabs: [{ id: "tab1", index: 1 }] }];
-  // Herdr gives the kept terminal its pane in a new tab.
-  state.runFault = (name) => { if (name === "terminal.keep") state.panes.push({ terminal: "t5", tab: "tab2" }); };
-  try {
-    const { draw, click } = await menu({ live: "t5", worker: { terminal: "t5", botTerminal: "t1", name: OMP.name } });
-    draw();
-    await click("menu-focus");
-  } finally { state.runFault = null; state.panes = []; }
-  const names = state.runs.map(([name]) => name);
-  assert.deepEqual(names.slice(0, 3), ["space.select", "tab.select", "terminal.keep"]);
-  assert.deepEqual(state.runs[2], ["terminal.keep", { terminal: "t5", place: "tab" }]);
-  assert.ok(!names.includes("terminal.peek"), "not a peek");
-  assert.deepEqual(state.closed, ["o9"]);
-});
-
-test("menu Focus with no pane and no starter's tab peeks, as the row's click does", async () => {
-  seed([MAIN, OMP]);
-  const { draw, click } = await menu({ live: "t5", worker: { terminal: "t5", botTerminal: null, name: OMP.name } });
-  draw();
-  await click("menu-focus");
-  assert.deepEqual(state.runs.at(-1), ["terminal.peek", { terminal: "t5" }]);
-  assert.deepEqual(state.closed, ["o9"]);
-});
-
 test("menu busy labels: only the running action's item changes", async () => {
   seed([MAIN, OMP]);
   fakeCli({ id: OMP.id, detached: ["t5"] });
@@ -1866,15 +1710,13 @@ test("menu busy labels: only the running action's item changes", async () => {
   form.detach(cx); // its spawn hasn't run yet: Detach is in progress
   draw();
   assert.equal(textOf(nodes.get("menu-detach")), "Unlinking…");
-  for (const [id, label] of [["menu-restart", "Restart"], ["menu-restart-fresh", "New conversation"]]) {
-    assert.equal(textOf(nodes.get(id)), label, id);
-  }
+  assert.equal(textOf(nodes.get("menu-restart-on")), switchAgent);
   await cx.settle();
   const r = await menu({ live: "t5", terminal: "t9" });
-  r.form.restart({ key: project }, { id: OMP.id }, r.cx, { fresh: true });
+  r.form.restart({ key: project }, { id: OMP.id }, r.cx, { agent: "codex" });
   r.draw();
-  assert.equal(textOf(nodes.get("menu-restart-fresh")), "Restarting…");
-  assert.equal(textOf(nodes.get("menu-restart")), "Restart", "a fresh restart leaves plain Restart's label");
+  assert.match(textOf(nodes.get("menu-restart-on")), /^Applying…/);
+  assert.equal(textOf(nodes.get("menu-detach")), "Unlink pane");
   await r.cx.settle();
 });
 
@@ -1921,7 +1763,7 @@ test("menu on a linked machine, running: Unlink passes --machine", async () => {
   seed([MAIN, OMP]);
   const there = await menu({ machine: "vm", live: "vm/t8", terminal: "vm/t3" });
   there.draw();
-  for (const id of ["menu-focus", "menu-detach", "menu-restart"]) assert.ok(nodes.has(id), id);
+  assert.ok(nodes.has("menu-detach"));
   assert.ok(!nodes.has("menu-attach"));
   state.calls = [];
   await there.click("menu-detach");
@@ -2021,12 +1863,10 @@ test("PR 5 repair #1208: Edit Save keeps worker.agentHome when instructions chan
   assert.deepEqual(saved.worker, worker);
 });
 
-test("menu Restart queued: the click shows the bot's name and when it will restart", async () => {
+test("Restart queued: the notice shows the bot's name and when it will restart", async () => {
   seed([MAIN, OMP]);
   fakeCli({ queued: true, terminal: "t5", reason: "blocked", dialog: { question: "Do you want to proceed?", who: "the owner" } });
-  const { draw, click } = await menu({ live: "t5", terminal: "t5" });
-  draw();
-  await click("menu-restart");
+  await pressRestart(await menu({ live: "t5", terminal: "t5" }));
   assert.equal(state.notes.length, 1);
   assert.deepEqual(state.notes[0], { title: "Bots", level: "info", timeout: 15000,
     body: `${OMP.name} will restart when you answer its prompt.` });
@@ -2112,9 +1952,8 @@ test("menu Restart with its helpers for a linked bot sends both --tree and --for
   const args = fakeCli({ refused: "helpers", terminal: "vm/t8" }, 1);
   state.timeoutProbe = "honours";
   t.after(() => { delete state.timeoutProbe; });
-  const { draw, click } = await menu({ machine: "vm", live: "vm/t8", terminal: "vm/t8" });
-  draw();
-  await click("menu-restart");
+  const { form, cx, draw, click } = await menu({ machine: "vm", live: "vm/t8", terminal: "vm/t8" });
+  await pressRestart({ form, cx }, "vm");
   draw();
   fakeCli({ terminal: "vm/t100", replaced: "vm/t8" });
   await click("menu-restart-helpers");
@@ -2126,9 +1965,8 @@ test("menu Restart with its helpers for a linked bot sends both --tree and --for
 test("a repeated Restart anyway click does not read a cleared retry choice", async () => {
   seed([MAIN, OMP]);
   const args = fakeCli({ refused: "working" }, 1);
-  const { cx, draw, click } = await menu({ live: "t5" });
-  draw();
-  await click("menu-restart");
+  const { form, cx, draw } = await menu({ live: "t5" });
+  await pressRestart({ form, cx });
   fakeCli({ terminal: "t100" });
   draw();
   const press = nodes.get("menu-restart-force").click;
@@ -2142,9 +1980,8 @@ test("menu Restart anyway keeps the fresh conversation selected on the first att
   seed([MAIN, OMP]);
   const args = fakeCli({ refused: "working", error: "The bot is working." }, 1,
     "The bot is working; wait until it is idle or pass --force.\n");
-  const { draw, click } = await menu({ live: "t5" });
-  draw();
-  await click("menu-restart-fresh");
+  const { form, cx, draw, click } = await menu({ live: "t5" });
+  await pressRestart({ form, cx }, null, { fresh: true });
   draw();
   fakeCli({ terminal: "t100" });
   await click("menu-restart-force");
@@ -2181,9 +2018,8 @@ test("menu restart with an unconfirmed attachment copies the link command for th
   fakeCli({ refused: "attachment-unconfirmed", terminal: "vm/t8", error: "Unexpected wording." }, 1);
   state.timeoutProbe = "honours";
   t.after(() => { delete state.timeoutProbe; });
-  const { cx, draw, click } = await menu({ machine: "vm", live: "vm/t8" });
-  draw();
-  await click("menu-restart");
+  const { form, cx, draw, click } = await menu({ machine: "vm", live: "vm/t8" });
+  await pressRestart({ form, cx }, "vm");
   const view = draw();
   assert.match(textOf(view), /running in a pane that is not linked to it here/);
   await click("bot-copy-recovery");
@@ -2195,9 +2031,8 @@ test("Fable: menu restart shows target ledger mismatch guidance without a retry 
   const args = fakeCli({ refused: "target-ledger-mismatch", terminal: "vm/t8", error: "Unexpected wording mentioning --force." }, 1);
   state.timeoutProbe = "honours";
   t.after(() => { delete state.timeoutProbe; });
-  const { draw, click } = await menu({ machine: "vm", live: "vm/t8" });
-  draw();
-  await click("menu-restart");
+  const { form, cx, draw } = await menu({ machine: "vm", live: "vm/t8" });
+  await pressRestart({ form, cx }, "vm");
   const copy = textOf(draw());
   assert.match(copy, /Inspect the pane on that machine before restarting/);
   assert.doesNotMatch(copy, /--force|--fresh|Copy (?:link )?command/);
@@ -2653,4 +2488,43 @@ test("Edit Delete waits for its pane detection to finish", async () => {
   await cx.settle();
   index(form.render(cx));
   assert.equal(typeof nodes.get("bot-delete")?.click, "function");
+});
+
+// ---- one action opened by itself from the row's menu (props.view) ----
+
+test("a row menu's own view draws only its action and starts it at once", async () => {
+  seed([MAIN, OMP]);
+  state.spaces = [{ id: "s1", folder: project }];
+  state.terminals = [{ address: "t3", state: "live", program: { agent: true } }];
+  let ran = 0;
+  for (const [view, props, id, args] of [
+    ["start", {}, "menu-start", ["start", OMP.id, "--project", project, "--space", "s1"]],
+    ["attach", { terminal: "t3" }, "menu-attach", ["attach", OMP.id, "t3", "--project", project]],
+    ["detach", { live: "t5" }, "menu-detach", ["detach", OMP.id, "--project", project]],
+    ["cancel-restart", { live: "t5" }, "menu-cancel-restart", ["restart", "--cancel", OMP.id, "--project", project]],
+    ["history", {}, "menu-inspect", ["history", OMP.id, "--project", project]],
+  ]) {
+    state.closed = [];
+    const calls = fakeCli({ refused: "x", error: "Refused for the test." }, 1);
+    const { draw } = await menu({ view, ...props });
+    draw();
+    assert.equal(calls().at(-1), [...args, "--json"].join(" "), view);
+    assert.equal(calls().length, ran += 1, "once");
+    assert.deepEqual([...nodes.keys()].filter((k) => /^(menu-|delete-)/.test(k) && k !== "menu-history"), [id], view);
+    assert.deepEqual(state.closed, [], "a refusal stays on screen");
+  }
+});
+
+test("a row menu's Switch and Delete views open on their own controls, and Cancel closes Delete", async () => {
+  seed([MAIN, OMP]);
+  const switched = await menu({ view: "switch", agent: OMP.agent });
+  switched.draw();
+  assert.ok(nodes.has("menu-restart-on") && !nodes.has("menu-configure") && !nodes.has("menu-delete"));
+  assert.equal(switched.form.swapOpen, true);
+  state.closed = [];
+  const { draw, click } = await menu({ view: "delete" });
+  draw();
+  assert.ok(nodes.has("delete-confirm"), [...nodes.keys()].join(" "));
+  await click("delete-cancel");
+  assert.deepEqual(state.closed, ["o9"]);
 });

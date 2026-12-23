@@ -2,10 +2,13 @@
 // journalled (a failure undoes every one done). The routes that use it are layout-safe-matrix*.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { change, removePath } from "../mods/am-sidebar/layoutSafe.mjs";
+import { formatMarker, layoutNeeds } from "../mods/am-sidebar/release.js";
+import { applyUpdate, placeLayout, prevSetOf, readMarker, rollback } from "../mods/am-sidebar/update.mjs";
 
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const layout = (...mods) => JSON.stringify({ id: "root", children: mods.map((m, i) => ({ id: `b${i}`, content: { mod: m } })) });
@@ -280,4 +283,94 @@ test("#494: a linked mods/ refuses an op in it before anything, in its own words
   const off = change(h.app, [{ op: "move", from: join(h.app, "mods-disabled", "c"), to: join(h.kept, "c"), mkdir: true }]);
   assert.equal(off.refused, null);
   assert.ok(existsSync(join(h.kept, "c", "main.js")));
+});
+
+// ---- N17: a rollback never leaves a layout naming a mod that came with the pack it rolls out ----
+
+/**
+ * The pack at 0.1.0 (am-sidebar, am-tabs) with its own layout shown, and a 0.2.0 that adds
+ * am-back-forward and a layout naming it and Herdr's sheet-tabs. `herdr`: this Herdr's own mods.
+ */
+function packHome(t, { herdr }) {
+  const h = home(t);
+  const state = join(h.app, "automagik-herdr"), live = join(h.app, "layouts", "automagik.json"), ref = join(state, "automagik.json");
+  const BEFORE = layout("am-sidebar", "am-tabs"), AFTER = layout("am-sidebar", "sheet-tabs", "am-back-forward");
+  const pack = (dir, version, mods) => {
+    for (const m of mods) { write(join(dir, m, "main.js"), `// ${m} ${version}\n`); write(join(dir, m, "mod.json"), "{}"); }
+    write(join(dir, "am-sidebar", "VERSION"), `${version}\n`);
+    write(join(dir, "am-sidebar", "release.js"), `export const PACK_MODS = ${JSON.stringify(mods)};\n`);
+    write(join(dir, "am-sidebar", "update.mjs"), "// the pack's updater\n");
+  };
+  pack(h.mods, "0.1.0", ["am-sidebar", "am-tabs"]);
+  for (const m of herdr) write(join(h.mods, m, "main.js"), `// Herdr's ${m}\n`);
+  write(join(h.app, "installed.json"), "{}");
+  write(join(state, "installed-by-install.sh"), formatMarker({ version: "0.1.0", mods: ["am-sidebar", "am-tabs"], layout: "added" }));
+  write(live, BEFORE);
+  write(ref, BEFORE);
+  const src = join(h.root, "src"), tgz = join(h.root, "pack.tgz"), mods = ["am-sidebar", "am-tabs", "am-back-forward"];
+  pack(src, "0.2.0", mods);
+  write(join(src, "layouts", "automagik.json"), AFTER);
+  execFileSync("tar", ["czf", tgz, "-C", src, ...mods, "layouts"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const read = (path) => readFileSync(path, "utf8");
+  return { ...h, BEFORE, AFTER, live: () => read(live), ref: () => read(ref), file: live,
+    update: async () => {
+      await applyUpdate({ tgzPath: tgz, version: "0.2.0", modsDir: h.mods });
+      return placeLayout({ modsDir: h.mods, tgzDir: src, record: readMarker(h.mods) });
+    },
+    // Every mod the layout names is in mods/: what Herdr needs to show it.
+    shows: () => [...layoutNeeds(JSON.parse(read(live))).blocks].every((m) => existsSync(join(h.mods, m, "main.js"))) };
+}
+
+test("N17: a rollback puts the old layout back with the old folders: nothing names the new mod once it left", async (t) => {
+  const h = packHome(t, { herdr: ["sheet-tabs"] });
+  assert.equal(await h.update(), "replaced");
+  assert.equal(h.live(), h.AFTER);
+  const back = rollback({ modsDir: h.mods });
+  assert.equal(back.layout, "restored");
+  assert.equal(existsSync(join(h.mods, "am-back-forward")), false, "the new mod left with its pack");
+  assert.equal(h.live(), h.BEFORE);
+  assert.equal(h.ref(), h.BEFORE);
+  assert.ok(h.shows());
+  // And forward again: the new layout with the new mod.
+  assert.equal(rollback({ modsDir: h.mods }).layout, "restored");
+  assert.equal(h.live(), h.AFTER);
+  assert.ok(h.shows());
+});
+
+test("N17: after a held layout, a rollback and a roll forward both keep the old one, never the held one", async (t) => {
+  const h = packHome(t, { herdr: [] });
+  assert.equal(await h.update(), "held");
+  assert.equal(h.live(), h.BEFORE);
+  for (const version of ["0.1.0", "0.2.0"]) {
+    const r = rollback({ modsDir: h.mods });
+    assert.deepEqual([r.version, r.layout], [version, "same"]);
+    assert.equal(h.live(), h.BEFORE);
+    assert.equal(h.ref(), h.BEFORE);
+    assert.equal(readFileSync(join(prevSetOf(h.mods), ".layout.json"), "utf8"), h.BEFORE);
+    assert.ok(h.shows());
+  }
+});
+
+test("N17: a rollback with an edited or linked layout naming the new mod is refused, nothing moved; a removed one stays removed", async (t) => {
+  for (const shape of ["edited", "linked"]) {
+    const h = packHome(t, { herdr: ["sheet-tabs"] });
+    assert.equal(await h.update(), "replaced");
+    const mine = shape === "edited" ? h.AFTER.replace('"root"', '"mine"') : h.AFTER;
+    if (shape === "linked") {
+      write(join(h.root, "ext.json"), mine);
+      rmSync(h.file);
+      symlinkSync(join(h.root, "ext.json"), h.file);
+    } else writeFileSync(h.file, mine);
+    assert.throws(() => rollback({ modsDir: h.mods }), /nothing rolled back: am-back-forward would leave mods\/, but the automagik layout still names it/, shape);
+    assert.equal(h.live(), mine);
+    assert.equal(lstatSync(h.file).isSymbolicLink(), shape === "linked");
+    assert.equal(readMarker(h.mods).version, "0.2.0");
+    assert.ok(h.shows(), shape);
+  }
+  const h = packHome(t, { herdr: ["sheet-tabs"] });
+  await h.update();
+  rmSync(h.file);
+  rollback({ modsDir: h.mods });
+  assert.equal(existsSync(h.file), false);
+  assert.equal(h.ref(), h.BEFORE);
 });

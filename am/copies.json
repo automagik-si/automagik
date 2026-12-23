@@ -54,6 +54,10 @@
       "to": "am/agentPath.mjs"
     },
     {
+      "from": "herdr/mods/am-sidebar/agentUpdate.mjs",
+      "to": "am/agentUpdate.mjs"
+    },
+    {
       "from": "herdr/mods/am-sidebar/agyPrompt.js",
       "to": "am/agyPrompt.js"
     },
@@ -242,6 +246,14 @@
       "to": "am/pack-keys.json"
     },
     {
+      "from": "herdr/mods/am-sidebar/paneActions.js",
+      "to": "am/paneActions.js"
+    },
+    {
+      "from": "herdr/mods/am-sidebar/paneOps.mjs",
+      "to": "am/paneOps.mjs"
+    },
+    {
       "from": "plugin-lane/keys.json",
       "to": "am/plugin-lane-keys.json"
     },
@@ -416,6 +428,10 @@
     {
       "from": "herdr/mods/am-sidebar/revive.js",
       "to": "am/revive.js"
+    },
+    {
+      "from": "herdr/mods/am-sidebar/rowMenu.js",
+      "to": "am/rowMenu.js"
     },
     {
       "from": "herdr/mods/am-sidebar/sessionFiles.mjs",

@@ -19,7 +19,9 @@ import { AGY_LOCAL_LIMIT, AGY_PER_TICK, AGY_READ_LINES, AGY_READ_MS, AGY_REMOTE_
 import { machineGate } from "./discover.js";
 import { discoverProjects, discoverySnapshot, restoreDiscovery, watchProject, paneKeyOfFolder } from "./bots.js";
 import { BOT_LABEL } from "./model.js";
-import { BotForm, FORM_SIZE } from "./create.js";
+import { BotForm, openBotForm } from "./create.js";
+import { BOTS_SAVED, RowMenu, herdrIo, openRowMenu } from "./rowMenuView.js";
+import { PaneRunner, RUNNING_KEY, runningText } from "./paneActions.js";
 import { SpaceIconDialog, spaceIconOverlay } from "./spaceIcon.js";
 import { ensureTheme, themeSettled } from "./theme.js";
 import { SHARED_RENAMES, carryShared } from "./migrate.js";
@@ -36,15 +38,6 @@ import { workerClick, rowWorker, openWorkerTab } from "./workerTab.js";
 import { liveFrom, liveOf, botTerminals, buildTree, placeTrees, placesOf, withSpaceless, knownBots, liveBots, nextWake, projectId, secondLine, modelTextsUpdate, argvToAsk, argvAfter, argvReader, spaceRowOrder, clickActionOf, ledgerSessions, heldTerminals, listedKeyOf, parentMarkText, orderMachines, movedToTop, readMachineOrder, programForApp, needsYouText, ownerQuestionOf, OWNER_QUESTION, RATE_LIMITED, rateLimitObservation } from "./rows.js";
 import { rateLimitDialog } from "./restart.js";
 import { dueRemoteProbes, remoteModelMachines } from "./modelsRemote.js";
-
-// The pack itself as a dialog: the bot form (create.js), or the attach picker, the Bots list
-// and a bot row's menu as a popup (a popup is as tall as its items; height is only the most).
-// The Bots list's rows carry Edit / Start / Restart, so it is as wide as the menu.
-function openBotForm(form, kind = "dialog") {
-  openOverlay(kind === "popup"
-    ? { mod: "am-sidebar", kind: "popup", width: form.form === "attach" ? 300 : 380, height: form.form === "menu" ? 640 : 360, props: form }
-    : { mod: "am-sidebar", kind: "dialog", modal: true, ...(form.form === "create" || form.form === "edit" ? FORM_SIZE : { width: 560, height: 0.85 }), props: form });
-}
 
 // A terminal row's click: its pane when it has one, else a peek (a parked seat has no pane).
 function focusOrPeek(terminal) {
@@ -127,7 +120,6 @@ const SKIPPED = Symbol("agy read skipped");
 const PETS = "am-sidebar-pets";
 // The last bot discovery (bots.js discoverySnapshot), in the mod's localStorage: drawn at
 // startup until the first discovery answers.
-const BOTS_SAVED = "bots.last";
 // The last accepted update's advisory text, shared across sidebar copies until dismissed.
 const UPDATE_ADVISORIES = "am.sidebar.update-advisories";
 const hasAdvisories = (notes) => Array.isArray(notes) && notes.length > 0
@@ -158,6 +150,7 @@ export default class Spaces extends View {
     carryShared(shared, setShared, SHARED_OLD);
     // Opened as a dialog (New bot, Edit, Attach as bot…): the form only, no sidebar.
     const p = props() ?? given;
+    if (p?.form === "row") { this.form = new RowMenu(p, cx); return; } // an agent row's menu
     if (p?.form) { this.form = new BotForm(p, cx); return; }
     if (p?.spaceIcon) { this.form = new SpaceIconDialog(p, cx); return; } // a space's icon (spaceIcon.js)
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
@@ -191,7 +184,12 @@ export default class Spaces extends View {
     });
     // `git status` walks the whole tree, on another machine a process there:
     // only when its answer could have changed (see `due`).
-    cx.timer.every(250, (cx) => { this.checkNew(cx); this.botTick(cx); this.updater.request(); });
+    cx.timer.every(250, (cx) => { this.checkNew(cx); this.botTick(cx); this.updater.request(); this.paneRunner.tick(); });
+    // Restart, Update, Close and Stop from a row's menu (paneActions.js): the menu's popup is
+    // gone once it closes, so this sidebar takes what it asked for and runs it.
+    this.paneRunner = new PaneRunner({ get: shared, set: setShared, notify, spawn: (fn) => cx.spawn(async () => { await fn(); }),
+      changed: () => { this.refreshBots(cx); cx.notify(); },
+      io: herdrIo({ sleep: sleepOf(cx), offline: (name) => this.machines.some((m) => m.name === name && m.state !== "connected") }) });
     // Updates (A14, updater.js): a look FIRST_CHECK_MS after load, then every CHECK_EVERY_MS; a
     // failed look is "no update", tried again after RETRY_MS, never an error. A newer verified
     // release installs on its own while "Install updates automatically" is on (the default). The
@@ -218,9 +216,14 @@ export default class Spaces extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const { name: c, args } = parseCommand(await nextCommand());
-        if (["new-bot", "edit", "start", "attach", "refresh"].includes(c)) {
+        if (["new-bot", "edit", "start", "attach", "refresh", "show", "row-menu"].includes(c)) {
           // A throw here must not end this loop (every command would stop).
-          try { await this.botCommand(c, args, cx); } catch (e) {
+          try {
+            // A result's own button: its terminal, or its row's menu at the question to answer.
+            if (c === "show") { if (args.terminal) focusOrPeek(args.terminal); }
+            else if (c === "row-menu") { if (args.terminal) this.openMenuOf(args.terminal, args.step ?? null); }
+            else await this.botCommand(c, args, cx);
+          } catch (e) {
             console.error(e?.stack ?? e);
             notify({ title: "Bots", body: actionError(e, c === "start" ? "Start" : "Bot action"), level: "error" });
           }
@@ -475,6 +478,12 @@ export default class Spaces extends View {
     return div().size(7).mx(3).flex_none().rounded(4).bg(a.status === "done" ? color : t.dim + "00");
   }
 
+  // What a menu's action is doing to this terminal now ("Restarting…"), in its mark's place.
+  runs(t, terminal) {
+    const text = runningText(this.running, terminal, this.now ?? Date.now());
+    return text ? div().flex_none().text_size(10.5).text_color(t.muted).child(text) : null;
+  }
+
   // Live sub-agents of `addr`, depth first, each with the tree lines in front of it.
   kids(addr, lines = []) {
     // A terminal drawn as a bot is placed by its definition only, never as someone's child.
@@ -512,14 +521,13 @@ export default class Spaces extends View {
       .when(!a.focused, (el) => el.hover((s) => s.bg(t.hover)))
       // Not in agents() (no status, or a renamed machine): agent.focus wouldn't know it; its pane does.
       .on_click(() => (a.extra || a.alias ? run("pane.focus", { pane: a.pane }) : focusOrPeek(a.address)))
-      // "Attach as bot…": the clone has no terminal menu of its own, so the row's right-click.
-      .when(!machine, (el) => el.on_mouse_down("right", () => openBotForm({ form: "attach", terminal: a.address, known: this.knownLocal() }, "popup")))
+      .on_mouse_down("right", () => openRowMenu({ terminal: addr, kind: "agent", machine: machineOf(addr) }))
       .when(Boolean(pic), (el) => el.child(pic))
       .child(div().flex_1().min_w(0).truncate().text_color(idle ? t.muted : t.foreground).child(a.extra ? a.name : this.agentName(a)))
       .when(Boolean(machine), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(machine)))
       .child(a.extra && !st
         ? div().id(`unknown-${a.address}`).size(7).mx(3).flex_none().rounded(4).bg(t.unknown).tooltip("No status reported")
-        : this.status(t, held ? { ...a, status: st } : a, this.reportOf(addr), this.ownerOf(addr, st), held));
+        : this.runs(t, addr) ?? this.status(t, held ? { ...a, status: st } : a, this.reportOf(addr), this.ownerOf(addr, st), held));
   }
 
   // A plain agent's sub-agent, with the tree lines in front of it.
@@ -533,18 +541,20 @@ export default class Spaces extends View {
       .when(on, (el) => el.bg(t.raised))
       .hover((s) => s.bg(t.hover))
       .on_click(() => focusOrPeek(k.address))
+      .on_mouse_down("right", () => openRowMenu({ terminal: k.address, kind: "helper", machine: machineOf(k.address) }))
       .children(lines.map((l) => div().self_start().mt(-4).w(8).h(16).mr(3).flex_none()
         .when(Boolean(l), (el) => el.border_l(1.5).border_color(t.input))
         .when(l === "└" || l === "├", (el) => el.border_b(1.5).rounded_bl(6))))
       .when(Boolean(kpic), (el) => el.child(div().mr(7).child(kpic)))
       .child(div().flex_1().min_w(0).truncate().text_color(on ? t.foreground : t.muted).child(k.name || k.template || k.program?.name || k.address))
-      .child(this.status(t, { status: st }, k.report ?? null, ownerQuestionOf(k, st, this.now), held));
+      .child(this.runs(t, k.address) ?? this.status(t, { status: st }, k.report ?? null, ownerQuestionOf(k, st, this.now), held));
   }
 
   // The agents list's grouped-view name: a tab someone named or the agent's own
   // title; an automatic tab number only when two of a space's rows would read the same.
   prepareAgents() {
     this.all = this.snap.terminals;
+    this.running = shared(RUNNING_KEY);
     this.indexTerminals();
     const ps = this.snap.panes;
     this.paneById = firstBy(ps, (p) => p.pane);
@@ -823,12 +833,13 @@ export default class Spaces extends View {
       .child(h_flex().id(`row-${r.id}`).flex_1().min_w(0).h(26).px(6).gap(8).items_center().rounded(8).text_size(12).cursor_pointer()
         .when(shown, (el) => el.bg(t.raised)).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => this.openWorker(r, cx))
+        .on_mouse_down("right", () => openRowMenu({ terminal: h.terminal, kind: "helper", machine: machineOf(h.terminal) }))
         .child(pic)
         .child(div().flex_1().min_w(0).truncate().text_color(shown ? t.foreground : t.muted).child(h.name))
         .when(Boolean(h.template || h.model || h.effort), (el) => el.child(div().flex_none().max_w(110).truncate().text_size(10)
           .text_color(t.dim).child([h.template, h.model, h.effort].filter(Boolean).join(" · "))))
         .when(h.terminal.includes("/"), (el) => el.child(div().flex_none().text_size(10).text_color(t.dim).child(h.terminal.split("/")[0])))
-        .child(this.status(t, { status: st }, this.reportOf(h.terminal), ownerQuestionOf(this.byAddress?.get(h.terminal), st, this.now), held)));
+        .child(this.runs(t, h.terminal) ?? this.status(t, { status: st }, this.reportOf(h.terminal), ownerQuestionOf(this.byAddress?.get(h.terminal), st, this.now), held)));
   }
 
   // A helper, worker or live bot row's click (workerTab.js rowWorker): its pane; else a tab
@@ -867,6 +878,44 @@ export default class Spaces extends View {
     return session.created_ms === t.created_ms;
   }
 
+  // A bot row's menu. `focus` is the pane its click goes to, a label-only one included (#1875);
+  // Unlink and Stop follow the ledger when it answers, and a label-only live pane hides Start.
+  openBotMenu(n, tree, step = null) {
+    const b = n.bot, live = n.live, planned = Boolean(n.planned);
+    const project = { key: n.project ?? tree.key, machine: tree.machine ?? null };
+    const created = (address) => (address ? this.byAddress.get(address)?.created_ms ?? null : null);
+    const held = live || planned ? null : this.heldTerminal(b.id, project);
+    const auth = this.ledger == null ? live : liveOf(this.bound, project, b.id);
+    const authHeld = this.ledger == null ? held : this.heldTerminal(b.id, project, { labels: false });
+    const attached = auth?.terminal ?? authHeld ?? null;
+    const attachedCreated = auth?.created_ms ?? created(authHeld);
+    const focus = live?.terminal ?? held ?? null;
+    const deleteBinding = this.ledger?.find((row) => row.state === "live" && row.bot === b.id
+      && row.project === project.key && row.address === attached && row.created_ms === attachedCreated);
+    const terminal = focused()?.terminal ?? null;
+    const running = planned ? null : focus ?? attached;
+    openRowMenu({ terminal: running, kind: running ? "bot" : "stopped", machine: project.machine, step, bot: {
+      bot: b.id, name: b.name, planned, project: project.key,
+      machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null, model: b.model ?? null,
+      agyMode: b.agyMode ?? null,
+      terminal, focusedPaneBound: this.ledger?.some((row) => row.state === "live" && row.address === terminal),
+      live: attached, liveCreated: attachedCreated,
+      deletePin: deleteBinding ? `${deleteBinding.core}/${deleteBinding.terminal}/${deleteBinding.created_ms}` : null,
+      focus, focusCreated: live?.created_ms ?? created(held),
+      helpers: (n.helpers ?? []).map((h) => ({ terminal: h.terminal, name: h.name ?? null })) } });
+  }
+
+  // The menu of whichever row `terminal` is drawn as (a result's button, another mod's menu).
+  openMenuOf(terminal, step) {
+    const inTree = (tree) => {
+      const nodes = [tree.main, ...tree.categories.flatMap((c) => c.bots), ...tree.uncategorised].filter(Boolean);
+      for (const n of nodes) { if (this.botTerminal(n, tree) === terminal) return n; nodes.push(...(n.members ?? [])); }
+      return null;
+    };
+    for (const tree of this.trees) { const n = inTree(tree); if (n) return this.openBotMenu(n, tree, step); }
+    return openRowMenu({ terminal, kind: "agent", machine: machineOf(terminal), step });
+  }
+
   // A bot row (A4): fold slot, character, name in its ink over `role · model`, the agent's
   // icon and the status mark. The main bot's is a raised card bordered in its ink; a planned
   // bot's is dimmed and dashed, asleep, with its note and wave (A3).
@@ -893,28 +942,7 @@ export default class Spaces extends View {
           if (a) run(a.command, a.args);
         }
         : r.foldable ? (cx) => this.toggle(r.id, r.open, cx) : null;
-    // Open pane follows the row's click, including a label-only pane (#1875).
-    // Unlink follows the ledger when available. A label-only live pane also hides Start.
-    const auth = this.ledger == null ? live : liveOf(this.bound, project, b.id);
-    const authHeld = this.ledger == null ? held
-      : this.heldTerminal(b.id, project, { labels: false });
-    const attached = auth?.terminal ?? authHeld ?? null;
-    const attachedCreated = auth?.created_ms ?? (authHeld ? (this.byAddress.get(authHeld)?.created_ms ?? null) : null);
-    const focus = live?.terminal ?? held ?? null;
-    const focusCreated = live?.created_ms ?? heldCreated ?? null;
-    const deleteBinding = this.ledger?.find((row) => row.state === "live" && row.bot === b.id
-      && row.project === project.key && row.address === attached && row.created_ms === attachedCreated);
-    const deletePin = deleteBinding ? `${deleteBinding.core}/${deleteBinding.terminal}/${deleteBinding.created_ms}` : null;
-    const onMenu = () => {
-      const terminal = focused()?.terminal ?? null;
-      openBotForm({ form: "menu", bot: b.id, name: b.name, planned: planned, project: project.key,
-        machine: project.machine, stale: Boolean(tree.stale), hermes: b.hermes ?? null, agent: b.agent ?? null, model: b.model ?? null,
-        agyMode: b.agyMode ?? null,
-        terminal, focusedPaneBound: this.ledger?.some((row) => row.state === "live" && row.address === terminal),
-        live: attached, liveCreated: attachedCreated, deletePin,
-        focus, focusCreated, worker: rowWorker(r),
-        helpers: (n.helpers ?? []).map((h) => ({ terminal: h.terminal, name: h.name ?? null })) }, "popup");
-    };
+    const onMenu = () => this.openBotMenu(n, tree);
     const size = main ? 30 : 26;
     let row = h_flex().flex_1().min_w(0).gap(8).items_center()
       .when(!planned, (el) => el.child(this.arrow(r, t)))
@@ -935,7 +963,7 @@ export default class Spaces extends View {
         .text_size(10).font_semibold().text_color(t.muted).child(`Wave ${b.planned.wave}`));
     } else {
       row = row.child(this.agentIcon(n, main ? 16 : 15, t))
-        .child(live ? this.status(t, { status: s }, this.reportOf(live.terminal), ownerQuestionOf(this.byAddress?.get(live.terminal), s, this.now), promptHold, n.rateLimited)
+        .child(live ? this.runs(t, live.terminal) ?? this.status(t, { status: s }, this.reportOf(live.terminal), ownerQuestionOf(this.byAddress?.get(live.terminal), s, this.now), promptHold, n.rateLimited)
           : promptHold ? this.status(t, { status: "blocked" }, this.reportOf(held), null, promptHold)
             : div().w(13).flex_none());
     }

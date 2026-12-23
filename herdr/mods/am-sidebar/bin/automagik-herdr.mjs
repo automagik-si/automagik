@@ -73,7 +73,7 @@ import { CAS_TRIES, DOC_CALL_MS, INDEX_NAME, LEASE_MS, LEASE_STEP_MS, PASS_BUDGE
   releaseReason, schedulerEntry, screenDigest, startFailedDecision } from "../leases.mjs";
 import { firstLineWithIdentity, passReads, wholeTextWithIdentity } from "../sessionFiles.mjs";
 import { autoStatus, readAuto, binDirOf, checkForUpdate, defaultModsDir, installUpdate, liveHome, managedPack, readMarker, relinkCli, rollback as rollbackPack, stateDirOf, writeAuto, writeMarker } from "../update.mjs";
-import { NO_UPDATE_ENV, OLD_PACK_NAME, PACK_NAME, POCKET_LINK, heldModLine, updatesOff } from "../release.js";
+import { NO_UPDATE_ENV, OLD_PACK_NAME, PACK_NAME, POCKET_LINK, heldLayoutLine, heldModLine, updatesOff } from "../release.js";
 import { MACHINE_NAME, OPT_IN, decodeExec, hcExecArgs, installOn, linkedMachines, meterScope, recordAfter, resultLine, uninstallOn } from "../meterFleet.js";
 import { DEFAULT_HOLDER_LIMIT, HOLDERS_FILE, HOLDER_NAME, LOCAL_HOLDER, MAX_HOLDER_LIMIT, chooseHolder, holderNameProblem, holderRows, holdersText,
   cutOffLines, holderCutOffs, liveProc, lossEvent, lossLine, parseCmdline, parseHolders, parseProcStat,
@@ -85,6 +85,10 @@ import { SHARED_RENAMES, renamedFrom } from "../migrate.js";
 import { transcriptShape } from "../transcriptFolder.mjs";
 import { REMOTE_TEXT_MAX, RemoteFileError, StaleSnapshot, readRemoteText, removeRemoteText, utf8Length, writeRemoteText } from "../remoteFile.js";
 import { botDeletePlan, botDeletionText, botHistory, historyLines } from "../inspect.js";
+import { restartPane } from "../paneOps.mjs";
+import { updateAgent } from "../agentUpdate.mjs";
+import { refusalText, updateText } from "../paneActions.js";
+import { UPDATES, machineOf } from "../rowMenu.js";
 import { CONFIG_VAR, DEFAULT_LOGIN, DEFAULT_WORDS, chooseLogin, loginsPath } from "../logins.js";
 import { CODEX_MAX_BYTES, defaultLaunchHome, hereAnswer, HERE_BUDGET_MS, HERE_MAX_BYTES, readClaude } from "../accountsHere.js";
 import { botsOff, DISCOVER, execOutcome, fleetAfter, fleetMembers, FLEET_BUDGET_MS, HERE_BUDGET_S, HERE_MIN_S, hereArgv, hereWithin, MAX_BINDINGS,
@@ -2610,10 +2614,11 @@ Usage: am <command> [options]                   (every command takes --json and 
              [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=]
              [--restart-at N | --restart-at default | --no-restart-at]   a context threshold in tokens
                                        (#1556): a main bot defaults to 250000; a member by its model
-                                       (#2541: claude-opus-5-5 160000, gemini-4-carbon 180000,
-                                       gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000),
-                                       else none. default drops the bot's own; --no-restart-at
-                                       sets none, over a member's model default
+                                       (#2541: claude-opus-5-6 and claude-opus-5-5 160000,
+                                       gemini-4-carbon 180000, gemini-4-neon, claude-sonnet-5-5
+                                       and gpt-6.2-sol 210000), else none. default drops the
+                                       bot's own; --no-restart-at sets none, over a member's
+                                       model default
              [--wake daily@HH:MM | --no-wake]   set or clear the bot's daily wake
              [--permission-mode=] [--worker-agent=] [--worker-model=] [--worker-effort=] [--worker-template=]
              [--worker-agent-home=] [--worker-tier=]
@@ -2695,6 +2700,16 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 attention item names the original pane for the person to resume.
                                 Both onRateLimit policies preserve its session and workers. The
                                 watcher checks for recovery and never answers the dialog.
+  pane restart <terminal> --expect-pane CORE/TERMINAL/CREATED_MS [--machine M] [--check] [--force] [--fresh] [--json]
+                                Replace one terminal that isn't a bot's (an agent someone
+                                started, a helper, a shell): the new one starts first, in the
+                                same tab and folder, and the old one ends only once it is up.
+                                Refused with a code while it is working, waiting or has helpers
+                                (--force), or has no known conversation (--fresh starts a new
+                                one). --check says whether it can go and changes nothing.
+  agent update <claude|codex|antigravity|grok|omp|kimi> [--machine M] [--check] [--json]
+                                Run that agent's own update command and compare its version
+                                before and after. --check only reads the version.
   restart --queued [--project DIR] [--json]   List queued restarts (with a parked seat's wake time).
   restart --cancel <bot> [--project DIR] [--json]   Cancel a queued restart.
   restart --self --handoff FILE  From your own bot pane, queue a fresh restart from FILE once idle.
@@ -2713,8 +2728,8 @@ Usage: am <command> [options]                   (every command takes --json and 
                                 remembered projects. A timer or the login service runs the pass.
   restart <bot> [--fresh] [--agent A] [--model M | --no-model] [--save] [--idle-only] [--tree [--fresh-shared]] [--force] [--cwd DIR]
     [--agy-mode accept-edits|auto|plan --save]
-    [--machine M --expect-pane CORE/TERMINAL/CREATED_MS]
-                                With --expect-pane, restart only the linked pane shown.
+    [--machine M] [--expect-pane CORE/TERMINAL/CREATED_MS]
+                                With --expect-pane, restart only the pane shown.
                                 the bot's agent again in its pane's place (same space and tab,
                                 same folder, labels kept), launched from its current source
                                 (a live hc template's current command, else the definition's
@@ -3771,7 +3786,7 @@ async function editProjectFor(opts) {
   return loadProject(key, await writeDirOf(opts, key));
 }
 // The commands that take --machine (the definitions ones, and meter's own --machine).
-const ON_MACHINE = new Set(["ls", "show", "models", "create", "edit", "main", "rm", "stop", "category", "start", "restart", "attach", "detach", "whois", "history", "meter", "doc", "machines", "rate-limit"]);
+const ON_MACHINE = new Set(["ls", "show", "models", "create", "edit", "main", "rm", "stop", "category", "start", "restart", "attach", "detach", "whois", "history", "meter", "doc", "machines", "rate-limit", "pane", "agent"]);
 // A project's place in --json answers: `machine` only for a linked machine's.
 const placeOf = (project) => ({ project: project.key, ...(project.machine ? { machine: project.machine } : {}) });
 
@@ -9289,6 +9304,16 @@ function helperCommand(p, warn = () => {}) {
     path: guardPathWith(path, stableGuardDir(stableRootOf())) };
 }
 
+/** The start row of worker `p` (treePlans) run again in `address`: its task, branch and place as they were. */
+function rerunWorkerRow(p, { address, pid, name, parent, core, createdMs, squad, skills, homeEnv, freshLogin }) {
+  const w = p.worker;
+  return startRow({ kind: "worker", terminal: address, pid, botId: skills?.botId ?? w.botId, task: w.task, branch: w.branch,
+    name, parent,
+    project: w.project, lead: w.lead, worktree: w.worktree, base: w.base, created: false, agent: w.agent, model: w.model, effort: w.effort,
+    template: w.template, role: w.role, swap: w.swap, override: w.override, overrideRequested: w.override_requested,
+    core, createdMs, squad, env: homeEnv, skillTeam: skills?.skillTeam, session: p.agent === "claude" ? p.session : null, ...launchLogin(freshLogin) });
+}
+
 /**
  * Restart --tree's second half (#213), once the bot's new pane is up and the old one has ended
  * (its helpers with it, so nothing types into a pane that shares the bot's session): each helper
@@ -9413,11 +9438,7 @@ async function rerunHelpers(plans, parent, say, retiring, old, since) {
         const current = await hcGet(address).catch(() => null);
         if (matchesSkillDestination(current, skillGeneration) && await freshCoreId() === skillCore) skills = p.skillBinding;
       }
-      const unlogged = appendLedger(startRow({ kind: "worker", terminal: address, pid, botId: skills?.botId ?? w.botId, task: w.task, branch: w.branch,
-        name: up.get?.name ?? name, parent,
-        project: w.project, lead: w.lead, worktree: w.worktree, base: w.base, created: false, agent: w.agent, model: w.model, effort: w.effort,
-        template: w.template, role: w.role, swap: w.swap, override: w.override, overrideRequested: w.override_requested,
-        core, createdMs, squad, env: homeEnv, skillTeam: skills?.skillTeam, session: p.agent === "claude" ? p.session : null, ...launchLogin(freshLogin) }));
+      const unlogged = appendLedger(rerunWorkerRow(p, { address, pid, name: up.get?.name ?? name, parent, core, createdMs, squad, skills, homeEnv, freshLogin }));
       if (unlogged) say(unlogged);
     }
     if (p.binding) {
@@ -9489,9 +9510,10 @@ async function captureHelperSkills(plans, old, { project, bot, view }) {
  * in one pane). One hc can't read was refused by helpersOf already; one mid-turn by restartRefusal. `run`: the bot's own restart ({ who, agent, cwd, session, mode }).
  * Id-less resumes that share a folder and agent with another of them (sharedFolders) are refused,
  * or, with `freshShared`, those helpers start a new conversation; the bot itself never does
- * (restart it with --fresh). Resolves { tree: [plan + { worker, binding }], treeWarnings }.
+ * (restart it with --fresh). `fresh`: why every helper starts a new conversation (pane restart
+ * --fresh), else null. Resolves { tree: [plan + { worker, binding }], treeWarnings }.
  */
-async function treePlans({ project, bot, old, helpers, view, ledger, agents, knownSession, force, freshShared, run, revive = false }) {
+async function treePlans({ project, bot, old, helpers, view, ledger, agents, knownSession, force, freshShared, run, revive = false, fresh = null }) {
   const doomed = doomedHelpers(helpers);
   const me = process.env.HC_TERMINAL_ID;
   const mine = me && doomed.find((h) => [h.address, h.name].includes(me));
@@ -9575,7 +9597,7 @@ async function treePlans({ project, bot, old, helpers, view, ledger, agents, kno
       worker, binding, proxyIdentity, env: homeEnv,
       createdMs: Number.isSafeInteger(h.created_ms) ? h.created_ms : null };
   };
-  let tree = doomed.map((h) => planOf(h));
+  let tree = doomed.map((h) => planOf(h, fresh));
   for (const p of tree) {
     if (p.warning) treeWarnings.push(p.warning);
     if (p.codexWithheld) treeWarnings.push(`${p.name ?? p.replaced}: ${p.codexWithheld}`);
@@ -9607,6 +9629,242 @@ async function treePlans({ project, bot, old, helpers, view, ledger, agents, kno
       + `${botToo && freshShared ? `or restart ${bot.name} with --fresh too` : `or pass --fresh-shared to start those helpers on a new conversation${botToo ? ` (and --fresh for ${bot.name})` : ""}`}.`);
   }
   return { tree, treeWarnings };
+}
+
+// ---- am pane restart, am agent update: an agent row's own actions ----
+
+/**
+ * `am <args> --json` on a linked machine, by the Automagik installed there: its JSON, or a refusal
+ * code. One with no such verb exits 2 with no JSON; no answer at all proves nothing either way.
+ */
+async function machineAm(machine, args, timeout) {
+  const script = `
+PATH="$HOME/.local/bin:$PATH"; export PATH
+unset HC_TERMINAL_ID
+if cli=$(command -v automagik-herdr); then :
+elif cli=$(command -v am); then :
+else printf '%s\\n' '{"ok":false,"refused":"no-automagik"}'; exit 1; fi
+exec "$cli" "$@"`;
+  let r;
+  try { r = await remoteIo.exec("sh", ["-c", script, "sh", ...args, "--json"], machine, { timeout }); } catch { return { ok: false, refused: "unanswered" }; }
+  try {
+    const out = JSON.parse(r.stdout);
+    if (out && typeof out === "object" && typeof out.ok === "boolean") return out;
+  } catch { /* no JSON: below */ }
+  return { ok: false, refused: r.code === 2 ? "old-automagik" : "unanswered" };
+}
+
+/** A row action's answer: its JSON, or `line` for a person; a refusal exits 1. */
+function rowAnswer(opts, out, line) {
+  if (!out.ok) exitAfter.code = 1;
+  return opts.json ? out : line(out);
+}
+const NOT_ROW_OPTIONS = (opts, allowed) => Object.keys(opts).find((flag) => !["json", "machine", ...allowed].includes(flag));
+
+/** Why the pane this runs in may not restart another terminal, or null: a bot ends only its own workers (am worker kill). */
+async function rowCallerRefusal() {
+  const self = process.env.HC_TERMINAL_ID;
+  if (!self) return null;
+  const me = await hcGet(self).catch(() => undefined);
+  if (me === undefined) return "caller-unverified";
+  if (me === null) return null;
+  const bound = (await attachView({ readOnly: true })).byTerminal.get(me.address)?.binding?.bot;
+  return bound || me.labels?.[BOT_LABEL] || me.labels?.[WORKER_OF_LABEL] ? "caller" : null;
+}
+
+async function cmdPane(opts, rest) {
+  const usage = "Use am pane restart <terminal> --expect-pane CORE/TERMINAL/CREATED_MS [--machine M] [--check] [--force] [--fresh].";
+  const [verb, terminal] = rest;
+  const extra = NOT_ROW_OPTIONS(opts, ["expect-pane", "check", "force", "fresh"]);
+  if (verb !== "restart" || rest.length !== 2 || opts["expect-pane"] === undefined || extra) throw new CliError(usage, 2);
+  const named = machineOf(terminal), id = terminal.split("/").at(-1);
+  if (!isHcTerminalId(id) || (opts.machine !== undefined && (!MACHINE_NAME.test(opts.machine) || (named && named !== opts.machine)))) {
+    throw new CliError(`${usage} ${terminal} and --machine must name one machine.`, 2);
+  }
+  const want = expectedPane(opts["expect-pane"]);
+  const machine = opts.machine ?? named;
+  const line = (out) => (out.check ? `${terminal} can be restarted (${out.mode}).`
+    : out.ok ? `${out.replaced} was replaced by ${out.terminal}.`
+      : out.refused === "old-still-running" ? `${out.terminal} started, but ${out.replaced} is still running.`
+        : `${terminal} was not restarted (${out.refused}). ${refusalText(out.refused, { terminal, machine }) ?? ""}`.trim());
+  const answer = (out) => rowAnswer(opts, out, line);
+  if (want.terminal !== id) return answer({ ok: false, refused: "pane-changed" });
+  const caller = await rowCallerRefusal();
+  if (caller) return answer({ ok: false, refused: caller });
+  if (machine) {
+    const m = await machineNamed(machine);
+    if (!m?.connected) return answer({ ok: false, refused: "machine-offline" });
+    if (m.id !== want.core) return answer({ ok: false, refused: "pane-changed" });
+    const out = await machineAm(machine, ["pane", "restart", id, "--expect-pane", opts["expect-pane"],
+      ...["check", "force", "fresh"].flatMap((flag) => (opts[flag] ? [`--${flag}`] : []))], 540);
+    for (const k of ["terminal", "replaced", "left"]) if (isHcTerminalId(out[k])) out[k] = `${machine}/${out[k]}`;
+    return answer(out);
+  }
+  return answer(await restartPane({ terminal: id, pin: opts["expect-pane"], check: opts.check, force: opts.force, fresh: opts.fresh }, paneIo()));
+}
+
+/** restartPane's calls, on this computer. */
+function paneIo() {
+  const agents = agentTable();
+  const ledger = workerLedgerRows();
+  const notes = [];
+  const say = (line) => notes.push(line);
+  let binding = null; // what the retirement of the old terminal needs, from the last look at it
+  const startOf = (get) => ledger.findLast((r) => r?.event === "start" && r.terminal === get.address && r.created_ms === get.created_ms) ?? null;
+  const workerOf = (get) => { const w = startOf(get); return w?.kind === "worker" ? w : null; };
+  // The live terminals that end with this one, at any depth. One hc can't read stops the restart.
+  const below = async (address) => {
+    const out = [], seen = new Set([address]), frontier = [address];
+    for (const at of frontier) {
+      for (const get of doomedHelpers(await helpersOf(at, { strict: true }))) {
+        if (seen.has(get.address)) continue;
+        seen.add(get.address);
+        frontier.push(get.address);
+        out.push(get);
+      }
+    }
+    return out;
+  };
+  const known = async (get, agentKey) => {
+    const row = resumesById(agentKey) ? ledgerSession(ledger, get.address, agentKey, get.created_ms) : null;
+    if (row) return holdId(row.session);
+    resetSessionDiscovery();
+    const panes = discoversSession(agentKey) ? await livePanes() : [];
+    return holdId(discoveredSession(agentKey, get, ledger, panes, seatHomeOf(agentKey, { argv: get.argv, record: startOf(get) })));
+  };
+  const helperPlanOf = async (get, { fresh }) => {
+    const worker = workerOf(get);
+    if (!worker && !get.labels?.[WORKER_OF_LABEL]) return null;
+    const botId = worker?.botId ?? get.labels[WORKER_OF_LABEL];
+    const key = worker?.project ?? await keyOf(get.cwd).catch(() => get.cwd);
+    let project = { key, file: { bots: [] } };
+    try { project = loadProject(key); } catch { /* its bots file can't be read: the row's own words are used */ }
+    const bot = project.file.bots.find((b) => b.id === botId) ?? { id: botId };
+    const view = await attachView({ readOnly: true });
+    try {
+      // One helper planned as Restart --tree plans each of them; nothing is started or ended here.
+      const agentKey = agentKeyOfArgv(get.foreground?.argv, agents) ?? worker?.agent ?? null;
+      const found = paneSession(get, agentKey) ?? await known(get, agentKey);
+      const { tree: [plan] } = await treePlans({ project, bot, old: { address: null, name: null }, helpers: [{ ...get, die_with_parent: true }], view, ledger, agents,
+        knownSession: () => (found ? { session: found, transcript: null } : null), force: true, freshShared: false,
+        run: { who: "", agent: null, cwd: null, session: null, mode: "fresh" }, fresh: fresh ? "a new conversation was asked for" : null });
+      if (!fresh && !plan.session) return { refused: "no-session" };
+      const parent = plan.skillSource && get.parent ? await hcGet(get.parent).catch(() => null) : null;
+      if (parent) await captureHelperSkills([plan], parent, { project: { key }, bot: { id: botId }, view });
+      return { ...plan, warnings: [plan.warning, plan.codexWithheld].filter(Boolean) };
+    } catch (e) {
+      if (e instanceof CliError) return { refused: "no-command", detail: e.message };
+      throw e;
+    }
+  };
+  return {
+    self: process.env.HC_TERMINAL_ID ?? null, agents, realpath: realDir, below,
+    core: coreId, get: hcGet, screen: readScreenText, children: (get) => shellChildren(get),
+    known, worker: helperPlanOf,
+    // A binding made since the last look counts: the ledger is read again each time.
+    bound: async (get) => {
+      viewOnce = null;
+      binding = await attachView({ readOnly: true });
+      return Boolean(binding.byTerminal.get(get.address)?.binding?.bot || get.labels?.[BOT_LABEL]);
+    },
+    protects: async (get) => {
+      const project = { key: await keyOf(get.cwd ?? home()).catch(() => get.cwd) };
+      if (protectsChosenHome(await paneProof({ get, project, readOnly: true }))) return true;
+      return Boolean(await chosenRetirementRefusal(get.address, rowsOf(await hcJson(["ls"])), new Map(), project));
+    },
+    // Claude Code's own record of a running process: its session now, also after a /clear.
+    record: async (get) => {
+      const pid = get.foreground?.pid;
+      if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+      const dir = paneLaunchEnv(get)?.get("CLAUDE_CONFIG_DIR") ?? join(home(), ".claude");
+      try {
+        const record = JSON.parse(readText(join(dir, "sessions", `${pid}.json`)) ?? "null");
+        holdId(record?.sessionId);
+        return record;
+      } catch { return null; }
+    },
+    names: async () => new Set(rowsOf(await hcJson(["ls"])).map((r) => r?.name).filter(Boolean)),
+    prepare: async (plan, cwd) => {
+      if (!isDir(cwd)) throw new CliError(`its folder ${cwd} isn't there`);
+      if (plan.replaced === undefined) return { argv: plan.argv, path: plan.ownPath ? null : launchPath(plan.agent ? agents[plan.agent]?.run?.[0] : plan.argv[0], cwd).path };
+      plan.freshLogin = botLogin(plan.argv, { agent: plan.agent, log: say });
+      const login = plan.freshLogin?.words ?? claudeLogin(plan.argv, notes);
+      const command = helperCommand(plan, say);
+      if (plan.agySettings) writeAgySettingsFile(plan.agySettings, { name: plan.name ?? plan.replaced });
+      const env = plan.agent === "dsh-tui" && loginPolicyActive(process.env) ? { ...plan.env, ...loginPolicyForward(process.env) } : plan.env;
+      return { ...command, login, env };
+    },
+    run: async (args) => {
+      const guard = launchGuardProblem(args);
+      if (guard) throw new CliError(guard);
+      const r = await hc(args, { timeout: HC_RUN_TIMEOUT_MS });
+      const address = r.code === 0 ? terminalReply(r)?.address : null;
+      if (!address) throw new CliError(`hc run failed: ${hcFailure(r)}`);
+      return { address, created_ms: paneCreated(terminalReply(r)) };
+    },
+    up: async (address, { agent, created_ms }) => {
+      if (agent) {
+        const up = await agentUp(address, { project: null, ...(created_ms === null ? {} : { replacement: { created_ms } }) });
+        return up.state === "ended" ? { ...up, why: (await exitedWhy(address)).text } : up;
+      }
+      // A shell or another program: still the same live terminal after a settle.
+      const first = await hcGet(address);
+      await later(RESTART_SETTLE_MS);
+      const get = await hcGet(address);
+      return sameLivePane(get, address, first?.created_ms) ? { state: "live", get } : { state: "ended", get };
+    },
+    end: async (address, { before, below: under }) => {
+      const kind = before && workerOf(before) ? "worker" : undefined;
+      const r = await hcKill(address, { ...(before ? { before } : {}), kind, core: await coreId(), reason: "replaced", say,
+        children: before ? retirementChildren(address, [before, ...under], binding?.byTerminal) : [] });
+      if (r.code !== 0) return false;
+      const until = Date.now() + 5000;
+      for (;;) {
+        const now = await hcState(address).catch(() => ({ state: "unknown" }));
+        if (now.state === "gone" || now.state === "finished") return true;
+        if (Date.now() >= until) return false;
+        await later(200);
+      }
+    },
+    moved: async (old, get, plan) => {
+      const core = await rowCore();
+      const createdMs = paneCreated(get);
+      if (plan.worker) {
+        let squad = plan.worker.squad ?? null;
+        if (!("squad" in plan.worker)) { try { squad = squadOf(loadProject(plan.worker.project).file, plan.worker.botId); } catch { squad = null; } }
+        const skills = plan.skillBinding && plan.skillBinding.core === core && get.parent === old.parent && get.cwd === plan.cwd
+          && get.labels?.[WORKER_OF_LABEL] === plan.skillBinding.botId ? plan.skillBinding : undefined;
+        const unlogged = appendLedger(rerunWorkerRow(plan, { address: get.address, pid: get.pid ?? null, name: get.name ?? null, parent: get.parent ?? null,
+          core, createdMs, squad, skills, homeEnv: loginLaunchHome(plan.env, plan.freshLogin), freshLogin: plan.freshLogin }));
+        if (unlogged) say(unlogged);
+        if (plan.session) {
+          const unrow = appendLedger(sessionRow({ terminal: get.address, session: plan.session, transcript: null, agent: plan.agent, core, createdMs }));
+          if (unrow) say(unrow);
+        }
+      }
+      return notes.splice(0);
+    },
+  };
+}
+
+async function cmdAgent(opts, rest) {
+  const usage = `Use am agent update <${Object.keys(UPDATES).join("|")}> [--machine M] [--check].`;
+  const [verb, key] = rest;
+  if (verb !== "update" || rest.length !== 2 || !Object.hasOwn(UPDATES, key) || NOT_ROW_OPTIONS(opts, ["check"])) throw new CliError(usage, 2);
+  const { machine, check } = opts;
+  if (machine !== undefined) checkMachineName(machine);
+  const answer = (out) => rowAnswer(opts, out, () => (out.refused ? refusalText(out.refused, { machine }) ?? `No answer from ${machine ?? "it"}.`
+    : check ? `${UPDATES[key].name} ${out.before ?? "(version unread)"}` : updateText(UPDATES[key].name, out).text));
+  if (machine !== undefined) {
+    if (!(await machineNamed(machine))?.connected) return answer({ ok: false, refused: "machine-offline" });
+    return answer(await machineAm(machine, ["agent", "update", key, ...(check ? ["--check"] : [])], check ? AGENT_WAIT_S : 560));
+  }
+  const run = async ([program, ...args], { timeout }) => {
+    const { path } = launchPath(program);
+    const r = await runProgram(programPath(program) ?? program, args, { cwd: home(), timeout, env: { ...process.env, PATH: path }, input: "" });
+    return { ...r, stderr: r.rawStderr || (r.killed || !r.stdout ? r.stderr : ""), timedOut: Boolean(r.killed) };
+  };
+  return answer(await updateAgent(key, { run }, { check }));
 }
 
 // Queue mutations share a lock: cancel, replace and watcher consumption cannot lose rows.
@@ -12227,10 +12485,16 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
   }
   let expect = null;
   if (opts["expect-pane"] !== undefined) {
-    if (!opts.machine || !MACHINE_NAME.test(opts.machine) || ["tree", "queued", "cancel", "due", "run-queued"].some((flag) => opts[flag] !== undefined)) {
-      throw new CliError("--expect-pane needs --machine and a plain restart.", 2);
+    if ((opts.machine !== undefined && !MACHINE_NAME.test(opts.machine))
+      || ["tree", "queued", "cancel", "due", "run-queued", "revive"].some((flag) => opts[flag] !== undefined)) {
+      throw new CliError("--expect-pane needs a plain restart, here or with --machine.", 2);
     }
     expect = expectedPane(opts["expect-pane"]);
+    // On this computer the seat the restart finds must be the one shown, before anything starts.
+    if (opts.machine === undefined) {
+      opts = { ...opts, _targetPin: { ...expect, shown: true } };
+      expect = null;
+    }
   }
   if (opts.due) {
     if (ref) throw new CliError("restart --due takes no bot: it lists every seat over its threshold, or take one with am restart <bot>.", 2);
@@ -12311,12 +12575,13 @@ async function cmdRestart(opts, rest, _warnedRelabels, repairCliLinks) {
   const owner = queued?.ownerHome ?? opts._ownerHome ?? requested;
   const target = pin?.ownerHome && (!queued || queued.options?.handoff)
     ? await pinnedRestartTarget(project, bot, pin)
-    : await restartTarget(project, bot, owner, Boolean(explicit) && (!queued || Boolean(queued.ownerHome)), !pin);
+    : await restartTarget(project, bot, owner, Boolean(explicit) && (!queued || Boolean(queued.ownerHome)), !pin || pin.shown === true);
   if (pin && (!target?.held || !local(pin.terminal) || pin.core && target.held.binding.core !== pin.core
     || pin.ownerHome && !sameHome(pin.ownerHome, target.dir) || target.held.get.address !== pin.terminal
     || (pin.created_ms != null && target.held.get.created_ms !== pin.created_ms))) {
     if (queued) return queued.wasHeld ? RETRY_QUEUED : PRINTED;
     if (pin.linked) throw linkedLocalRefusal(bot, pin);
+    if (pin.shown) throw bindingRefusal(bot.name, "this computer", pin);
     throw new CliError(`${bot.name}: the pane this pass measured (${pin.terminal}) is no longer its live seat, so it was not restarted.`,
       1, { refused: "handoff", terminal: pin.terminal });
   }
@@ -17896,8 +18161,9 @@ const isWorkerDone = (command, rest, opts) => command === "worker" && rest[0] ==
 
 /** The hooks notice (migrateHooks.mjs hooksNotice) on lines of its own after the summary, or "". */
 const hooksLines = (hooks) => { const lines = hooksNotice(hooks); return lines.length ? `\n${lines.join("\n")}` : ""; };
-/** Each mod an install held for a layout (update.mjs `held`, #420, #432) on a line of its own, or "". */
-const heldLines = (installed) => (installed.held ?? []).map((h) => `\n${heldModLine(h, installed.version)}`).join("");
+/** Each mod an install held for a layout (update.mjs `held`, #420, #432), and a held layout (`layoutHeld`), on a line of its own, or "". */
+const heldLines = (installed) => [...(installed.held ?? []).map((h) => heldModLine(h, installed.version)),
+  ...(installed.layoutHeld ? [heldLayoutLine(installed.layoutHeld, installed.version)] : [])].map((l) => `\n${l}`).join("");
 
 /**
  * `update`: install the latest release, `--check` only reports, `--rollback` swaps the kept
@@ -20581,7 +20847,7 @@ const COMMANDS = { ls: cmdLs, show: cmdShow, models: cmdModels, create: cmdCreat
   start: cmdStart, restart: cmdRestart, attach: cmdAttach, detach: cmdDetach, import: cmdImport, whois: cmdWhois, history: cmdHistory, brief: cmdBrief, update: cmdUpdate,
   tidy: cmdTidy, forget: cmdForget, worker: cmdWorker, workers: cmdWorkers, gate: cmdGate, lease: cmdLease, watch: cmdWatch, skill: cmdSkill,
   reap: cmdReap, meter: cmdMeter, machines: cmdMachines, "dsh-tui": cmdDshTui, doc: cmdDoc,
-  proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
+  proxy: cmdProxy, "launch-path": cmdLaunchPath, accounts: cmdAccounts, revive: cmdRevive, "rate-limit": cmdRateLimit, pane: cmdPane, agent: cmdAgent, "delivery-status": cmdDeliveryStatus, holders: cmdHolders, login: cmdLogin, "login-env": cmdLoginEnv };
 const NEEDS_BOT = new Set(["show", "edit", "rm", "start", "restart", "attach", "detach", "history", "workers", "brief"]);
 
 /** Check local-only usage before help or any project or core work. */
@@ -20779,7 +21045,7 @@ async function dispatch(argv, io) {
     }
     if (opts["expect-no-pane"]) checkPaneGuardArgs(command, opts, rest);
     if (opts.machine !== undefined && !ON_MACHINE.has(command)) {
-      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, stop, category, start, restart, attach, detach, whois, history, meter, machines and doc.`, 2);
+      throw new CliError(`${command} works on this computer only for now; --machine goes with ls, show, models, create, edit, main, rm, stop, category, start, restart, attach, detach, whois, history, meter, machines, doc, pane and agent.`, 2);
     }
     if (readOnly && (opts.machine !== undefined || (command === "whois" && rest[0]?.includes("/")))) {
       await pinIdentityCore();

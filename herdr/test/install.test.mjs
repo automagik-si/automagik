@@ -19,6 +19,8 @@ const PACK_SRC = join(ROOT, "mods", "am-sidebar");
 const PRE_PR_939 = join(ROOT, "test", "fixtures", "pre-pr-939-cli.mjs");
 // The layout is its own top-level entry beside herdr/ (RFC 0011); the tarball carries it as layouts/automagik.json.
 const LAYOUT_SRC = join(ROOT, "..", "herdr-layout", "layouts", "automagik.json");
+/** The blocks of the pack's layout that are Herdr's own mods: every Herdr the layout is placed on has them. */
+const STOCK_MODS = ["changes", "files", "pane", "workspace-chrome"];
 const { OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_MODS, V020_LAYOUT_SHA256, parseMarker } = await import("../mods/am-sidebar/release.js");
 const { meterKey, publishMeter: publishMeterLane, writePointer } = await import("./meter-lane-fake.mjs");
 /** The meter build the test lane names (sequence 2000005). */
@@ -972,6 +974,8 @@ test("a v0.2.0-shaped home: rerunning install.sh installs the pack beside it, th
   const layout = join(s.appHome, "layouts", "automagik.json");
   mkdirSync(dirname(layout));
   writeFileSync(layout, v020);
+  // Herdr's own mods the pack's layout names (a Herdr without them holds the layout: below).
+  for (const m of STOCK_MODS) mkdirSync(join(s.mods, m), { recursive: true });
   const hand = {};
   for (const m of ["sidebar-chrome", "auto-tabs"]) {
     mkdirSync(join(s.mods, m));
@@ -1458,6 +1462,32 @@ test("no herdr-app, or no status from it: the command is printed and nothing els
   assert.equal(nostatus.code, 0, nostatus.err);
   assert.match(nostatus.out, HINT);
   assert.deepEqual(s.herdrCalls(), []);
+});
+
+test("install.sh holds the pack's layout while Herdr lacks a mod it names, says so, and a rerun places it", (t) => {
+  const s = scratch(t);
+  const layout = join(s.appHome, "layouts", "automagik.json");
+  mkdirSync(dirname(layout), { recursive: true });
+  cpSync(join(ROOT, "test", "fixtures", "layout-v0.2.0.json"), layout);
+  // A v0.2 install: the sidebar under its old name, and a v1 marker.
+  mkdirSync(s.old, { recursive: true });
+  writeFileSync(join(s.old, "main.js"), "// v0.2's sidebar\n");
+  writeFileSync(join(s.old, "VERSION"), "0.2.2\n");
+  mkdirSync(s.state, { recursive: true });
+  writeFileSync(join(s.state, "installed-by-install.sh"), "version=0.2.2\nbefore=none\nlayout=added\n");
+  s.publish("9.9.0");
+  const r = s.run("--yes");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Held the automagik layout 9\.9\.0 ships: it shows changes, files, pane, workspace-chrome, not in mods\/.*update Herdr/);
+  // The old layout stays; only the migration's edits are in it (the sidebar's new name, #387's am-status).
+  const held = readFileSync(layout, "utf8");
+  assert.deepEqual(JSON.parse(held), JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "layout-v0.2.0.json"), "utf8")
+    .replaceAll('"spaces-agents"', '"am-sidebar"').replaceAll('"workspace-status"', '"am-status"')));
+  for (const m of STOCK_MODS) mkdirSync(join(s.mods, m), { recursive: true });
+  const again = s.run("--yes");
+  assert.equal(again.code, 0, again.err);
+  assert.equal(readFileSync(layout, "utf8"), readFileSync(LAYOUT_SRC, "utf8"));
+  assert.doesNotMatch(again.out, /Held the automagik layout/);
 });
 
 test("a layout the person copied by hand is never removed, even unchanged", (t) => {

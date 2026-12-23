@@ -16,7 +16,7 @@ import { stageInstall, takeProfileLock, VENDOR } from '../src/host/supervisor/st
 import { completeSwitch, planSwitch } from '../src/host/supervisor/switch.js'
 import { writeJsonAtomic } from '../src/host/supervisor/store.js'
 import { batch, bootstrap, shell } from './fixtures/supervisor-health-wire.mjs'
-import { BOTS, digest, eventsOf, fixture, FROM, HOST, lane, putDownloads, read, RUN_ID, TO, WELCOME, write } from './fixtures/supervisor.mjs'
+import { BOTS, digest, eventsOf, fixture, FROM, HOST, lane, putDownloads, read, RUN_ID, stopBeforeRemoval, TO, WELCOME, write } from './fixtures/supervisor.mjs'
 
 const DRIVER = fileURLToPath(new URL('./fixtures/supervisor-driver.mjs', import.meta.url))
 const stateOf = f => read(join(f.store, 'state.json'))
@@ -47,7 +47,7 @@ function launch(t, bin, args, env, detached = false) {
       resolve({ code, signal, stdout: fs.readFileSync(stdout, 'utf8'), stderr: fs.readFileSync(stderr, 'utf8') })
     })
   })
-  t.after(async () => {
+  stopBeforeRemoval(t, async () => {
     if (!closed) child.kill('SIGTERM')
     try { await exit } finally { fs.rmSync(logs, { recursive: true, force: true }) }
   })
@@ -62,6 +62,27 @@ async function until(get, message) {
   }
   assert.fail(message)
 }
+
+test('the fixture folder is removed only after the processes started on it have exited', async () => {
+  const hooks = []
+  const scope = { after: hook => hooks.push(hook) }
+  try {
+    const f = fixture(scope)
+    const running = launch(scope, process.execPath, ['-e', `
+      setInterval(() => {}, 1000)
+      process.on('SIGTERM', () => setTimeout(() => process.exit(), 200))
+      console.log('ready')
+    `], f.env)
+    await until(() => running.stdout().includes('ready'), 'the child did not start')
+    let exited = false
+    const exit = running.exit.then(() => { exited = true })
+    while (fs.existsSync(f.root)) await hooks.shift()()
+    assert.ok(exited, 'the folder was removed under a running process')
+    await exit
+  } finally {
+    for (const hook of hooks) await hook()
+  }
+})
 
 async function setup(t, f) {
   const installed = join(f.profileDir, 'node_modules', BOTS)

@@ -232,6 +232,21 @@ test("herdr.layout: uninstall removes the pack's copy and no update puts it back
   assert.match(doctorOf(m, "herdr.layout").checks.find((c) => c.check === "layout").detail, /is yours/);
 });
 
+test("herdr.layout: install fails, naming the mods, while the layout would be held; the next install places it", (t) => {
+  const m = machine(t);
+  install(m.ctx(), P("herdr.pack"), packSource);
+  uninstall(m.ctx(), P("herdr.layout"));
+  const live = join(m.app, "layouts", "automagik.json");
+  // Herdr has run here (its own list of mods), without the ones the pack's layout names.
+  writeFileSync(join(m.app, "installed.json"), "{}");
+  assert.throws(() => install(m.ctx(), P("herdr.layout"), packSource), /the automagik layout is not in place: changes, files, pane, workspace-chrome not in mods\//);
+  assert.ok(!existsSync(live));
+  assert.equal(readMarker(m.mods).layout, null, "asked for again: no longer recorded as uninstalled, so an update adds it");
+  for (const mod of ["changes", "files", "pane", "workspace-chrome"]) mkdirSync(join(m.mods, mod));
+  assert.equal(install(m.ctx(), P("herdr.layout"), packSource).changed, true);
+  assert.ok(existsSync(live));
+});
+
 test("herdr.pack install links am beside the old name; the sidebar guard and doctor know it", (t) => {
   const m = machine(t);
   install(m.ctx(), P("herdr.pack"), packSource);

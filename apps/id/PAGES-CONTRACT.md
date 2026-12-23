@@ -121,6 +121,57 @@ replaced, and removed pictures return 404 with `Cache-Control: no-store`.
 Successful reads use `Cache-Control: public, max-age=31536000, immutable`. A
 browser or relying party that already cached an old URL may retain its copy.
 
+### Language
+
+ID holds each person's language for every Automagik app: `en`, `pt-BR` or `es`
+(BCP 47). `user.locale` in the session is the person's own choice, or `null` for
+**Automatic**. `user.detectedLocale` is the language their browser asked for at the
+last sign-in, or `null` when none was supported yet.
+
+- `PUT /api/id/locale` takes `Content-Type: application/json` with
+  `{"locale": "en" | "pt-BR" | "es" | null}` and nothing else. Success returns HTTP
+  200 and `{locale}`, the stored choice. It requires a valid session, checks the
+  origin of the browser request and returns `Cache-Control: no-store`. Refusals are
+  `{code, message}`: 400 `INVALID_LOCALE` for any other value or body, 401
+  `UNAUTHORIZED`, 403 `FORBIDDEN` for a refused origin, 405, and 429 `RATE_LIMITED`
+  after 20 changes per account per 60 seconds, with the wait in `Retry-After` and
+  `X-Retry-After`. Pictures have a separate limit.
+- Detection runs when a browser sign-in (passkey, WhatsApp or Google) starts a
+  session. It takes the first supported language of `Accept-Language` by quality: any
+  `pt` is `pt-BR`, any `es` is `es`, any `en` is `en`. With no match the earlier value
+  stays. It runs after the response, never changes the choice, and its failure is
+  ignored. Only the matched tag is stored, never the header. Device codes, token
+  refreshes and server-to-server grants detect nothing.
+
+Relying parties with the OIDC `profile` scope receive `locale` beside `name` in the ID
+token and through `GET /api/auth/oauth2/userinfo`, which also answers an explicit
+`claims.userinfo.locale`. Its value is the choice, else the detected language. With
+neither, the claim is omitted, never `null`. Tokens already issued do not change: a new
+sign-in or the next refresh carries the new value, as for `name` and `picture`.
+Discovery lists `locale` among the supported claims.
+
+The account page's **Language** control sits in the profile card and offers Automatic,
+English, Português and Español. Automatic names the detected language when there is
+one, as in `Automatic (Português)`. A choice shows as pressed only once the service has
+stored it, and feedback uses the profile card's status line. The page speaks the new
+language at once.
+
+All five pages speak these languages. A signed-in person sees the one they chose, or
+their browser's when they chose none; with nobody signed in it is the browser's, and
+English when the browser asks for none of the three. The Worker decides this for each
+page answer and writes it on `<html lang>`; a failed lookup counts as no choice.
+`/i18n.js` then puts the page's own text in that language, and `id.css` keeps a page
+that is not in English unseen until it has (for at most four seconds, and never when
+scripts are off). A page that learns who the person is after it loaded, as at sign-in,
+changes to their language there.
+
+Only what a person reads is translated. Codes, scopes, addresses, the prefilled
+WhatsApp message, app and account names, and the name stored with a new passkey stay
+as they are; the account page shows a passkey name it gave itself, such as
+`Chrome on Mac`, in the page's language.
+
+### Picture claim
+
 Relying parties with the OIDC `profile` scope receive the picture URL as
 `picture` in the ID token and through `GET /api/auth/oauth2/userinfo`. The
 UserInfo response can also include it when requested explicitly with

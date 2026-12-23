@@ -182,6 +182,11 @@ h1:focus-visible{outline:0}
 
 .foot{position:relative;margin-top:14px;text-align:center;font:700 .76rem/1.4 var(--head);letter-spacing:.04em;color:var(--muted)}
 noscript p{margin-top:16px;color:var(--muted)}
+html:not([lang=pt-BR]) noscript [lang=pt-BR],html:not([lang=es]) noscript [lang=es],html:not([lang=en]) noscript [lang=en]{display:none}
+/* A page in another language stays unseen until i18n.js has put its words in it. If that script
+   never comes, the English page shows after four seconds; without scripts, at once. */
+@media (scripting:enabled){html:not([lang=en]):not([data-worded]) body{animation:unworded 4s step-end}}
+@keyframes unworded{from{visibility:hidden}to{visibility:visible}}
 
 @media (max-width:359px){
   .card{padding:24px 16px 16px;border-radius:22px}

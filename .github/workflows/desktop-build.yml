@@ -13,6 +13,12 @@ name: Desktop build
 # a desktop feed is not replaced by accident: the publish job refuses a second feed unless
 # `replace` is true, which a deliberate rebuild must set.
 #
+# The publish marks a stable release Latest, once every download is on it and unless a newer one
+# already is: release.yml cuts it without that. release.yml dispatches a failed build again with
+# attempt=1. From there, a build no runner took is dispatched again after 1 and 2 hours and then
+# every 4, eight attempts over about a day, and the last one fails saying what to run. Add
+# --field attempt=1 to a dispatch by hand for the same; one with replace or windows is not repeated.
+#
 # macOS signing and notarization are optional: with the MAC_CSC_LINK and
 # MAC_CSC_KEY_PASSWORD secrets (the Developer ID Application certificate as a base64 .p12)
 # the app and the dmg are signed, and with APPLE_API_KEY (the App Store Connect .p8
@@ -61,6 +67,11 @@ on:
         required: false
         type: boolean
         default: false
+      attempt:
+        description: 'Which automatic retry this is: from 1 on, a build no runner took is dispatched again later'
+        required: false
+        type: number
+        default: 0
   workflow_dispatch:
     inputs:
       ref:
@@ -87,6 +98,11 @@ on:
         required: false
         type: boolean
         default: false
+      attempt:
+        description: 'Which automatic retry this is: from 1 on, a build no runner took is dispatched again later'
+        required: false
+        type: number
+        default: 0
 
 permissions: {}
 
@@ -392,10 +408,12 @@ jobs:
         ) || 'ubuntu-24.04'
       }}
     timeout-minutes: 15
-    # One publish at a time per version: the guard below reads the release, so a second run that
-    # starts after the first must see its feed and refuse it.
+    # One publish at a time, whatever the version: the guard below reads the release, so a second run
+    # that starts after the first must see its feed and refuse it, and two versions that publish
+    # together must not both read the old Latest. Every waiting one gets its turn (queue: max).
     concurrency:
-      group: desktop-publish-${{ needs.version.outputs.version }}
+      group: desktop-publish
+      queue: max
       cancel-in-progress: false
     permissions:
       contents: write
@@ -497,6 +515,28 @@ jobs:
         run: |
           set -euo pipefail
           TAG="v${VERSION}"
+          # Latest is what the README's buttons download. A late retry, or a rebuild of an older
+          # release, never takes it from a newer one.
+          latest_flag() {
+            local current
+            if current=$(gh api "repos/${GITHUB_REPOSITORY}/releases/latest" --jq .tag_name 2>latest.err); then
+              if [[ "${current}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$(printf '%s\n' "${current#v}" "${VERSION}" | sort -V | tail -1)" != "${VERSION}" ]]; then
+                echo --latest=false
+              else
+                echo --latest
+              fi
+            elif grep -q 'HTTP 404' latest.err; then
+              echo --latest
+            else
+              cat latest.err >&2
+              return 1
+            fi
+          }
+          mark_release() {
+            local flag
+            flag=$(latest_flag) || return 1
+            gh release edit "${TAG}" --prerelease=false "${flag}" --repo "${GITHUB_REPOSITORY}"
+          }
           # Read the release here, immediately before the upload: a read in an earlier step is not
           # proof of what this step will clobber. Only a release GitHub really says is absent may
           # be created; any other failed read stops the publish.
@@ -530,15 +570,28 @@ jobs:
             if [[ "${PRERELEASE}" == "true" ]]; then
               gh release edit "${TAG}" --prerelease --repo "${GITHUB_REPOSITORY}"
             else
-              gh release edit "${TAG}" --prerelease=false --latest --repo "${GITHUB_REPOSITORY}"
+              # The downloads are up and only this makes them the ones people get, so a passing
+              # GitHub error must not leave the release off Latest: no retry rebuilds one with a feed.
+              for try in 1 2 3; do
+                mark_release && break
+                if [[ "${try}" == 3 ]]; then
+                  echo "::error ::${TAG} has its downloads but is not marked Latest. If no newer release is, run: gh release edit ${TAG} --latest"
+                  exit 1
+                fi
+                sleep $((try * 10))
+              done
             fi
           else
             if ! grep -q 'release not found' view.err; then
               echo "::error ::could not read ${TAG}: $(cat view.err); refusing to publish blind"
               exit 1
             fi
-            flags=(--latest)
-            [[ "${PRERELEASE}" == "true" ]] && flags=(--prerelease)
+            if [[ "${PRERELEASE}" == "true" ]]; then
+              flags=(--prerelease)
+            else
+              flag=$(latest_flag)
+              flags=("${flag}")
+            fi
             windows=""
             [[ "${WINDOWS}" == true && -s assets/Automagik-Windows.exe ]] && windows=" · Windows (x64): **Automagik-Windows.exe** (not signed yet: SmartScreen asks you to confirm, under More info)"
             gh release create "${TAG}" assets/* "${flags[@]}" \
@@ -547,3 +600,80 @@ jobs:
               --title "Automagik ${VERSION}" \
               --notes "**Download:** Mac (Apple silicon): **Automagik-Mac.dmg** · Linux: **Automagik-Linux.deb** (Ubuntu, Debian) or **Automagik-Linux.AppImage**${windows}. Already installed (as Omni too)? The app updates itself. SHA256SUMS lists every file's checksum."
           fi
+
+  # GitHub gives up on a job no runner takes after about 15 minutes, and a shortage of Mac runners
+  # can last most of a day. When a Mac or Linux build ran and failed, nothing is repeated: it would
+  # fail again. This run's jobs tell the two apart; the wait holds one Linux runner, never a Mac.
+  repeat:
+    name: Repeat a build no runner took
+    needs: [version, build, release]
+    if: ${{ !cancelled() && inputs.attempt > 0 && inputs.publish != false && !inputs.replace && !inputs.windows && needs.version.result == 'success' && needs.build.result != 'success' && needs.release.result != 'success' }}
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
+    timeout-minutes: 250
+    permissions:
+      actions: write
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+      PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
+      ATTEMPT: ${{ inputs.attempt }}
+    steps:
+      - name: Wait, then dispatch the next attempt
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          # Empty unless a Mac or Linux build got no runner and neither ran without succeeding.
+          untaken=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '[.jobs[] | select((.name | test("Build \\((mac|linux)\\)$")) and .conclusion != "success")]
+              | if all(.[]; .conclusion == "cancelled" and (.steps | length) == 0) then .[].name else empty end')
+          if [[ -z "${untaken}" ]]; then
+            echo "::warning ::a build of ${tag} ran and did not succeed; it is not repeated"
+            exit 0
+          fi
+          case "${ATTEMPT}" in
+            1) minutes=60 ;;
+            2) minutes=120 ;;
+            [3-7]) minutes=240 ;;
+            *)
+              echo "::error ::giving up on ${tag}: attempt ${ATTEMPT} got no runner either, and it stays off Latest. When runners are back: gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f prerelease=${PRERELEASE}"
+              exit 1
+              ;;
+          esac
+          echo "attempt ${ATTEMPT} for ${tag} got no runner; trying again in ${minutes} minutes"
+          sleep $((minutes * 60))
+          # Read after the wait: a person may have rebuilt it meanwhile. A failed read dispatches nothing.
+          if ! assets=$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets \
+            --jq '.assets[].name' 2>&1); then
+            echo "::error ::could not read ${tag}: ${assets}"
+            exit 1
+          fi
+          if grep -qE '^latest(-mac|-linux)?\.yml$' <<< "${assets}"; then
+            echo "${tag} already carries a desktop feed; nothing to repeat"
+            exit 0
+          fi
+          gh workflow run desktop-build.yml --repo "${GITHUB_REPOSITORY}" --ref dev \
+            -f ref="${tag}" -f publish=true -f replace=false -f prerelease="${PRERELEASE}" -f attempt="$((ATTEMPT + 1))"
+          echo "dispatched attempt $((ATTEMPT + 1)) for ${tag}"

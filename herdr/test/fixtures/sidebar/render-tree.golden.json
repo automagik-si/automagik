@@ -1,6 +1,6 @@
 {
  "recorded owner fixture": {
-  "sha256": "347e0ad5ee5744b83335d5be9c6398a29206b90a6c4dd6cc93986f052745f09a",
+  "sha256": "74d3513923d0adb45a8d09a5177378f8b2c2efcccb2ffa17f724b1f4df67778d",
   "ids": [
    "space-new",
    "space-list",
@@ -180,7 +180,7 @@
   ]
  },
  "recorded owner fixture, a bot's helper focused": {
-  "sha256": "3918f6d35cc12ad9ba15ccbf7f54d7c92c316041201064881143a289299f9707",
+  "sha256": "1b998b05e6bb040ef771fa6a63fd41d5d6a63f99c97839b1d7e172ae81fb0dd4",
   "ids": [
    "space-new",
    "space-list",
@@ -360,7 +360,7 @@
   ]
  },
  "synthetic n=1, a sub-agent focused": {
-  "sha256": "9d1c683c0104aff03a0872ea0faf9687390fdf2a3ef6e6c3567f61652279cd59",
+  "sha256": "40ae5c27fa63a295f9ee180ab89cd642b70ed23b0a9528a0288ccc0012f800d3",
   "ids": [
    "space-new",
    "space-list",
@@ -429,7 +429,7 @@
   ]
  },
  "synthetic n=4, a bot's helper focused": {
-  "sha256": "5e875e5cc225d8d52b2220ea2311a6fcd8fababf7e86e659ec37faf8f9329ac0",
+  "sha256": "b74b2f569c4c34465f9b9da4106f456bda326f8aee3e5d2410e07f94359a4fb5",
   "ids": [
    "space-new",
    "space-list",
@@ -606,7 +606,7 @@
   ]
  },
  "synthetic n=4, a member bot focused": {
-  "sha256": "2e979957cea76e64524176253cdc318d95242a0766d470406a2417491a1ce43c",
+  "sha256": "ee1ef80b1a3d312739d7acb8405259bcb97e7dbc43f13512eba1d8c50879ee6b",
   "ids": [
    "space-new",
    "space-list",
@@ -783,7 +783,7 @@
   ]
  },
  "synthetic n=6, an agent focused": {
-  "sha256": "e54911925b1373091bc9d49c2bbb0ccdd9c571765c93a431cac4942656ea7169",
+  "sha256": "7c5fdfa54ef2390f69d89b5f884e4c7b9f9b22ed63e1247d065b6d953796192a",
   "ids": [
    "space-new",
    "space-list",
