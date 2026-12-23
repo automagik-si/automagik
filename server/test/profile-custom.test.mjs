@@ -435,7 +435,7 @@ test('the saved install output holds no URL, no credential and nothing after a p
     ["ENOENT: no such file or directory, open '/data/workspace/Hidden Client (old)/plugin/package.json'", "ENOENT: no such file or directory, open '<path>"],
     ['ENOENT: no such file or directory, open /data/workspace/Hidden Client (old)/plugin/package.json', 'ENOENT: no such file or directory, open <path>'],
     [`ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND link:${f.local}: not found`, 'ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND <path>'],
-    ['    at open (file:///home/hidden/x.mjs:1:2)', '    at open (<path>'], ['linked ~/hidden/x', 'linked <path>'], ['linked ~hidden/x', 'linked <path>'],
+    ['    at open (file:///srv/hidden/x.mjs:1:2)', '    at open (<path>'], ['linked ~/hidden/x', 'linked <path>'], ['linked ~hidden/x', 'linked <path>'],
     ['open //data/hidden client/x', 'open <path>'], ['clone git+file:///data/hidden client/x', 'clone git+<path>'], ['from ../../hidden client/x', 'from <path>'],
     ['rename ./hidden client/x', 'rename <path>'], ['node_modules/.pnpm/x@file+data+workspace+hidden/node_modules/x', 'node_modules/.pnpm/x@<path>'],
     [`${LOCAL}@1.0.0 needs dsh >=0.2.2-rc.2 <0.3.0-0; a/b.js failed 3 / 4`, `${LOCAL}@1.0.0 needs dsh >=0.2.2-rc.2 <0.3.0-0; a/b.js failed 3 / 4`],
