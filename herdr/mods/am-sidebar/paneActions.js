@@ -154,7 +154,10 @@ export const stopArgs = (r) => ["stop", r.bot, "--project", r.project, ...onMach
 
 const show = (terminal) => ({ name: "am-sidebar.show", args: { terminal } });
 const ask = (r, step = r.what === "update" ? "restart" : r.what) => ({ name: "am-sidebar.row-menu", args: { terminal: r.terminal, step } });
-const toast = (r, body, level, action) => ({ title: `${TITLES[r.what]}: ${r.name}`, body, level, timeout: 15_000, ...(action ? { action } : {}) });
+/** `text` with the machine's made-up name (`r.shown`, set while names are hidden) for its real one. Words only: an action keeps the real one. */
+export const withShown = (r, text) => (r.shown && r.machine && typeof text === "string"
+  ? text.replace(new RegExp(`(?<![\\w-])${r.machine.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\w-])`, "g"), () => r.shown) : text);
+const toast = (r, body, level, action) => ({ title: `${TITLES[r.what]}: ${r.name}`, body: withShown(r, body), level, timeout: 15_000, ...(action ? { action } : {}) });
 const unsure = { restart: "restart", update: "update", close: "close", stop: "stop" };
 
 /** No proof either way: said as that, with the terminal one click away. */
@@ -295,7 +298,7 @@ export function updateToast(r, { out } = {}) {
   const refused = out?.refused ? refusalText(out.refused, r) : null;
   if (refused) return toast(r, refused, "warning");
   const { text, level } = updateText(UPDATES[r.agent]?.name ?? r.agent, out);
-  return { ...toast(r, text, level), title: `Update ${UPDATES[r.agent]?.name ?? r.agent}${r.machine ? ` on ${r.machine}` : ""}` };
+  return { ...toast(r, text, level), title: `Update ${UPDATES[r.agent]?.name ?? r.agent}${r.machine ? ` on ${r.shown ?? r.machine}` : ""}` };
 }
 
 /** Automagik's own update as a menu's last row reads it, from the state the sidebar shares. */

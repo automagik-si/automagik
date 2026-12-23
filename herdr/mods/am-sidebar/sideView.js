@@ -86,6 +86,7 @@ function cutout(el, selected, t, radius) {
 
 // What a row says it waits on while names are hidden.
 const ASKED = "a question";
+const HIDDEN_NOTE = "There is a note about the last update. Show names to read it.";
 
 export class SideView {
   // `side`: the sidebar (main.js), whose snapshot, bots, git and machines this draws.
@@ -120,7 +121,7 @@ export class SideView {
     // agent.next / agent.prev follow the rows; ones not shown come after, in model order.
     setAgentOrder(this.order);
     const notes = this.rail ? null : shared(UPDATE_ADVISORIES);
-    const advisories = hasAdvisories(notes) ? [this.advisoryRow(notes)] : [];
+    const advisories = hasAdvisories(notes) ? [this.advisoryRow(this.hidden ? [HIDDEN_NOTE] : notes)] : [];
     // Bring the active space into view when it, or its place in the list, changes.
     const active = snap.spaces.find((w) => w.active)?.id;
     if (this.activeAt >= 0) this.activeAt += advisories.length;

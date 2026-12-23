@@ -979,13 +979,15 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
   // The layout the kept set's pack placed, read before the set moves (null: kept before v0.9).
   let keptLayout = null;
   try { if (isFile(join(prev, KEPT_LAYOUT))) keptLayout = readFileSync(join(prev, KEPT_LAYOUT)); } catch {}
-  // The mods the layout restoreLayout will put back shows. One of them the person switched off
-  // since (the layout rolled out did not show it) comes back on: Herdr drops a layout whose mod is off.
+  // The mods the layout restoreLayout will put back in place of another shows. One of them that was on
+  // when kept and switched off since (the layout rolled out did not show it) comes back on: Herdr drops
+  // a layout whose mod is off.
   const shown = new Set();
   try {
     const live = join(dirname(resolve(modsDir)), PACK_LAYOUT);
-    if (keptLayout && !linkedLayout(live) && isFile(live) && readFileSync(live).equals(readFileSync(layoutRefOf(modsDir)))) {
-      for (const m of layoutNeeds(JSON.parse(keptLayout.toString("utf8"))).blocks) shown.add(m);
+    const had = keptLayout && !linkedLayout(live) && isFile(live) ? readFileSync(live) : null;
+    if (had && !had.equals(keptLayout) && had.equals(readFileSync(layoutRefOf(modsDir)))) {
+      for (const m of layoutNeeds(JSON.parse(keptLayout.toString("utf8"))).blocks) if (!set.off.includes(m)) shown.add(m);
     }
   } catch {}
   const onAgain = [];

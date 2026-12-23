@@ -9,7 +9,7 @@ import { index, nodes, textOf } from "./gpui-stub.mjs";
 import { state } from "./sidebar-tree.mjs";
 
 const { Menu, newAgent, openMenu, rows } = await import("../mods/am-sidebar/sideMenu.js");
-const { ANSWER_MS, UpdateStep, autoNotes, updateOverlay, updateView } = await import("../mods/am-sidebar/sideUpdate.js");
+const { ANSWER_MS, UpdateStep, autoNotes, updateOverlay, updateView, withoutReasons } = await import("../mods/am-sidebar/sideUpdate.js");
 const { REQUEST_KEY, STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
 const model = await import("../mods/am-sidebar/sideModel.js");
 
@@ -100,6 +100,19 @@ test("the update step says what is installed and offers exactly one action", () 
   assert.equal(view({ state: null }).detail, "Not checked yet.");
   assert.equal(view({ state: { kind: "off", auto: { managed: true } } }).auto, null);
   assert.equal(view({ state: { ...UPDATE, auto: { managed: false } } }).auto, null, "a checkout has no switch");
+});
+
+test("while names are hidden the update step says that there is a reason, never the reason", () => {
+  const why = "layouts/Zqclient.json could not be read";
+  for (const state of [{ ...UPDATE, applyError: why }, { ...UPDATE, kind: "retry", why }, { ...UPDATE, kind: "restore-failed", restoreError: why }, { ...UPDATE, autoHeld: why, autoError: why }]) {
+    const said = (s) => JSON.stringify([view({ state: s }), autoNotes(s, true)]);
+    assert.match(said(state), /Zqclient/);
+    assert.doesNotMatch(said(withoutReasons(state)), /Zqclient/);
+    assert.match(said(withoutReasons(state)), /show names to read why/);
+    assert.equal(view({ state: withoutReasons(state) }).title, view({ state }).title);
+  }
+  assert.deepEqual(withoutReasons(UPDATE), UPDATE);
+  assert.equal(withoutReasons(null), null);
 });
 
 test("the update step never says updated on its own: only the updater's state does", () => {

@@ -351,3 +351,14 @@ test("pins: made of what is known, matched whole", () => {
   for (const pin of [null, "", "t9/100", "/t9/100", "core1//100", "x/core1/t9/100"]) assert.equal(A.samePin(pin, live({ created_ms: 100 })), false, String(pin));
   for (const pin of ["core1/t9/", "core1/t9/x"]) assert.equal(A.samePin(pin, live({ created_ms: 0 })), false, pin);
 });
+
+test("while names are hidden a message says the made-up machine; what runs and its button keep the real one", () => {
+  const r = { what: "restart", name: "Fix login", terminal: "lab/t9", machine: "lab", agent: "claude", pin: "x", shown: "studio" };
+  const done = A.restartToast(r, { code: 0, out: { ok: true, terminal: "t12", gone: true, warnings: ["lab said so; the label stays"] } });
+  assert.equal(done.body, "Fix login restarted. It is now studio/t12.\nstudio said so; the label stays");
+  assert.deepEqual(done.action.args, { terminal: "lab/t12" });
+  assert.equal(A.updateToast({ ...r, what: "update" }, { out: { before: "1", after: "2", state: "changed" } }).title, "Update Claude Code on studio");
+  assert.equal(A.restartToast(r, { code: 1, out: { refused: "machine-offline" } }).body, "studio is offline.");
+  assert.deepEqual(A.updateArgs(r), ["agent", "update", "claude", "--machine", "lab"]);
+  assert.match(A.restartToast({ ...r, shown: undefined }, { code: 1, out: { refused: "machine-offline" } }).body, /^lab is offline/);
+});

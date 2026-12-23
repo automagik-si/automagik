@@ -6,6 +6,7 @@
 import { div } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { appHome, closeOverlay, readTextFile, setShared, shared, theme } from "herdr";
+import * as names from "./sideNames.js";
 import { APPLY_STALE_MS, CHECK_STALE_MS, REQUEST_KEY, STATE_KEY } from "./updateCheck.js";
 
 /** The overlay: this mod again, as the update step. am-footer names the same one. */
@@ -75,6 +76,14 @@ export function autoNotes(state, on) {
   ].filter(Boolean);
 }
 
+/** The updater's state for drawing while names are hidden: its reasons can name a layout or a folder. Pure. */
+export function withoutReasons(state) {
+  if (!state || typeof state !== "object") return state;
+  const out = { ...state };
+  for (const key of ["applyError", "why", "restoreError", "autoHeld", "autoError"]) if (str(out[key])) out[key] = "show names to read why";
+  return out;
+}
+
 // What moves when a check or an install begins or ends: VERSION may be another one then.
 const movedKey = () => { const s = obj(shared(STATE_KEY)); return JSON.stringify([s.at ?? null, obj(s.busy).id ?? null]); };
 
@@ -109,7 +118,7 @@ export class UpdateStep {
 
   render() {
     const t = theme();
-    const state = shared(STATE_KEY);
+    const state = names.hidden() ? withoutReasons(shared(STATE_KEY)) : shared(STATE_KEY);
     const v = updateView({ state, request: shared(REQUEST_KEY), version: this.version, now: Date.now() });
     const notes = v.auto ? autoNotes(state, v.auto.on) : [];
     // A long reason scrolls. The scroll area is a flex item, never size_full: in a popup, which is as

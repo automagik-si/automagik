@@ -189,6 +189,7 @@ test("while names are hidden no real name, question or error is drawn, in a row 
     ask.status = "idle";
     setSnapshot(snap, collapsed);
     if (hide) state.shared.set("names.hidden", true);
+    state.shared.set("am.sidebar.update-advisories", ["left layouts/Zqclient.json", "a second Zqnote"]);
     const s = sidebar(Spaces, snap);
     s.machines[0] = { name: "hx", state: "unreachable", why: 'a different core answers there ("x")' };
     s.view = s.sideView();
@@ -198,7 +199,7 @@ test("while names are hidden no real name, question or error is drawn, in a row 
       n.warning = "Zqwarning"; n.parentMark = { parent: "Zqbox/t9", leadPanes: ["Zqbox/t2"], leadName: "Zqlead" }; } };
     const drawnText = all(s.render({ notify() {} })).flatMap((n) => [n.props.tooltip, ...n.kids.filter((k) => typeof k === "string")]).filter((x) => /zq/i.test(x ?? ""));
     if (hide) assert.deepEqual(drawnText, [], collapsed ? "rail" : "sidebar");
-    else for (const word of collapsed ? ["Zqspace", "Zqmain", "Zqquestion"] : ["Zqspace", "Zqmain", "Zqone", "Zqcategory one", "Zqsub", "Zqquestion", "Zqerror", "Zqwarning", "Zqbox", "Zqnotice: ", "Zqspaceless", "Zqtitle"]) {
+    else for (const word of collapsed ? ["Zqspace", "Zqmain", "Zqquestion"] : ["Zqspace", "Zqmain", "Zqone", "Zqcategory one", "Zqsub", "Zqquestion", "Zqerror", "Zqwarning", "Zqbox", "Zqnotice: ", "Zqspaceless", "Zqtitle", "Zqclient"]) {
       assert.ok(drawnText.some((x) => x.includes(word)), `${word} is drawn while names show`);
     }
   }

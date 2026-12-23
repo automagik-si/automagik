@@ -15,7 +15,7 @@ import { WORKER_OF_LABEL } from "./workers.js";
 import { clickActionOf } from "./rows.js";
 import * as alias from "./sideAlias.js";
 import * as names from "./sideNames.js";
-import { CHANGED, NOBODY, REQUESTS_KEY, askOf, claimOf, paneRestartArgs, pinOf, post, readFacts, refusalText, samePin, updateArgs, without } from "./paneActions.js";
+import { CHANGED, NOBODY, REQUESTS_KEY, askOf, claimOf, paneRestartArgs, pinOf, post, readFacts, refusalText, samePin, updateArgs, withShown, without } from "./paneActions.js";
 import { MENU_WIDTH, ROW_HEIGHT, RULE_HEIGHT, TEXT_LINE, TEXT_PADDING, answerFlags, firstRow, machineOf, menuHeight, menuItems, menuKey, stepItems } from "./rowMenu.js";
 
 /** Herdr's own unread marks, by terminal address. */
@@ -54,7 +54,7 @@ export function rowOf(p) {
     name: said(bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal), t?.program?.name ?? a?.program?.name) || "This terminal",
     agent: resolveAgent(agent) ?? agent,
     status: a?.status ?? (typeof t?.status === "string" ? t.status : t?.status?.state) ?? null,
-    machine, offline: Boolean(machine && (bot?.stale || away(machine))), pinned: Boolean(a?.pinned),
+    machine, ...(machine && names.hidden() ? { shown: names.machine(machine) } : {}), offline: Boolean(machine && (bot?.stale || away(machine))), pinned: Boolean(a?.pinned),
     pinnable: Boolean(a), unread: Object.hasOwn(shared(UNREAD_KEY) ?? {}, terminal ?? ""),
     tab: pane?.tab ?? null, pane: pane?.pane ?? null, folder: t?.foreground?.cwd ?? t?.cwd ?? pane?.cwd ?? null,
     finder: mac() ? "Reveal in Finder" : "Open folder", computer: mac() ? "on this Mac" : "on this computer",
@@ -225,7 +225,7 @@ export class RowMenu {
 
   request(what, pin, more = {}) {
     const { row } = this, { bot } = this.p;
-    return { id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, what, terminal: row.terminal, pin, machine: row.machine ?? null, name: row.name,
+    return { id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, what, terminal: row.terminal, pin, machine: row.machine ?? null, name: row.name, ...(row.shown ? { shown: row.shown } : {}),
       agent: row.agent, bot: row.kind === "bot" ? bot.bot : null, project: row.kind === "bot" ? bot.project : null,
       force: false, fresh: false, queue: false, helpers: 0, then: false, folder: null, pinned: false, ...more, at: Date.now() };
   }
@@ -255,7 +255,7 @@ export class RowMenu {
       if (what === "restart" && !request.bot) {
         const { out } = await this.io.cli(paneRestartArgs(request, { check: true }));
         facts = out?.ok ? { reasons: [] } : askOf(out);
-        if (!facts) return say(refusalText(out?.refused, request) ?? NO_READ);
+        if (!facts) return say(withShown(request, refusalText(out?.refused, request)) ?? NO_READ);
       } else {
         const pane = await readFacts(request, this.io);
         if (pane.state === "gone") return say(`${this.row.name} is already closed.`);
@@ -275,7 +275,7 @@ export class RowMenu {
     cx.spawn(async (cx) => {
       const { out } = await this.io.cli([...updateArgs({ agent: this.row.agent, machine: this.row.machine }), "--check"]);
       if (this.turn !== turn || this.step !== "update") return;
-      const refused = out?.refused ? refusalText(out.refused, this.row) : null;
+      const refused = out?.refused ? withShown(this.row, refusalText(out.refused, this.row)) : null;
       if (refused) return this.to("update", cx, { say: refused });
       this.version = typeof out?.before === "string" ? out.before : "";
       cx.notify();

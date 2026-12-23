@@ -354,6 +354,21 @@ test("a mod switched off once the layout stopped showing it comes back on when a
   }
 });
 
+test("a rollback leaves a mod off that was off before the update, or whose layout never changed", async (t) => {
+  for (const when of ["before the update", "after a held layout"]) {
+    const h = packHome(t, { herdr: when === "before the update" ? ["sheet-tabs"] : [] }), off = join(h.app, "mods-disabled", "am-tabs");
+    const switchOff = () => { mkdirSync(dirname(off), { recursive: true }); renameSync(join(h.mods, "am-tabs"), off); };
+    if (when === "before the update") switchOff();
+    assert.equal(await h.update(), when === "before the update" ? "replaced" : "held");
+    if (when !== "before the update") switchOff();
+    const lines = [];
+    rollback({ modsDir: h.mods, log: (l) => lines.push(l) });
+    assert.equal(h.live(), h.BEFORE);
+    assert.deepEqual([existsSync(off), existsSync(join(h.mods, "am-tabs"))], [true, false], when);
+    assert.ok(!lines.some((l) => l.includes("is on again")), when);
+  }
+});
+
 test("N17: after a held layout, a rollback and a roll forward both keep the old one, never the held one", async (t) => {
   const h = packHome(t, { herdr: [] });
   assert.equal(await h.update(), "held");

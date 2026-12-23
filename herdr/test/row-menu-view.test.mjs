@@ -10,7 +10,7 @@ import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 import { BEAT_MS, BEAT_STALE_MS, CHANGED, FRESH_MS, NOBODY, PaneRunner, REQUESTS_KEY, RUNNING_KEY, runningText } from "../mods/am-sidebar/paneActions.js";
 
 const { RowMenu, herdrIo, openRowMenu, rowOf } = await import("../mods/am-sidebar/rowMenuView.js");
-const { label } = await import("../mods/am-sidebar/sideAlias.js");
+const { label, machine } = await import("../mods/am-sidebar/sideAlias.js");
 
 const claude = { key: "claude", name: "Claude Code", agent: true };
 const term = (address, more = {}) => ({ address, state: "live", created_ms: 100, name: "fix-login", status: "idle", cwd: "/work/app", program: claude, foreground: { argv: ["claude"], cwd: "/work/app" }, labels: {}, ...more });
@@ -369,6 +369,19 @@ test("while names are hidden the menu and what it asks for say the name the row 
   assert.doesNotMatch(m.text(), /fix login/i);
   state.agentRows[0].title = "";
   assert.equal(rowOf({ terminal: "t9", bot: { name: "Captain" } }).name, label("Captain"));
+  state.terminals = [term("lab/t9")];
+  state.machineRows = [{ name: "lab", layout: "unavailable" }];
+  const away = open({ terminal: "lab/t9" });
+  assert.match(away.text(), new RegExp(`${machine("lab")} is offline`));
+  assert.doesNotMatch(away.text(), /\blab\b/);
+  state.machineRows = [{ name: "lab", layout: "ready" }];
+  cli.length = 0;
+  const near = open({ terminal: "lab/t9" });
+  near.menu.openUpdate(near.cx);
+  assert.match(near.text(), new RegExp(`on ${machine("lab")}`));
+  assert.doesNotMatch(near.text(), /\blab\b/);
+  const sent = near.menu.request("update", "pin");
+  assert.deepEqual([sent.terminal, sent.machine, sent.shown], ["lab/t9", "lab", machine("lab")]);
 });
 
 // ---- the sidebar's rows ----
