@@ -2,7 +2,7 @@
 // No resolution runs here: the combined lock retains exact package resolutions from the
 // installed workspace and the verified image. DSH validates/installs it frozen and offline.
 import { lstatSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { parse } from 'yaml'
 import { externalPluginsOf, externalReleaseOrder, pluginsOf, vendorRelease } from './profile-state.mjs'
 
@@ -85,8 +85,8 @@ export function mergeImageProfile({ source, target, build, base = pluginsOf(buil
  */
 export function anchorLocalPlugins(value, profile, key) {
   if (typeof value === 'string') {
-    if (key === 'specifier') return value // It must keep matching package.json.
-    if (key === 'directory') return value.startsWith('../') ? resolve(profile, value) : value
+    // A specifier must keep matching package.json. For a directory, see moveCopiedFolders.
+    if (key === 'specifier' || key === 'directory') return value
     // Only the way up changes. Where the path ends does not matter, and parentheses do not tell.
     return value.replace(/(^|[@(])(link|file):((?:\.\.\/)+)/g, (_, before, kind, up) => `${before}${kind}:${join(profile, up)}`)
   }
@@ -96,13 +96,38 @@ export function anchorLocalPlugins(value, profile, key) {
     [anchorLocalPlugins(name, profile), anchorLocalPlugins(entry, profile, name)]))
 }
 
-// What pnpm writes after a path: a patch, a hash, or the peers it was resolved with.
-const PEERS = /\((?:patch_hash=|[0-9a-f]{32}\)|(?:@[^()@/]+\/)?[^()@/\s]+@).*$/
+/**
+ * Lead each plugin copied from a folder back to that folder when the profile moves. pnpm joins this one
+ * path to the profile's, even a full path, so it is always relative. True when there is one.
+ */
+export function moveCopiedFolders(lock, from, to) {
+  const copied = Object.values(lock.packages ?? {}).map(entry => entry?.resolution).filter(resolution => resolution?.directory?.startsWith('../'))
+  for (const resolution of copied) resolution.directory = relative(to, resolve(from, resolution.directory))
+  return copied.length > 0
+}
+
+// What pnpm writes after a path, each in parentheses: a patch, a hash, or a peer it was resolved with.
+const SUFFIX = /^\((?:patch_hash=|[0-9a-f]{32}\)$|(?:@[^()@/]+\/)?[^()@/\s]+@)/
+
+/** A path without what pnpm wrote after it. Only the end counts: a name may hold parentheses too. */
+function withoutSuffix(path) {
+  let end = path.length
+  while (path[end - 1] === ')') {
+    let start = end, open = 0
+    do {
+      start--
+      open += path[start] === ')' ? 1 : path[start] === '(' ? -1 : 0
+    } while (open > 0 && start > 0)
+    if (open > 0 || !SUFFIX.test(path.slice(start, end))) break
+    end = start
+  }
+  return path.slice(0, end)
+}
 
 /** The full path of each root dependency that is a folder (`link`) or an archive or folder copy (`file`) outside the profile. */
 export function localPlugins(lock) {
   return Object.entries(lock.importers['.'].dependencies).flatMap(([name, { version }]) => {
     const [, kind, path] = /^(link|file):(\/.*)/.exec(version) ?? []
-    return kind ? [{ name, kind, path: kind === 'link' ? path : path.replace(PEERS, '') }] : []
+    return kind ? [{ name, kind, path: kind === 'link' ? path : withoutSuffix(path) }] : []
   })
 }

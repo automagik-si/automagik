@@ -19,22 +19,26 @@ const packageOf = name => typeof name === 'string' ? PACKAGE.exec(name)?.[0] : u
 /** DSH's loader refuses the whole profile: DSH would not start on it. */
 export class ProfileUnloadable extends Error {}
 
-/** Whether a row is certain to be on. A condition not known here is not, so nothing is claimed about it. */
+/** Whether a row is on. Undefined for a condition not known here: nothing is claimed about it. */
 function isOn({ disabled }) {
   const expression = disabled?.__jsExpr
-  return expression === undefined ? !disabled : STOCK_CONDITIONS.get(expression) === false
+  if (expression === undefined) return !disabled
+  return STOCK_CONDITIONS.has(expression) ? !STOCK_CONDITIONS.get(expression) : undefined
 }
 
-/** The rows certain to load, groups flattened. Of two siblings with one id, the last is the one DSH keeps. */
-function* rowsOn(rows) {
+/** Every row and whether it is on, groups flattened. Of two siblings with one id, the last is the one DSH keeps. */
+function* rowsOf(rows, within = true) {
   const last = new Map(rows.map((row, index) => [row?.id ?? index, index]))
   for (const [index, row] of rows.entries()) {
-    if (!row || last.get(row.id ?? index) !== index || !isOn(row)) continue
+    if (!row || last.get(row.id ?? index) !== index) continue
+    const own = isOn(row), on = within === false || own === false ? false : within && own
     if (row.group || /^(?:cordis:group|@deepseek-ai\/cordis-plugin-group)$/.test(row.name)) {
-      if (Array.isArray(row.config)) yield* rowsOn(row.config)
-    } else yield row
+      if (Array.isArray(row.config)) yield* rowsOf(row.config, on)
+    } else yield [row, on]
   }
 }
+/** The rows certain to load. */
+const rowsOn = rows => [...rowsOf(rows)].filter(([, on]) => on).map(([row]) => row)
 
 export async function checkProfile({ appBoot, installAnchor, profile, dshHome, cwd, env }) {
   const composition = openComposition(appBoot, { profile, dshHome, cwd, installAnchor, env })
@@ -76,19 +80,30 @@ export async function checkProfile({ appBoot, installAnchor, profile, dshHome, c
       if (!judge(packageName, 'not-loadable')) skip(packageName, 'not-installed')
     }
     const brokenPresets = [], brokenIds = new Set()
-    let defaultId
     for (const row of rowsOn(rows)) {
       const name = packageOf(row.name)
       if (name && !judge(name)) skip(name, 'not-installed')
-      if (row.name === PRESETS) defaultId = row.config?.selectedDefault ?? row.config?.default
       if (row.name !== PRESET || !Array.isArray(row.config?.plugins)) continue
       // One tool that never starts makes DSH reject the whole preset, and the chats on it. Other presets start.
-      const tools = [...rowsOn(row.config.plugins)].map(tool => packageOf(tool.name)).filter(tool => tool && !judge(tool))
+      const tools = rowsOn(row.config.plugins).map(tool => packageOf(tool.name)).filter(tool => tool && !judge(tool))
       if (!tools.length) continue
       brokenPresets.push({ preset: row.id, tools: [...new Set(tools)] })
       brokenIds.add(row.config.id)
     }
-    return { dsh: appBoot.getDshRuntimeVersion(), skippedPlugins: [...skipped.values()], brokenPresets,
-      defaultPresetBroken: typeof defaultId === 'string' ? brokenIds.has(defaultId) : null }
+    // DSH refuses a chat that names no preset when its default one is broken, missing or switched off.
+    const registry = rowsOn(rows).find(row => row.name === PRESETS)?.config
+    const id = registry && (registry.selectedDefault ?? registry.default ?? '')
+    let defaultPresetBroken = null
+    if (typeof id === 'string') {
+      const presets = [...rowsOf(rows)].filter(([row]) => row.name === PRESET), own = presets.filter(([row]) => row.config?.id === id)
+      // An id that is an expression may be this one.
+      const unsure = presets.some(([row, on]) => on !== false && typeof row.config?.id === 'object')
+      if (own.some(([, on]) => on)) defaultPresetBroken = brokenIds.has(id)
+      else if (!unsure && own.every(([, on]) => on === false)) {
+        defaultPresetBroken = true
+        brokenPresets.push({ preset: own[0]?.[0].id ?? id, tools: [] })
+      }
+    }
+    return { dsh: appBoot.getDshRuntimeVersion(), skippedPlugins: [...skipped.values()], brokenPresets, defaultPresetBroken }
   } finally { composition.close() }
 }

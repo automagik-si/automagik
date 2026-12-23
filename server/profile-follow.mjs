@@ -14,7 +14,7 @@ import { ADAPTER, basePlugins, externalPluginsOf, externalReleaseOrder, FOLLOW_I
 import { updateRecovery, updateStoreOf } from './profile-update.mjs'
 import { materializePlugins, pruneImageArchives } from './plugin-payload.mjs'
 import { ProfileUnloadable } from './profile-check.mjs'
-import { anchorLocalPlugins, localPlugins, mergeImageProfile, readLock } from './profile-lock.mjs'
+import { anchorLocalPlugins, localPlugins, mergeImageProfile, moveCopiedFolders, readLock } from './profile-lock.mjs'
 import { followReport } from './profile-report.mjs'
 import { withVolumeLock } from './volume-lock.mjs'
 
@@ -101,37 +101,51 @@ class Rollback extends Error {
 
 const INSTALL_LOG = 'install.log'
 const LOG_TAIL = 64 * 1024
-// A path from the root, the home folder or above the working folder: they name the owner's folders.
-const PATH = String.raw`(?:~|\.\.(?:/\.\.)*)?/(?!/)`
-const QUOTED_PATH = new RegExp(`(["'\`])${PATH}.*?\\1`, 'g')
-const BARE_PATH = new RegExp(`(?<![\\w.~/<>@%+-])${PATH}[^\\s"'\`]+`, 'g')
+const CREDENTIAL_NAME = /([\w-]{0,64}(?:cookie|auth|token|secret|passw|credential|session|signature|key)[\w-]{0,64})["']?\s*:.*$/i
+const URLS = /\b(?!(?:[\w.-]{1,20}\+)?file:)([a-z][a-z0-9+.-]{0,30}):\/\/\S*/gi
+// From the root, the home folder or a folder above or here, or as pnpm names a local plugin.
+const PATH = /(?:(?<![\w/])(?:~[\w.-]{0,64}|\.{1,2})?\/(?!\/<redacted>|\s)|\b(?:file|link)[:+]).*$/
 
 /**
- * One line of installer output that may be kept. Signed URLs name their secrets in too many ways, so a
- * query goes whole. `known` are paths to remove as they are: with a space in one, a pattern loses its end.
+ * One line of installer output that may be kept. A secret or a folder's name has too many forms to know
+ * each, so whatever may hold one goes whole: all of a URL but its scheme, every value after `=`, long
+ * mixes of letters and digits, and the rest of the line after a credential's name or from a path.
  */
-function safeInstallLine(line, known) {
-  let safe = line.replace(/([?#])[^\s"'<>=?#]*=[^\s"'<>]*/g, '$1<redacted>').replace(/file:\/\/(?=\/)/gi, 'file:')
-  for (const path of known) safe = safe.replaceAll(path, '<path>')
-  return safeDshLine(safe.replace(QUOTED_PATH, '$1<path>$1').replace(BARE_PATH, '<path>'))
+function safeInstallLine(line) {
+  return safeDshLine(line.replace(CREDENTIAL_NAME, '$1: <redacted>').replace(URLS, '$1://<redacted>').replace(PATH, '<path>')
+    .replace(/([\w-]\s*=\s*)(?:"[^"]*"|'[^']*'|["'].*|\S+)/g, '$1<redacted>')
+    .replace(/[\w+-]{32,}/g, word => /\d/.test(word) && /[a-z]/i.test(word) ? '<redacted>' : word))
 }
 
+/** The end of a text, at most `LOG_TAIL` bytes, cut at a line: redaction does not know half a token. */
+function lastLines(bytes) {
+  if (bytes.length <= LOG_TAIL) return bytes
+  const end = bytes.indexOf('\n', bytes.length - LOG_TAIL - 1)
+  return end < 0 ? Buffer.alloc(0) : bytes.subarray(end + 1)
+}
+
+/** The packages a log names by the address of their archive, the one way pnpm names a missing one. */
+const packagesIn = (log, lock) => Object.entries(lock.packages ?? {}).flatMap(([key, { version, resolution }]) => {
+  const at = key.indexOf('@', 1), name = key.slice(0, at), release = version ?? key.slice(at + 1)
+  const archive = resolution?.tarball ?? `/${name}/-/${name.split('/').at(-1)}-${release}.tgz`
+  return log.includes(archive) ? [`${name}@${release}`] : []
+})
+
 /** Name an install's failure from its output, and keep that output, redacted: one file, the last attempt's. */
-function installFailure(error, staging, dshHome, paths) {
+function installFailure(error, staging, dshHome, lock) {
   let log = ''
   try {
-    log = readFileSync(join(staging, INSTALL_LOG), 'utf8')
-    // Cut at a line: redaction does not know half a token.
-    if (log.length > LOG_TAIL) log = log.slice(log.indexOf('\n', log.length - LOG_TAIL) + 1 || log.length)
-    const safe = log.split('\n').map(line => safeInstallLine(line, paths)).join('\n')
-    writeFileSync(join(dshHome, FOLLOW_INSTALL_LOG), `${safe}\n`, { mode: 0o600, flag: 'wx' })
+    const output = lastLines(readFileSync(join(staging, INSTALL_LOG)))
+    log = output.toString()
+    const safe = lastLines(Buffer.from(`${log.trimEnd().split('\n').map(safeInstallLine).join('\n')}\n`))
+    writeFileSync(join(dshHome, FOLLOW_INSTALL_LOG), safe, { mode: 0o600, flag: 'wx' })
   } catch { /* The code below still names what it can. */ }
   if (error instanceof Rollback) return error
   const refused = [...log.matchAll(/ allow-version (\S+) --dsh-version /g)].map(match => match[1])
   if (refused.length) return new Rollback('plugin-refused', { items: refused })
   const detail = /\b(?:ENOSPC|EDQUOT)\b/.exec(error?.code)?.[0] ?? /\b(?:ENOSPC|EDQUOT|ERR_PNPM_[A-Z0-9_]+)\b/.exec(log)?.[0]
   if (detail === 'ENOSPC' || detail === 'EDQUOT') return new Rollback('disk-full', { detail })
-  if (detail?.startsWith('ERR_PNPM_NO_OFFLINE_')) return new Rollback('plugin-not-cached', { detail })
+  if (detail?.startsWith('ERR_PNPM_NO_OFFLINE_')) return new Rollback('plugin-not-cached', { items: packagesIn(log, lock), detail })
   return new Rollback(error?.code === 'ETIMEDOUT' ? 'install-timeout' : 'install-failed', { detail })
 }
 
@@ -147,8 +161,9 @@ const discard = path => { try { rmSync(path, { recursive: true, force: true }) }
 /** An update a kill stopped leaves its staged copies. The caller holds the volume's lock, so no other start uses them. */
 function clearStaged(dshHome) {
   for (const dir of [dshHome, join(dshHome, 'backups')]) {
-    if (!existsSync(dir)) continue
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    let entries = []
+    try { entries = readdirSync(dir, { withFileTypes: true }) } catch { /* Clearing up never stops a start. */ }
+    for (const entry of entries) {
       if (entry.isDirectory() && /^\.image-update-[A-Za-z0-9]{6}$/.test(entry.name)) discard(join(dir, entry.name))
     }
   }
@@ -251,11 +266,13 @@ async function record({ dshHome, target, source, build, result, check, rollback 
 }
 
 /** Recover the directory-swap window before first-start seeding can mistake it for no profile. */
-function recoverSwap(target, source, names) {
+function recoverSwap(target, source, names, dshHome) {
   const previous = `${target}.image-previous`
   if (!existsSync(previous)) return
-  if (!ownership(previous, source, { updateStore: updateStoreOf(target) }).managed) throw new Error('Unsupported previous image profile')
-  if (!existsSync(target)) return renameSync(previous, target)
+  if (!existsSync(target)) {
+    if (!ownership(previous, source, { updateStore: updateStoreOf(target) }).managed) throw new Error('Unsupported previous image profile')
+    return renameSync(previous, target)
+  }
   // A completed swap already has the new marker and coherent installed versions. An owner
   // edit afterwards wins: never replace it with the previous image's directory.
   const current = ownership(target, source)
@@ -265,8 +282,13 @@ function recoverSwap(target, source, names) {
   const base = basePlugins(current).filter(name => Object.hasOwn(dependencies, name))
   const plugins = installedPlugins(target, [...new Set([...names, ...base])])
   if (!LEGACY_PLUGINS.every(name => base.includes(name)) ||
-      !base.every(name => plugins[name] === current.release)) throw new Error('Incomplete image profile swap')
-  rmSync(previous, { recursive: true, force: true })
+      !base.every(name => plugins[name] === current.release || current.signedNames?.includes(name))) throw new Error('Incomplete image profile swap')
+  // The live profile is whole, so the old one is not needed, whatever is left of it: older images deleted
+  // it in its place, and a kill could leave half. It moves out first, so that this one never does.
+  try {
+    const aside = mkdtempSync(join(dshHome, STAGED))
+    try { renameSync(previous, join(aside, PROFILE)) } finally { discard(aside) }
+  } catch { /* Tried again next start. */ }
 }
 
 export function followImage(options) {
@@ -284,7 +306,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
   clearStaged(dshHome)
   if (updateRecovery(target) === 'recover') return done('self-update-unfinished')
   const names = pluginsOf(build)
-  recoverSwap(target, source, names)
+  recoverSwap(target, source, names, dshHome)
   if (!existsSync(target)) {
     if (!validBuild(build)) throw new Error('Invalid image metadata for first seed')
     const seeded = await seedProfile({ dshHome, source, release: build.automagik })
@@ -381,6 +403,7 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     stage = 'packages-unmergeable'
     // Keep the installed versions available while selecting external pins and archives.
     const lock = anchorLocalPlugins(mergeImageProfile({ source, target: profile, build, base, signedEntries: own.signedEntries }), target)
+    moveCopiedFolders(lock, target, profile)
     const local = localPlugins(lock)
     const sourceless = local.filter(({ path }) => !existsSync(path)).map(({ name }) => name)
     if (sourceless.length) throw new Rollback('added-plugin-source-missing', { items: sourceless })
@@ -405,13 +428,15 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
       if (stale.length || (readScope && !hasReadScopeAdapters(profile))) throw new Rollback('install-incomplete', { items: stale })
       const changed = extras.filter(name => versionOf(name) !== addedVersions[name])
       if (changed.length) throw new Rollback('added-plugin-changed', { items: changed })
-    } catch (error) { throw installFailure(error, staging, dshHome, local.map(({ path }) => path)) }
+    } catch (error) { throw installFailure(error, staging, dshHome, lock) }
     stage = 'update-failed'
     // pnpm links a plugin folder relative to where the staged profile is now, not where it will be.
     for (const { name, path } of local.filter(({ kind }) => kind === 'link')) {
       rmSync(join(profile, 'node_modules', name))
       symlinkSync(path, join(profile, 'node_modules', name))
     }
+    const installed = readLock(profile)
+    if (moveCopiedFolders(installed, profile, target)) writeFileSync(join(profile, 'pnpm-lock.yaml'), yaml.stringify(installed, { lineWidth: 0 }))
     // DSH would not start on a profile it cannot read. A preset with a missing tool costs only the Bots
     // on it, while the old profile on this image may cost every Bot: that one goes ahead, and is reported.
     if (check && (await inspect(check, profile))?.unloadable) throw new Rollback('profile-unloadable')
@@ -428,14 +453,17 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     try { renameSync(profile, target) }
     catch (error) { renameSync(previous, target); throw error }
     saved = undefined
-    // Backup is already complete; failure to remove this extra copy is recoverable next start.
-    try { rmSync(previous, { recursive: true, force: true }) } catch {}
+    // The old profile goes where the new one was staged, and with it below. Deleted in its place, a kill
+    // could leave half of it there, which stops every later start.
+    try { renameSync(previous, profile) } catch { /* The next start removes it. */ }
   } catch (error) {
     if (!existsSync(target) && existsSync(previous)) renameSync(previous, target)
     return await rolledBack(error, stage)
   } finally {
-    // With no live profile, not even the old one back, the backup stays.
-    for (const copy of [staging, saving, existsSync(target) && saved]) if (copy) discard(copy)
+    // An attempt that changed nothing needs no backup. With no live profile, not even the old one back, it
+    // stays. It loses its name first, so half of one never looks like a backup.
+    if (saved && existsSync(target)) try { renameSync(saved, saving) } catch { /* A whole backup stays. */ }
+    for (const copy of [staging, saving]) if (copy) discard(copy)
   }
   return done('updated')
 }

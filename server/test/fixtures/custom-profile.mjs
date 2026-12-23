@@ -134,8 +134,8 @@ export const live = base + OLD_PRESETS + CUSTOM_ROWS
 /** The same with the new image's presets. */
 export const upgraded = base + NEW_PRESETS + CUSTOM_ROWS
 
-/** The volume before the update. `patch` is what the owner's profile holds. */
-export async function customServer(t, { patch = live, releaseDsh = OLD_DSH } = {}) {
+/** The volume before the update. `patch` is what the owner's profile holds; `remote: false` has only the local plugin. */
+export async function customServer(t, { patch = live, releaseDsh = OLD_DSH, remote = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'automagik-custom-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const dshHome = join(dir, 'data', 'dsh')
@@ -147,8 +147,8 @@ export async function customServer(t, { patch = live, releaseDsh = OLD_DSH } = {
   const local = join(dir, 'data', 'workspace', 'local-dsh')
   pluginFolder(local, LOCAL, '1.0.0', '>=0.2.2-rc.2')
   linkPlugin(target, LOCAL, local)
-  addPlugin(target, RELEASE, { version: '1.2.3', spec: 'https://releases.example.invalid/release-dsh-1.2.3.tgz', dsh: releaseDsh })
-  addPlugin(target, HOSTED, { version: '2.0.0', spec: 'https://codeload.github.com/example/hosted-dsh/tar.gz/abc123', dsh: '>=0.2.2-rc.2' })
+  if (remote) addPlugin(target, RELEASE, { version: '1.2.3', spec: 'https://releases.example.invalid/release-dsh-1.2.3.tgz', dsh: releaseDsh })
+  if (remote) addPlugin(target, HOSTED, { version: '2.0.0', spec: 'https://codeload.github.com/example/hosted-dsh/tar.gz/abc123', dsh: '>=0.2.2-rc.2' })
   write(join(target, 'cordis.patch.yml'), patch)
   return { dir, dshHome, target, old, next, local }
 }
@@ -156,8 +156,15 @@ export async function customServer(t, { patch = live, releaseDsh = OLD_DSH } = {
 /** An installer that leaves what pnpm would: the new image's plugins beside the added ones, local ones read from where the lock says. */
 export const installs = img => ({ profile }) => {
   cpSync(join(img.source, 'node_modules'), join(profile, 'node_modules'), { recursive: true })
-  const { dependencies } = parse(readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8')).importers['.']
-  for (const [name, { version }] of Object.entries(dependencies)) {
+  const lock = parse(readFileSync(join(profile, 'pnpm-lock.yaml'), 'utf8'))
+  for (const [name, { version }] of Object.entries(lock.importers['.'].dependencies)) {
+    // pnpm joins a copied folder's path to the profile's, even when it is a full path.
+    const { directory } = lock.packages[`${name}@${version}`]?.resolution ?? {}
+    if (directory !== undefined) {
+      rmSync(join(profile, 'node_modules', name), { recursive: true, force: true })
+      cpSync(join(profile, directory), join(profile, 'node_modules', name), { recursive: true })
+      continue
+    }
     const [, kind, path] = /^(link|file):(\.\.\/.*|\/.*)$/.exec(version) ?? []
     if (!kind) continue
     if (!existsSync(resolve(profile, path))) throw new Error(`ENOENT: ${resolve(profile, path)}`)

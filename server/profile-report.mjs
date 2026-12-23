@@ -10,7 +10,7 @@ const PREVIOUS = 'then update again.'
 const ROLLBACKS = {
   'disk-full': ['The data volume ran out of space during the update.', `Free space on the data volume, ${RESTART}`],
   'copy-failed': ['The profile could not be copied: something in it is a link, has an unexpected type or cannot be read.',
-    `Replace the link or correct the permissions in the profile folder, ${RESTART}`],
+    `Replace the link or correct the permissions in the profile folder, or in backups in the DSH home, ${RESTART}`],
   'added-plugin-missing': ['An added plugin is listed in the profile but is not installed.',
     `On the previous image, reinstall or remove that plugin, ${PREVIOUS}`],
   'added-plugin-source-missing': ['The folder or archive an added plugin was installed from is gone.',
@@ -24,7 +24,7 @@ const ROLLBACKS = {
   'plugin-refused': ['DSH refused to install an added plugin made for another DSH version.',
     `On the previous image, update or remove that plugin, ${PREVIOUS}`],
   'plugin-not-cached': ["A package is missing from the volume's cache, and updates install offline.",
-    `On the previous image, reinstall the added plugin that ${FOLLOW_INSTALL_LOG} names, ${PREVIOUS}`],
+    `On the previous image, reinstall the added plugin that is, or needs, that package, ${PREVIOUS}`],
   'install-timeout': ['The install did not finish in time.', 'Restart the server when the machine is less busy.'],
   'install-failed': ['The install failed.', `Read ${FOLLOW_INSTALL_LOG} in the DSH home, correct the cause, ${RESTART}`],
   'install-incomplete': ["The install ended without the image's plugin versions.",
@@ -37,6 +37,7 @@ const ROLLBACKS = {
   'update-failed': ['The update failed before the new profile was in place.', `Check the data volume, ${RESTART}`],
 }
 export const rollbackCodes = Object.keys(ROLLBACKS)
+const DEFAULT_STEP = `In cordis.patch.yml, switch this preset on, or choose another default preset, ${RESTART}`
 const PRESET_STEP = `In cordis.patch.yml, replace or remove these tools, or remove the preset if no Bot uses it, ${RESTART}`
 
 const NAME = /^(?:@[\w.-]{1,64}\/)?[\w-][\w.-]{0,127}$/
@@ -69,7 +70,8 @@ export function followReport({ dsh, whole, skippedPlugins, brokenPresets, defaul
       ...(matches(RANGE, requires) ? { requires } : {}),
     }))
     report.brokenPresets = list(brokenPresets).filter(Boolean).map(({ preset, tools }) => ({
-      preset: matches(NAME, preset) ? preset : null, tools: list(tools).filter(tool => matches(NAME, tool)), step: PRESET_STEP,
+      preset: matches(NAME, preset) ? preset : null, tools: list(tools).filter(tool => matches(NAME, tool)),
+      step: list(tools).length ? PRESET_STEP : DEFAULT_STEP,
     }))
     report.defaultPresetBroken = typeof defaultPresetBroken === 'boolean' ? defaultPresetBroken : null
   }
@@ -113,7 +115,7 @@ export function reportLines({ whole, dsh, skippedPlugins = [], brokenPresets = [
     lines.push('the default Bot preset cannot start: every chat made without naming another preset fails, normally the main Bot\'s too')
   }
   for (const { preset, tools, step } of brokenPresets) {
-    lines.push(`Bot preset cannot start: ${preset} needs ${tools.join(', ')}, which is not installed. ${step}`)
+    lines.push(`Bot preset cannot start: ${preset ?? 'the default one'} ${tools.length ? `needs ${tools.join(', ')}, which is not installed` : 'is missing or switched off'}. ${step}`)
   }
   if (keptRows.length) lines.push(`kept as this profile has them, not as the image ships them: ${keptRows.join(', ')}`)
   return lines

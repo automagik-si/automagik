@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { chmodSync, cpSync, existsSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { createHash } from 'node:crypto'
+import fs, { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync,
+  utimesSync, writeFileSync } from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { delimiter, dirname, join, relative } from 'node:path'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import { parse } from 'yaml'
 import { healthReport } from '../healthcheck.mjs'
 import { checkProfile, ProfileUnloadable } from '../profile-check.mjs'
 import { installOffline } from '../profile-follow.mjs'
 import { anchorLocalPlugins, localPlugins, readLock } from '../profile-lock.mjs'
 import { reportLines, rollbackCodes } from '../profile-report.mjs'
 import { FOLLOW_STATUS, packageHash } from '../profile-state.mjs'
-import { PLUGINS } from '../plugin-payload.mjs'
+import { packPlugin, PLUGINS } from '../plugin-payload.mjs'
 import { addPlugin, CUSTOM_ROWS, customServer, HOSTED, installAnchor, installs, json, linkPlugin, loadAppBoot, LOCAL, live, OLD_DSH,
   OWNER_PRESET, pluginFolder, presetRegistry, RELEASE, skip, start, upgraded, write } from './fixtures/custom-profile.mjs'
 
@@ -92,6 +97,7 @@ test("DSH's own registry refuses only the preset whose tool is missing", { skip 
     { id: 'broken', broken: 'tool (@example/never-installed): never started' }, { id: 'whole' }])
   assert.equal((await presets.retain('whole')).mount.presetId, 'whole')
   await assert.rejects(presets.retain('broken'), { code: 'agent-preset/invalid' })
+  await assert.rejects(presets.retain('gone'), { code: 'agent-preset/not-found' })
 })
 
 for (const [name, config, broken] of [
@@ -115,6 +121,40 @@ test('a server an older image already updated with a broken preset says so on it
   assert.equal((await start(f)).result, 'matching-image')
   assert.equal(status(f).whole, false)
   assert.deepEqual(status(f).brokenPresets.map(({ preset, tools }) => [preset, tools]), [['preset-team', [office]]])
+})
+
+for (const [name, patch, broken, brokenPresets] of [
+  ['names no preset of this profile', '- id: agent-preset-registry\n  config:\n    default: gone\n', true, [['gone', []]]],
+  ['is switched off', '- id: preset-standard\n  disabled: true\n', true, [['preset-standard', []]]],
+  ['may be switched off by a condition', "- id: preset-standard\n  disabled: !!js process.env.NO_STANDARD === '1'\n", null, []],
+  ['may have an id only DSH can work out', "- id: agent-preset-registry\n  config:\n    default: gone\n- id: preset-standard\n  config:\n    id: !!js process.env.PRESET\n", null, []],
+  ['is not chosen at all', '- id: agent-preset-registry\n  config:\n    default: null\n', true, [[null, []]]],
+  ['is one the owner wrote and it is on', `${OWNER_PRESET.replace('dsh-tool-office', 'dsh-tool-document')}- id: agent-preset-registry\n  config:\n    default: team\n`, false, []],
+]) test(`a default preset that ${name}: chats that name none ${broken ? 'fail, so the profile is not whole' : 'are not said to fail'}`, { skip }, async t => {
+  const f = await customServer(t, { patch: live + patch, releaseDsh: '>=0.2.2-rc.2' })
+  const { result, report } = await start(f)
+  assert.equal(result, 'updated')
+  assert.equal(status(f).defaultPresetBroken, broken)
+  assert.equal(status(f).whole, !broken)
+  assert.deepEqual(status(f).brokenPresets.map(({ preset, tools }) => [preset, tools]), brokenPresets)
+  for (const { step } of status(f).brokenPresets) assert.match(step, /default.*restart/)
+  assert.deepEqual((await health(f)).update.brokenPresets, status(f).brokenPresets)
+  assert.equal(reportLines(report).filter(line => /is missing or switched off/.test(line)).length, broken ? 1 : 0)
+  assert.doesNotMatch(reportLines(report).join('\n'), /null|undefined/)
+})
+
+test("an owner's preset that borrows a stock preset's tools by a YAML alias keeps the same tools", { skip }, async t => {
+  const at = live.indexOf('- id: preset-standard\n'), stock = live.slice(at).replace('    plugins:', '    plugins: &stock')
+  const f = await customServer(t, { patch: live.slice(0, at) + stock + ownPreset('mine', '*stock') })
+  const tools = () => {
+    const rows = parse(patchOf(f), { customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: text => ({ js: text }) }], logLevel: 'error' })
+    return rows.flatMap(row => row.insert ?? []).find(({ id }) => id === 'preset-mine').config.plugins
+  }
+  const before = tools()
+  assert.ok(before.some(({ id }) => id === 'tool-office'))
+  assert.equal((await start(f)).result, 'updated')
+  assert.deepEqual(tools(), before)
+  assert.deepEqual(status(f).brokenPresets.map(({ preset, tools }) => [preset, tools]), [['preset-mine', [office]]])
 })
 
 // Fault 2.
@@ -233,13 +273,61 @@ test('a path with parentheses is a path: in a folder, an archive and a peer', as
     c: { specifier: 'link:/w/c', version: 'link:../../../w/c (old)' },
     d: { specifier: 'file:/w/d', version: 'file:../../../w/d (1)(@x/c@1.0.0)' },
     e: { specifier: 'file:/w/e', version: 'file:../../../w/e.tgz(0123456789abcdef0123456789abcdef)' },
+    f: { specifier: 'file:/w/f', version: 'file:../../../w/f (rc@2).tgz' }, g: { specifier: 'file:/w/g', version: 'file:../../../w/g (rc@2).tgz(b@1.0.0)(@x/c@2.0.0(d@1.0.0))' },
   } } } }, '/v/dsh/profiles')
   assert.deepEqual(localPlugins(locked), [
     { name: 'a', kind: 'file', path: '/w/a (1).tgz' }, { name: 'b', kind: 'file', path: '/w/(b) 3.tgz' },
     { name: 'c', kind: 'link', path: '/w/c (old)' }, { name: 'd', kind: 'file', path: '/w/d (1)' }, { name: 'e', kind: 'file', path: '/w/e.tgz' },
+    { name: 'f', kind: 'file', path: '/w/f (rc@2).tgz' }, { name: 'g', kind: 'file', path: '/w/g (rc@2).tgz' },
   ])
   assert.equal(locked.importers['.'].dependencies.a.version, 'file:/w/a (1).tgz(b@file:/w/(b) 3.tgz(c@..+..+w+c))')
 })
+
+test('a plugin copied from a folder survives the update, and its lock leads to the folder from both places', async t => {
+  const f = await customServer(t), name = '@example/copied-dsh', folder = join(f.dir, 'data', 'workspace', 'copied (1)', 'plugin')
+  const spec = `file:${relative(f.target, folder)}`
+  pluginFolder(folder, name, '1.0.0', '*')
+  addPlugin(f.target, name, { version: '1.0.0', spec, dsh: '*', resolution: { directory: relative(f.target, folder), type: 'directory' } })
+  let staged
+  const install = args => {
+    staged = join(args.profile, readLock(args.profile).packages[`${name}@file:${folder}`].resolution.directory)
+    installs(f.next)(args)
+  }
+  for (const [img, expected] of [[f.next, 'updated'], [f.next, 'matching-image']]) {
+    assert.equal((await start(f, img, { install, check: whole })).result, expected, JSON.stringify(status(f).rollback))
+    assert.equal(staged, folder)
+    assert.equal(join(f.target, readLock(f.target).packages[`${name}@file:${folder}`].resolution.directory), folder)
+    assert.equal(json(join(f.target, 'node_modules', name, 'package.json')).version, '1.0.0')
+  }
+})
+
+const repo = fileURLToPath(new URL('../..', import.meta.url))
+const pnpm = join(repo, 'apps/desktop/runtime/node_modules/.bin'), dshBin = join(installAnchor, '../lib/bin.js')
+test('real DSH and pnpm update a profile with a folder, a copied folder and an archive, offline',
+  { skip: skip || (!existsSync(join(pnpm, 'pnpm')) && 'the workspace pnpm is absent') }, async t => {
+    const path = process.env.PATH
+    process.env.PATH = `${pnpm}${delimiter}${path}`
+    t.after(() => { process.env.PATH = path })
+    const f = await customServer(t, { remote: false }), workspace = join(f.dir, 'data', 'workspace')
+    const copied = join(workspace, 'copied (1)', 'plugin'), archive = join(workspace, 'beta (rc@2).tgz')
+    pluginFolder(copied, '@example/copied-dsh', '1.0.0', '*')
+    addPlugin(f.target, '@example/copied-dsh', { version: '1.0.0', spec: `file:${relative(f.target, copied)}`, dsh: '*',
+      resolution: { directory: relative(f.target, copied), type: 'directory' } })
+    pluginFolder(join(f.dir, 'packed'), '@example/archive-dsh', '1.0.0', '*')
+    writeFileSync(archive, packPlugin(join(f.dir, 'packed')))
+    const tarball = `file:${relative(f.target, archive)}`
+    addPlugin(f.target, '@example/archive-dsh', { version: '1.0.0', spec: tarball, dsh: '*',
+      resolution: { tarball, integrity: `sha512-${createHash('sha512').update(readFileSync(archive)).digest('base64')}` } })
+    const install = args => installOffline({ ...args, dshBin })
+    assert.equal((await start(f, f.next, { install })).result, 'updated', JSON.stringify(status(f).rollback))
+    for (const name of [LOCAL, '@example/copied-dsh', '@example/archive-dsh']) {
+      assert.equal(json(join(f.target, 'node_modules', name, 'package.json')).version, '1.0.0', name)
+    }
+    // DSH can still install in the profile where it now is.
+    installOffline({ dshBin, profile: f.target, dshHome: f.dshHome })
+    assert.equal((await start(f, f.next, { install })).result, 'matching-image')
+    assert.equal(json(join(f.target, 'node_modules/@example/copied-dsh/package.json')).version, '1.0.0')
+  })
 
 test('local paths in a lock are anchored wherever pnpm writes them, and nothing else is', () => {
   const lock = anchorLocalPlugins({
@@ -255,7 +343,7 @@ test('local paths in a lock are anchored wherever pnpm writes them, and nothing 
       a: { specifier: 'link:../a', version: 'link:/v/dsh/a' }, b: { specifier: 'file:/b', version: 'file:/v/b b.tgz(a@1.0.0)' },
       c: { specifier: '^1', version: '1.0.0(b@file:/v/b.tgz)' }, d: { specifier: 'file:vendor/d.tgz', version: 'file:vendor/d.tgz' },
     } } },
-    packages: { 'b@file:/v/b.tgz': { resolution: { tarball: 'file:/v/b.tgz' } }, 'e@file:/v/dsh/e': { resolution: { directory: '/v/dsh/e', type: 'directory' } } },
+    packages: { 'b@file:/v/b.tgz': { resolution: { tarball: 'file:/v/b.tgz' } }, 'e@file:/v/dsh/e': { resolution: { directory: '../e', type: 'directory' } } },
     snapshots: { 'c@1.0.0(b@file:/v/b.tgz)': { dependencies: { b: 'file:/v/b.tgz' } } },
   })
 })
@@ -268,8 +356,9 @@ const failing = (text, code = 1) => (_, f) => ({ profile, dshHome }) => {
 }
 for (const [name, code, setup, detail, items] of [
   ['an install with no cached package', 'plugin-not-cached',
-    failing(`GET https://user:${secret}@registry.example.invalid/x?token=${secret}\n ERR_PNPM_NO_OFFLINE_TARBALL  A package is missing\n`),
-    'ERR_PNPM_NO_OFFLINE_TARBALL'],
+    failing(`GET https://user:${secret}@registry.example.invalid/x?token=${secret}\n ERR_PNPM_NO_OFFLINE_TARBALL  A package is missing from the store. `
+      + 'It may be downloaded from https://codeload.github.com/example/hosted-dsh/tar.gz/abc123.\n'),
+    'ERR_PNPM_NO_OFFLINE_TARBALL', [`${HOSTED}@2.0.0`]],
   ['an install DSH refuses for a plugin', 'plugin-refused',
     failing(`dsh: to accept the risk, run: dsh plugin --profile automagik-web allow-version ${RELEASE}@1.2.3 --dsh-version 0.3.0-rc.2 --accept-risk\n`),
     undefined, [`${RELEASE}@1.2.3`]],
@@ -321,24 +410,50 @@ test('a failed install leaves its redacted output beside the status, for the own
   assert.equal(statSync(join(f.dshHome, INSTALL_LOG)).mode & 0o777, 0o600)
 })
 
-test('the saved install output holds no signed URL and no private path', async t => {
-  const f = await customServer(t), signature = 'a1b2c3d4'.repeat(8)
-  const text = [
-    `GET https://bucket.example.invalid/p.tgz?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=${signature}%2Fus-east-1&X-Amz-Signature=${signature}&X-Amz-Security-Token=${signature} - 403`,
-    `GET https://storage.example.invalid/p.tgz?X-Goog-Signature=${signature}`, `GET https://cdn.example.invalid/p.tgz?Expires=1&Policy=${signature}&Key-Pair-Id=${signature}`,
-    `GET /p.tgz?sv=2&skoid=${signature}`, `GET https://cdn.example.invalid/?a?b=1&jwt=${signature}`, `moved to "https://cdn.example.invalid/p.tgz#jwt=${signature}"`,
-    `ENOENT: no such file or directory, open '/data/workspace/Private Client (old)/plugin/package.json'`,
-    `ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND link:${f.local}: not found (../../../workspace/private-client/x)`,
-    '    at open (file:///home/private-client/x.mjs:1:2)', `linked ~/private-client/x and /srv/private-client`,
-    `${LOCAL}@1.0.0 needs a/b.js; https://registry.example.invalid/@example/tool failed 3/4`,
-  ].join('\n')
-  await start(f, f.next, { check: whole, install: failing(`${text}\n`)(t, f) })
-  const log = savedLog(f)
-  assert.ok(!log.includes(signature) && !log.includes(f.dir) && !/private|client/i.test(log), log)
-  // What the owner needs from it is still there.
-  for (const kept of ['https://bucket.example.invalid/p.tgz', '- 403', 'ENOENT: no such file or directory, open', 'ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND',
-    `${LOCAL}@1.0.0 needs a/b.js; https://registry.example.invalid/@example/tool failed 3/4`]) assert.ok(log.includes(kept), `${kept}\n${log}`)
+test('the saved log is a new file: a link that takes its place during the install is not written through', async t => {
+  const f = await customServer(t), other = join(f.dir, 'other'), fail = failing('last words\n')(t, f)
+  write(other, 'not ours')
+  await start(f, f.next, { check: whole, install: args => {
+    symlinkSync(other, join(f.dshHome, INSTALL_LOG))
+    fail(args)
+  } })
+  assert.equal(readFileSync(other, 'utf8'), 'not ours')
+  assert.equal(status(f).rollback.code, 'install-failed')
 })
+
+test('the saved install output holds no URL, no credential and nothing after a path', async t => {
+  const f = await customServer(t), hidden = 'a1b2c3d4'.repeat(8)
+  const lines = [
+    [`GET https://bucket.example.invalid/p.tgz?X-Amz-Credential=${hidden}%2Fus-east-1&X-Amz-Signature=${hidden} - 403`, 'GET https://<redacted> - 403'],
+    [`GET https://registry.example.invalid/${hidden}/@example/tool/-/tool-1.0.0.tgz: 404`, 'GET https://<redacted> 404'],
+    ['connect postgres://hidden:hid/den@db.example.invalid/x failed', 'connect postgres://<redacted> failed'],
+    ['cookie: session=hidden; theme=hidden too', 'cookie: <redacted>'], ['"Set-Cookie": "id=hidden"', '"Set-Cookie: <redacted>'],
+    ['npm_config_registry_auth: hidden words', 'npm_config_registry_auth: <redacted>'],
+    ['a session=hidden and pass="hidden words" b', 'a session=<redacted> and pass=<redacted> b'], ["pass='hidden words", 'pass=<redacted>'],
+    ['X-Api-Key: hidden', 'X-Api-Key: <redacted>'], ['npm_config_key: hidden', 'npm_config_key: <redacted>'],
+    [`found ${hidden} here`, 'found <redacted> here'],
+    ["ENOENT: no such file or directory, open '/data/workspace/Hidden Client (old)/plugin/package.json'", "ENOENT: no such file or directory, open '<path>"],
+    ['ENOENT: no such file or directory, open /data/workspace/Hidden Client (old)/plugin/package.json', 'ENOENT: no such file or directory, open <path>'],
+    [`ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND link:${f.local}: not found`, 'ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND <path>'],
+    ['    at open (file:///home/hidden/x.mjs:1:2)', '    at open (<path>'], ['linked ~/hidden/x', 'linked <path>'], ['linked ~hidden/x', 'linked <path>'],
+    ['open //data/hidden client/x', 'open <path>'], ['clone git+file:///data/hidden client/x', 'clone git+<path>'], ['from ../../hidden client/x', 'from <path>'],
+    ['rename ./hidden client/x', 'rename <path>'], ['node_modules/.pnpm/x@file+data+workspace+hidden/node_modules/x', 'node_modules/.pnpm/x@<path>'],
+    [`${LOCAL}@1.0.0 needs dsh >=0.2.2-rc.2 <0.3.0-0; a/b.js failed 3 / 4`, `${LOCAL}@1.0.0 needs dsh >=0.2.2-rc.2 <0.3.0-0; a/b.js failed 3 / 4`],
+  ]
+  await start(f, f.next, { check: whole, install: failing(`${lines.map(([line]) => line).join('\n')}\n`)(t, f) })
+  const saved = savedLog(f).split('\n')
+  for (const [index, [, expected]] of lines.entries()) assert.equal(saved[index], expected)
+  assert.ok(!savedLog(f).includes(hidden) && !savedLog(f).includes(f.dir) && !/hidden/i.test(savedLog(f)), savedLog(f))
+})
+
+for (const [name, line] of [['short paths', '/a\n'], ['short values', 'a=b '.repeat(20) + '\n'], ['letters of two bytes', 'é'.repeat(99) + '\n']]) {
+  test(`the saved log stays under 64 KiB after it is redacted: many ${name}`, async t => {
+    const f = await customServer(t)
+    await start(f, f.next, { check: whole, install: failing(line.repeat(40_000))(t, f) })
+    const { size } = statSync(join(f.dshHome, INSTALL_LOG))
+    assert.ok(size > 60 * 1024 && size <= 64 * 1024, `${size}`)
+  })
+}
 
 test('a long install log is cut at a line, so half a token never outlives its redaction', async t => {
   const f = await customServer(t)
@@ -373,11 +488,92 @@ test('failed updates leave no backup and one bounded log, however many and whate
     assert.equal(status(f).rollback.code, code)
     assert.deepEqual(bytes(f.target), before)
     assert.deepEqual([backups(f), leftovers(f)], [[], []], code)
-    if (code === 'install-failed') assert.ok(savedLog(f).length > 1_000 && savedLog(f).length <= 65 * 1024)
+    if (code === 'install-failed') assert.ok(savedLog(f).length > 1_000 && savedLog(f).length <= 64 * 1024)
   }
   assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
   assert.equal(backups(f).length, 1)
   assert.equal(existsSync(join(f.dshHome, INSTALL_LOG)), false, 'the log is of an attempt that no longer matters')
+})
+
+/** Profiles a start or an owner would find that a delete left half done. */
+const halves = f => [`${f.target}.image-previous`, ...backups(f).filter(name => !name.startsWith('.image-update-')).map(name => join(f.dshHome, 'backups', name, 'automagik-web'))]
+  .filter(path => existsSync(path) && !existsSync(join(path, 'package.json')))
+for (const [name, prepare] of [
+  ['after the swap', () => {}],
+  ['while the next start finishes a swap', async f => {
+    const old = join(f.dir, 'old-profile')
+    cpSync(f.target, old, { recursive: true, verbatimSymlinks: true })
+    await start(f, f.next, { check: whole })
+    renameSync(old, `${f.target}.image-previous`)
+  }],
+  ['when the swap fails', async (f, install) => install(args => write(join(`${f.target}.image-previous`, 'taken'), ''))],
+]) test(`a kill inside a delete ${name} never leaves half a profile where a start or its owner looks`, async t => {
+  const f = await customServer(t)
+  let extra = () => {}
+  await prepare(f, change => { extra = change })
+  // What a kill in the middle of a recursive delete leaves: package.json is gone, the rest is there.
+  const real = fs.rmSync
+  t.mock.method(fs, 'rmSync', (path, options) => {
+    if (![f.dshHome, join(f.dshHome, 'backups'), dirname(f.target)].includes(dirname(path)) || !options?.recursive) return real(path, options)
+    for (const at of ['', 'automagik-web', 'profiles/automagik-web']) real(join(path, at, 'package.json'), { force: true })
+    throw new Error('killed')
+  })
+  syncBuiltinESMExports()
+  try {
+    await start(f, f.next, { check: whole, install: args => { installs(f.next)(args); extra(args) } })
+      .catch(error => assert.equal(error.message, 'killed'))
+  } finally { fs.rmSync.mock.restore(); syncBuiltinESMExports() }
+  if (extra.length) rmSync(`${f.target}.image-previous`, { recursive: true, force: true })
+  assert.deepEqual(halves(f), [])
+  assert.match((await start(f, f.next, { check: whole })).result, /^(?:matching-image|updated)$/)
+  assert.deepEqual([leftovers(f), existsSync(`${f.target}.image-previous`), halves(f)], [[], false, []])
+  assert.equal((await start(f, f.old, { check: whole })).result, 'newer-than-image')
+})
+
+for (const [name, damage] of [
+  ['its package.json', previous => rmSync(join(previous, 'package.json'))], ['its marker', previous => rmSync(join(previous, 'automagik-server-profile'))],
+  ['everything but its modules', previous => { for (const file of readdirSync(previous)) if (file !== 'node_modules') rmSync(join(previous, file), { recursive: true }) }],
+  ['every file', previous => { rmSync(previous, { recursive: true }); mkdirSync(previous) }],
+]) test(`a server that an older image left with half an old profile starts again: gone is ${name}`, async t => {
+  const f = await customServer(t), previous = `${f.target}.image-previous`, old = join(f.dir, 'old-profile')
+  cpSync(f.target, old, { recursive: true, verbatimSymlinks: true })
+  await start(f, f.next, { check: whole })
+  const live = bytes(f.target)
+  for (const [img, expected] of [[f.next, 'matching-image'], [f.old, 'newer-than-image']]) {
+    cpSync(old, previous, { recursive: true, verbatimSymlinks: true })
+    damage(previous)
+    assert.equal((await start(f, img, { check: whole })).result, expected)
+    assert.deepEqual([existsSync(previous), leftovers(f)], [false, []])
+    assert.deepEqual(bytes(f.target), live)
+  }
+})
+
+test('half an old profile is no reason to trust a live one that is missing or incomplete', async t => {
+  const f = await customServer(t), previous = `${f.target}.image-previous`, old = join(f.dir, 'old-profile')
+  cpSync(f.target, old, { recursive: true, verbatimSymlinks: true })
+  await start(f, f.next, { check: whole })
+  cpSync(old, previous, { recursive: true, verbatimSymlinks: true })
+  rmSync(join(previous, 'package.json'))
+  write(join(f.target, 'node_modules', PLUGINS[0], 'package.json'), JSON.stringify({ name: PLUGINS[0], version: '3.193.2' }))
+  await assert.rejects(start(f, f.next, { check: whole }), /Incomplete image profile swap/)
+  renameSync(f.target, join(f.dir, 'aside'))
+  await assert.rejects(start(f, f.next, { check: whole }), /Unsupported previous image profile/)
+  assert.ok(existsSync(previous), 'nothing is deleted while it may be needed')
+})
+
+for (const [name, block] of [
+  ['is a file', path => write(path, 'mine')],
+  ['cannot be read', path => { mkdirSync(path); chmodSync(path, 0) }],
+]) test(`a backups folder that ${name} stops no start: only an update, with the reason`, { skip: process.getuid?.() === 0 && 'root reads everything' }, async t => {
+  const f = await customServer(t), path = join(f.dshHome, 'backups'), before = bytes(f.target)
+  block(path)
+  try {
+    assert.equal((await start(f, f.old, { check: whole })).result, 'matching-image')
+    assert.equal((await start(f, f.next, { check: whole })).result, 'update-rolled-back')
+  } finally { chmodSync(path, 0o700) }
+  assert.equal(status(f).rollback.code, 'copy-failed')
+  assert.match(status(f).rollback.step, /backups/)
+  assert.deepEqual([bytes(f.target), leftovers(f)], [before, []])
 })
 
 const killed = `
@@ -444,6 +640,25 @@ test('going back keeps the newer profile and says so; the backup returns the old
   assert.equal((await start(f, f.old, { check: whole })).result, 'matching-image')
   assert.equal(status(f).whole, true)
   assert.equal((await health(f, f.old)).healthy, true)
+})
+
+test('health tells a refused update from a failed repair: only the first leaves a profile the old image takes', async t => {
+  const f = await customServer(t), workspace = join(f.target, 'pnpm-workspace.yaml')
+  const versions = async () => {
+    const { healthy, reason, image, plugins, update } = await health(f)
+    assert.deepEqual([healthy, reason, update.result], [false, 'update-rolled-back', 'update-rolled-back'])
+    return [image.version, ...new Set(Object.values(plugins))]
+  }
+  await start(f, f.next, { check: whole, install: failing('no\n')(t, f) })
+  assert.deepEqual(await versions(), ['3.207.2', '3.193.2'])
+  assert.equal((await start(f, f.old, { check: whole })).result, 'matching-image')
+
+  assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
+  rmSync(workspace, { force: true })
+  mkdirSync(workspace)
+  assert.equal((await start(f, f.next, { check: whole })).result, 'update-rolled-back')
+  assert.deepEqual(await versions(), ['3.207.2', '3.207.2'])
+  assert.equal((await start(f, f.old, { check: whole })).result, 'newer-than-image')
 })
 
 test('health repeats only a current, well-formed update report', async t => {

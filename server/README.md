@@ -481,7 +481,10 @@ staged profile replaces the old one. A failed attempt keeps the old profile and 
 `update-rolled-back` with an unhealthy result, so a keeper can distinguish rollback from a
 successful update. [What an update reports](#what-an-update-reports) gives the reason. A start
 stopped while the two profiles change places puts the old one back on the next start, which then
-updates it.
+updates it. Whatever is deleted takes a `.image-update-*` name first, so a start
+stopped inside a delete leaves nothing that a later start or its owner could take for a profile or a
+backup. Older images deleted the old profile in its place, `profiles/automagik-web.image-previous`,
+and refused every start on half of one: this image removes it, once the live profile is whole.
 
 Fresh seeds also materialize those four tarballs on the data volume. Both seeds and upgrades
 retain them in the profile's `vendor/`, with matching lockfile integrity: any later
@@ -507,8 +510,8 @@ as `update`:
 |---|---|
 | `whole` | `true`: every plugin and Bot preset that is on can load. `false`: at least one cannot. `null`: the check could not run, so nothing is claimed and the update is not refused for it |
 | `skippedPlugins` | The plugins that are on in the profile and that DSH will not load: `name`, `version`, `reason` (`dsh-version`, `not-installed`, `not-loadable` or `unreadable`) and, for `dsh-version`, the DSH range it `requires` |
-| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` and the `step` to take |
-| `defaultPresetBroken` | `true`: DSH's default preset is one of them, so every chat made without naming another preset fails, normally the main Bot's too. `null`: which preset is the default is not known here |
+| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` and the `step` to take. No `tools`: it is the default preset, and it is missing or switched off (`preset` is `null` when none is chosen) |
+| `defaultPresetBroken` | `true`: DSH's default preset is one of them, so every chat made without naming another preset fails, normally the main Bot's too. `null`: which preset is the default, or whether it is on, is not known here |
 | `dsh` | The DSH version the four fields above are about; `null` when this DSH cannot read the profile at all |
 | `keptRows` | The ids of image rows in `cordis.patch.yml` that this profile holds with other settings. An update keeps them. Older images left no record of what they shipped, so an owner's change and an old image's value can look the same: both are kept and named. The one exception is `applyPatch: false` in the presets of the images with DSH 0.2.2: it is what they shipped, so it is kept and not named. This does not change `whole` |
 | `rollback` | Only with `update-rolled-back`: `code`, `reason`, `step` and, when known, `items` (plugins) and `detail` (an error code) |
@@ -530,8 +533,12 @@ DSH series, the new DSH also skips the old Automagik plugins, so Bots are off, a
 `skippedPlugins` names them. **The container cannot recover from that by itself**: the DSH those
 plugins need is only in the previous image. Its keeper has to start the previous image again on
 the same volume, where it reports `matching-image`; then make the correction and update again. A
-keeper must take this from the exit code of `healthcheck.mjs`, or from `healthy` and `update` in
-its `--json`. The compact output still prints `401`, because DSH and its fence are up.
+keeper must take this from `healthcheck.mjs --json`: exit code 1 and `update-rolled-back`, while
+`plugins` still has the previous image's versions. The compact output still prints `401`, because
+DSH and its fence are up. After any other result the profile may be the new image's, and the
+previous image refuses it as `newer-than-image`: going back needs the backup too. That includes
+`update-rolled-back` with `plugins` at `image.version`: a start that could not repair a profile
+already updated.
 
 | `rollback.code` | What happened |
 |---|---|
@@ -539,15 +546,24 @@ its `--json`. The compact output still prints `401`, because DSH and its fence a
 | `profile-unloadable` | The check above: this image's DSH cannot read the new profile |
 | `added-plugin-missing`, `added-plugin-changed` | An added plugin was not installed before, or came back at another version |
 | `added-plugin-source-missing` | The local folder or archive an added plugin was installed from is gone |
-| `plugin-refused`, `plugin-not-cached` | DSH refused an added plugin's version range, or a package is not in the volume's cache |
+| `plugin-refused`, `plugin-not-cached` | DSH refused an added plugin's version range, or a package is not in the volume's cache; `items` names it when known |
 | `install-failed`, `install-timeout`, `install-incomplete` | The install failed, took over two minutes, or ended without the image's versions |
 | `patch-unmergeable`, `packages-unmergeable` | `cordis.patch.yml`, or `package.json` and its lock, could not be merged |
 | `inputs-failed`, `copy-failed`, `disk-full`, `update-failed` | The volume or the profile folder refused a read or a write |
 
 The report holds fixed sentences, package names, versions and error codes, never a path, a
-setting or installer output. When the install is what failed, the last 64 KiB of its output are in
-`/data/dsh/automagik-server-install.log`, readable by the server's user only, without credentials,
-URL queries or full paths. The next attempt to update removes it.
+setting or installer output. When the install is what failed, the end of its output, at most 64 KiB,
+is in `/data/dsh/automagik-server-install.log`, readable by the server's user only. The next attempt
+to update removes it. Each line loses:
+
+- all of a URL but its scheme;
+- everything from the first path on, when it starts with `/`, `~`, `./`, `../`, `file:` or `link:`;
+- everything after a name such as `cookie:`, `token:` or `api-key:`, and every value after `=`;
+- the credential shapes the server knows, and any run of 32 or more characters that mixes letters
+  and digits.
+
+A short secret or a folder's name on its own in a line, with none of these beside it, looks like any
+other word and stays. Read the file before sharing it.
 
 The check sees a tool that is missing. It does not see a tool that is installed and fails while
 starting: only the running DSH knows that.

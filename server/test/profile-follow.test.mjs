@@ -619,6 +619,19 @@ for (const window of ['before cutover', 'completed', 'owner edited']) {
   })
 }
 
+for (const half of [false, true]) test(`a signed live profile is whole: the ${half ? 'half ' : ''}old one beside it goes`, async t => {
+  const f = fixture(t); await prepare(f)
+  const previous = `${f.target}.image-previous`
+  cpSync(f.target, previous, { recursive: true })
+  if (half) rmSync(join(previous, 'package.json'))
+  signedFixture(f)
+  const before = profileBytes(f.target)
+  const { result } = await prepare(f, f.next, () => assert.fail('nothing to install'))
+  assert.equal(result, 'signed-update-ahead')
+  assert.equal(existsSync(previous), false)
+  assert.deepEqual(profileBytes(f.target), before)
+})
+
 // FOLLOW_ADDITIONS_OPT_OUT / FOLLOW_DROP_ADDITIONS / FOLLOW_STALE_PEERS.
 for (const legacy of [false, true]) test(`welcome-added plugins follow newer images and retain their locks (${legacy ? 'old' : 'new'} marker)`, async t => {
   const f = fixture(t); await prepare(f)
