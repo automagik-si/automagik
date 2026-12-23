@@ -244,6 +244,19 @@ jobs:
             echo "AUTOMAGIK_TEST_CLAUDE=${RUNNER_TEMP}/acp-clis/node_modules/.bin/claude"
             echo "AUTOMAGIK_TEST_CODEX=${codex_bin}"
           } >> "$GITHUB_ENV"
+          # Ubuntu restricts unprofiled user namespaces, so Codex's own sandbox could not start on
+          # GitHub's machines. Allow this bwrap only, as ci.yml's image-read job does.
+          bwrap="${codex_root}/vendor/${codex_target}/codex-resources/bwrap"
+          if [ -d /sys/kernel/security/apparmor ]; then
+            if [ ! -x "$bwrap" ]; then echo "::error::Codex's bwrap is missing: ${bwrap}"; exit 1; fi
+            cat > "${RUNNER_TEMP}/codex-bwrap.apparmor" <<EOF
+          abi <abi/4.0>,
+          profile native-clis-bwrap "${bwrap}" flags=(unconfined) {
+            userns,
+          }
+          EOF
+            sudo apparmor_parser -r "${RUNNER_TEMP}/codex-bwrap.apparmor"
+          fi
 
       - name: Run plugin suite and real native driver checks
         id: run
