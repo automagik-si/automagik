@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { runInNewContext } from 'node:vm'
 import { omniJobFailure, omniSmokeErrorLines, untrustedOutput } from '../omni-smoke-report.mjs'
 
@@ -68,4 +73,39 @@ test('places untrusted diagnostic lines between workflow command stop and resume
   assert.deepEqual(output, [
     '::stop-commands::' + token, 'OMNI SMOKE FAILED: ordinary diagnostic', '::warning::x', '::' + token + '::',
   ])
+})
+
+test('the smoke reads the launch URL only after this container logged that it wrote it', { skip: process.platform === 'win32' }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'omni-smoke-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  // A docker whose workspace is healthy at once and writes the launch URL before the third
+  // read of its log. Only the container it was asked to run, seen healthy first, counts.
+  writeFileSync(join(dir, 'docker'), `#!/usr/bin/env node
+const fs = require('node:fs')
+const [command, ...args] = process.argv.slice(2)
+const file = name => ${JSON.stringify(dir)} + '/' + name
+const read = name => fs.existsSync(file(name)) ? fs.readFileSync(file(name), 'utf8') : ''
+if (command === 'run') fs.writeFileSync(file('container'), args[args.indexOf('--name') + 1])
+if (command === 'inspect') {
+  if (args[0] === read('container') && !read('healthy')) fs.writeFileSync(file('healthy'), 'yes')
+  console.log('running healthy')
+}
+if (command === 'logs') {
+  if (args.at(-1) === read('container') && read('healthy') && !args.includes('--tail')) fs.appendFileSync(file('reads'), '.')
+  const written = read('reads').length >= 3
+  if (written) fs.writeFileSync(file('told'), 'yes')
+  console.log(written ? 'automagik-web: startup: http://127.0.0.1:3081/ (token in /data/dsh/launch-url)' : 'automagik-web: no model key')
+}
+if (command === 'exec') console.log(JSON.stringify(!args.join(' ').includes('omni-github-install') ? { value: true }
+  : { error: read('told') ? 'the install began signed in' : 'ENOENT launch-url' }))
+`, { mode: 0o755 })
+  // The stand-in and Node are all the smoke can start: never the machine's own docker.
+  symlinkSync(process.execPath, join(dir, 'node'))
+  const smoke = fileURLToPath(new URL('../omni-smoke.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, [smoke, 'image:test'], {
+    encoding: 'utf8', timeout: 30_000,
+    env: { ...process.env, PATH: dir },
+  })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stderr, /OMNI SMOKE FAILED: the install began signed in/)
 })
