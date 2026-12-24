@@ -25,3 +25,12 @@ test('the C library is read once, without the report section that looks up every
   assert.deepEqual(excluded.filter(value => value !== true), [], 'a report included the network section')
   assert.equal(report.excludeNetwork, false, 'the report setting is left as it was')
 })
+
+test('a desktop whose own report names no glibc is refused, with nobody saying it is musl', async (t) => {
+  t.mock.method(process.report, 'getReport', () => ({ header: {} }))
+  // The answer is kept for the process: another copy of the module asks again.
+  const fresh = await import('../src/host/agy-source.js?musl')
+  assert.throws(() => fresh.agyPlatform({ platform: 'linux', arch: 'x64' }), /does not support Linux with musl/)
+  assert.equal(fresh.agyPlatform({ platform: 'darwin', arch: 'arm64' }), 'darwin_arm64')
+  assert.equal(fresh.agyPlatform({ platform: 'win32', arch: 'x64' }), 'windows_amd64')
+})

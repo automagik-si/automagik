@@ -1,10 +1,10 @@
 {
   "source": "https://antigravity.google/cli/",
-  "read": "2026-11-23",
+  "read": "2026-12-23",
   "scripts": {
     "install.sh": {
-      "bytes": 7643,
-      "sha256": "62966c07365423bd4dc209355060744058fb30d60f5323e2d360e39de64e5042",
+      "bytes": 7866,
+      "sha256": "588bcc376fb7c3ba60f3720bccb3c431644e1e19aebffb32db2be857dcbd15d5",
       "baseLine": "DOWNLOAD_BASE_URL=\"https://antigravity-cli-auto-updater-974169037036.us-central1.run.app\"",
       "manifestLine": "MANIFEST_URL=\"$DOWNLOAD_BASE_URL/manifests/$platform.json\""
     },
@@ -24,8 +24,6 @@
   "platforms": [
     "linux_amd64",
     "linux_arm64",
-    "linux_amd64_musl",
-    "linux_arm64_musl",
     "darwin_amd64",
     "darwin_arm64",
     "windows_amd64",
