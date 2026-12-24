@@ -186,9 +186,11 @@ export class SideView {
     this.wakeAt = wakeAt; // main.js botTick redraws then
     this.activity = activityOf(side.agentList, terminals, unread);
     this.rowOf = new Map(side.agentList.map((a) => [a.address, a]));
-    // Rows go by the core's address; Herdr names a machine renamed in the app by its new one.
-    const at = openRow(focused, panes, { block: agentBlock(layout()), own: (x) => this.rowOf.has(x) || side.botOf.has(x) });
-    this.openAt = this.rowOf.get(at)?.core ?? at;
+    // The open row, of every row drawn: Herdr's agents, the sessions it does not list, the bots. Rows
+    // go by the core's address; Herdr names a machine renamed in the app by its new one.
+    const drawn = new Map([...side.agentList, ...side.extraList].map((a) => [a.address, a]));
+    const at = openRow(focused, panes, { block: agentBlock(layout()), own: (x) => drawn.has(x) || side.botOf.has(x) });
+    this.openAt = drawn.get(at)?.core ?? at;
     // An agent another row shows as its helper has no row of its own, unless it is pinned.
     this.nested = nestedIn(side.agentList.filter((a) => !a.pinned && !a.alias), side.byAddress, (x) => this.rowOf.has(x) || side.botOf.has(x));
     this.locations = side.locations();

@@ -131,6 +131,27 @@ test("the open row: an ordinary session follows the same rule in the list and on
   }
 });
 
+test("the open row: a session Herdr does not list as an agent (Hermes, Antigravity, one on a renamed machine) is marked while open", () => {
+  const python = { key: "python" };
+  const kinds = { hermes: ["t2", "t2", { program: python, argv: ["hermes", "chat"] }], agy: ["t2", "t2", { program: python, foreground: { argv: ["agy"] } }],
+    "agy on a renamed machine": ["host-b/t2", "server/t2", { program: python, foreground: { argv: ["agy"] } }],
+    "renamed machine": ["host-b/t2", "server/t2", { status: "working", report: { app: "claude" } }] };
+  // t1, the agent Herdr names meanwhile, is in the same tab or in another one.
+  for (const [kind, [address, core, more]] of Object.entries(kinds)) for (const tab of ["x1", "x2"]) for (const collapsed of [false, true]) {
+    const snap = { spaces: [place("s1", "/w/shop", ["x1", "x2"].map((id) => ({ id, name: id, named: true })))], bots: [],
+      terminals: [{ address: "t1", state: "live", status: "working", program: claude, labels: {} }, { address: core, state: "live", created_ms: 1, labels: { "herdr.tab": "x2" }, ...more }],
+      panes: [{ pane: "p1", terminal: "t1", tab, program: claude, focused: false }, { pane: "p2", terminal: address, tab: "x2", program: more.program, focused: true }],
+      agents: [{ address: "t1", pane: "p1", tab, space: "s1", status: "working", program: claude, title: "one", focused: false }],
+      focused: { space: "s1", tab: "x2", pane: "p2", terminal: address, shown: null, agent: "t1" } };
+    setSnapshot(snap, collapsed);
+    index(sidebar(Spaces, snap).render({ notify() {} }));
+    const rows = [...nodes].filter(([id]) => String(id).startsWith(collapsed ? "rail-agent-" : "ag-")), marked = rows.filter(([, n]) => n.calls.some(([name]) => name === "bg")).map(([id]) => id);
+    assert.equal(rows.length, 2, kind);
+    assert.equal(marked.length, 1, `${kind}, t1 in ${tab}, ${collapsed ? "rail" : "list"}: ${marked}`);
+    assert.ok(!String(marked[0]).endsWith("t1"), `${kind}, t1 in ${tab}: ${marked}`);
+  }
+});
+
 test("the open row: an agent block in the layout keeps the mark on its agent, a hidden one does not", () => {
   const layout = (hidden) => ({ id: "root", type: "row", children: [{ id: "work", type: "block", hidden, content: { agent: "focused" } }] });
   assert.deepEqual(scene({ focused: onAda, layout: layout(false) }), { maestro: true, ada: false });
