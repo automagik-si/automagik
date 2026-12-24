@@ -70,15 +70,19 @@ export function nestedIn(agents, byAddress, drawn) {
 }
 
 /**
- * The address whose row is marked as the open one: the agent Herdr names, unless its pane is in
- * another tab than the open one. Herdr keeps naming the last agent once the open one's program has
- * ended; then the mark stays on the open terminal's own row, when it has one. With an agent block in
- * the layout (`block`) that agent is on screen whatever tab is open.
+ * The address whose row is marked as the open one: a terminal shown in place of another, else the
+ * open terminal when it has a row (`own`), else the agent Herdr names, if it is in the open tab or in
+ * no pane. With no agent in the open pane Herdr names another one, in any tab: that is not open. With
+ * an agent block in the layout (`block`) the agent it names is on screen whatever tab is open.
  */
-export function openRow(focused, panes, block = false) {
-  const agent = focused?.agent ?? null, pane = agent && panes.find((p) => p.terminal === agent);
-  if (agent && (block || !pane || !focused.tab || pane.tab === focused.tab)) return agent;
-  return focused?.shown ?? focused?.terminal ?? null;
+export function openRow(focused, panes, { block = false, own = () => false } = {}) {
+  if (!focused) return null;
+  const { shown, terminal, agent, tab } = focused;
+  if (shown) return shown;
+  if (block && agent) return agent;
+  if (terminal && own(terminal)) return terminal;
+  const pane = agent ? panes.find((p) => p.terminal === agent) : null;
+  return agent && (!pane || !tab || pane.tab === tab) ? agent : null;
 }
 
 /** Pinned rows first, each part in its own order. */

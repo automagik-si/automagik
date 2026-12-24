@@ -69,7 +69,7 @@ function find(node, id) {
 }
 
 // Whether the layout shows an agent block (`{ "agent": "focused" }`): the agent there is on screen itself.
-const agentBlock = (node) => Boolean(node?.content?.agent) || (node?.children ?? []).some(agentBlock);
+const agentBlock = (node) => Boolean(node) && !node.hidden && (Boolean(node.content?.agent) || (node.children ?? []).some(agentBlock));
 
 /** The sidebar's width in the layout, or null where the layout has no `sidebar` block with one. */
 export const sidebarWidth = () => find(layout(), "sidebar")?.size?.px ?? null;
@@ -175,7 +175,6 @@ export class SideView {
   prepare() {
     const { side } = this, { spaces, panes, agents, terminals, machines, focused } = side.snap;
     this.order = [];
-    this.openAt = openRow(focused, panes, agentBlock(layout()));
     this.choices = helperChoices();
     this.foldHelpers = layoutOptions().helpers === "folded";
     this.layouts = new Map(machines.map((m) => [m.name, m.layout]));
@@ -187,6 +186,9 @@ export class SideView {
     this.wakeAt = wakeAt; // main.js botTick redraws then
     this.activity = activityOf(side.agentList, terminals, unread);
     this.rowOf = new Map(side.agentList.map((a) => [a.address, a]));
+    // Rows go by the core's address; Herdr names a machine renamed in the app by its new one.
+    const at = openRow(focused, panes, { block: agentBlock(layout()), own: (x) => this.rowOf.has(x) || side.botOf.has(x) });
+    this.openAt = this.rowOf.get(at)?.core ?? at;
     // An agent another row shows as its helper has no row of its own, unless it is pinned.
     this.nested = nestedIn(side.agentList.filter((a) => !a.pinned && !a.alias), side.byAddress, (x) => this.rowOf.has(x) || side.botOf.has(x));
     this.locations = side.locations();
@@ -843,15 +845,15 @@ export class SideView {
     const mark = a.extra && !status
       ? div().id(`unknown-${a.address}`).size(7).mx(3).flex_none().rounded(4).bg(t.unknown).tooltip("No status reported")
       : this.mark(terminal, status, { row: side.byAddress.get(terminal), held });
-    const own = !a.extra && !a.alias;
+    const own = !a.extra && !a.alias, open = this.openAt === terminal;
     // Helpers end with their agent: then the × asks first, as the menu's Close does.
     const onClose = !own || status !== "idle" || !a.pane ? null
       : helpers.count > 0 ? () => openRowMenu({ terminal, kind: "agent", machine: machineOf(terminal), step: "close" })
         : () => run("pane.close", { pane: a.pane });
     return [agentRow(t, { id, address: terminal, pic: side.programIcon(a.program, 15, t), name: this.said(name, a.program),
-      color: status === "idle" && !a.focused ? t.muted : t.foreground, bold: status === "done" || (status === "idle" && Boolean(this.unread[a.address])),
+      color: status === "idle" && !open ? t.muted : t.foreground, bold: status === "done" || (status === "idle" && Boolean(this.unread[a.address])),
       machine, tip: [this.said(name, a.program), machine].filter(Boolean).join(" · "),
-      since: typeof a.since === "number" ? a.since : 0, now: side.now, focused: Boolean(a.focused),
+      since: typeof a.since === "number" ? a.since : 0, now: side.now, focused: open,
       hovered: this.hover === id, setHovered: (next, was) => this.setHover(next, null, was),
       pinned: own && (!machine || REMOTE_PIN) ? Boolean(a.pinned) : undefined, onClose,
       helpers, mark, onClick, onMenu, pl }), ...below];

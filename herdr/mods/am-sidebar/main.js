@@ -48,6 +48,8 @@ function lead(tab, byTab) {
   const mine = byTab.get(tab.id) ?? [];
   return mine.find(p => p.program?.agent) ?? mine.find(p => p.focused) ?? mine[0];
 }
+// How long the first look for bots waits for Herdr to list its spaces (about 0.3 s) before it goes without.
+const NO_SPACES_MS = 1000;
 // The spaces a look for bots goes by, as text: a space that comes, leaves or moves changes it, a name doesn't.
 const placesOf = (sp) => JSON.stringify(sp.map((s) => [s.id, s.machine ?? null, s.folder ?? null]));
 // The lookups a render joins its lists by, each built in one pass (never a search of a whole
@@ -224,7 +226,12 @@ export default class Spaces extends View {
     this.botsRun = 0; // the latest discovery started
     this.botsShown = 0; // the discovery drawn last: an older one answering after it is dropped
     this.botWatch = new Map(); // local project key -> the token of its one watcher
-    this.refreshBots(cx);
+    this.botsBusy = 0; // discoveries running
+    // Herdr lists its spaces a moment after init: with none yet, the first discovery waits for them
+    // (checkNew), or it would find no bot and the next one came with the 15-second timer.
+    this.botsBy = Date.now() + NO_SPACES_MS;
+    const now = spaces();
+    if (now.length) this.refreshBots(cx, now);
     cx.timer.every(15000, (cx) => this.scanRateLimits(cx));
     // The bots (rows.js, sideBots.js): the folds made this session (fold id -> open), the trees drawn last, the terminals drawn as bots (left out of the space's
     // own agent rows), the pictures known to be on disk, and when the next idle bot falls
@@ -821,9 +828,9 @@ export default class Spaces extends View {
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes(), machines());
     if (due.size) this.refreshGit(due, cx);
-    // Herdr lists its spaces a moment after init, so the first look for bots finds none: again
-    // now, and for a space made later, instead of on the 15-second timer.
-    if (this.botsFor !== undefined && this.botsFor !== placesOf(sp)) this.refreshBots(cx, sp);
+    // The first discovery, once Herdr has listed its spaces (or has none); later one for spaces that
+    // changed, never beside one that still runs: a slow machine's older answer could land last.
+    if (this.botsRun === 0 ? sp.length || now >= this.botsBy : this.botsBusy === 0 && this.botsFor !== placesOf(sp)) this.refreshBots(cx, sp);
     if (sp.some((s) => !this.shown.has(s.id))) cx.notify();
   }
 
@@ -1086,7 +1093,8 @@ export default class Spaces extends View {
   // one has been (a discovery longer than the 15-second timer still shows).
   refreshBots(cx, sp = spaces()) {
     const run = ++this.botsRun;
-    this.botsFor = placesOf(sp); // the spaces this look is for: checkNew looks again once they differ
+    this.botsFor = placesOf(sp); // the spaces this one is for: checkNew starts another once they differ
+    this.botsBusy += 1;
     cx.spawn(async (cx) => {
       const sleep = (ms) => new Promise((done) => cx.timer.after(ms, () => done()));
       const show = (found) => {
@@ -1100,7 +1108,7 @@ export default class Spaces extends View {
         cx.notify();
       };
       let found;
-      try { found = await discoverProjects({ sleep, onUpdate: show }); } catch { return; }
+      try { found = await discoverProjects({ sleep, onUpdate: show, at: sp }); } catch { return; } finally { this.botsBusy -= 1; }
       if (run < this.botsShown) return;
       // For the footer's Bots tab (am-footer): whether there is a bot the Bot settings list
       // can configure, this computer's or an answering linked machine's (not one drawn
