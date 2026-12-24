@@ -48,6 +48,8 @@ function lead(tab, byTab) {
   const mine = byTab.get(tab.id) ?? [];
   return mine.find(p => p.program?.agent) ?? mine.find(p => p.focused) ?? mine[0];
 }
+// The spaces a look for bots goes by, as text: a space that comes, leaves or moves changes it, a name doesn't.
+const placesOf = (sp) => JSON.stringify(sp.map((s) => [s.id, s.machine ?? null, s.folder ?? null]));
 // The lookups a render joins its lists by, each built in one pass (never a search of a whole
 // list per row): the first row for each key, as find() would pick it, or every row for each
 // key in list order, as filter() would keep them.
@@ -819,6 +821,9 @@ export default class Spaces extends View {
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
     const due = this.due(now, sp, panes(), machines());
     if (due.size) this.refreshGit(due, cx);
+    // Herdr lists its spaces a moment after init, so the first look for bots finds none: again
+    // now, and for a space made later, instead of on the 15-second timer.
+    if (this.botsFor !== undefined && this.botsFor !== placesOf(sp)) this.refreshBots(cx, sp);
     if (sp.some((s) => !this.shown.has(s.id))) cx.notify();
   }
 
@@ -1079,8 +1084,9 @@ export default class Spaces extends View {
   // A discovery's lists are drawn as they come (this computer's projects first, each other
   // machine as it answers); one still running when the next starts is drawn until a newer
   // one has been (a discovery longer than the 15-second timer still shows).
-  refreshBots(cx) {
+  refreshBots(cx, sp = spaces()) {
     const run = ++this.botsRun;
+    this.botsFor = placesOf(sp); // the spaces this look is for: checkNew looks again once they differ
     cx.spawn(async (cx) => {
       const sleep = (ms) => new Promise((done) => cx.timer.after(ms, () => done()));
       const show = (found) => {

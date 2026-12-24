@@ -20,7 +20,7 @@ import { openRowMenu } from "./rowMenuView.js";
 import { machineAsksOf, machineAsksText, movedToTop, orderMachines, ownerQuestionOf, parentMarkText, placeTrees, projectId, spaceRowOrder } from "./rows.js";
 import { appearanceOverlay } from "./sideAppearance.js";
 import * as alias from "./sideAlias.js";
-import { activityOf, helpersFold, kidStatus, nestedIn, pinnedFirst, urgent } from "./sideAgents.js";
+import { activityOf, helpersFold, kidStatus, nestedIn, openRow, pinnedFirst, urgent } from "./sideAgents.js";
 import { agentRow, chevron, helperChoices, helperRow, unreadMark } from "./sideAgentRow.js";
 import * as external from "./sideApps.js";
 import { botRows, linesOf } from "./sideBots.js";
@@ -67,6 +67,9 @@ function find(node, id) {
   }
   return null;
 }
+
+// Whether the layout shows an agent block (`{ "agent": "focused" }`): the agent there is on screen itself.
+const agentBlock = (node) => Boolean(node?.content?.agent) || (node?.children ?? []).some(agentBlock);
 
 /** The sidebar's width in the layout, or null where the layout has no `sidebar` block with one. */
 export const sidebarWidth = () => find(layout(), "sidebar")?.size?.px ?? null;
@@ -170,8 +173,9 @@ export class SideView {
 
   // The lookups of one render, each built in one pass.
   prepare() {
-    const { side } = this, { spaces, agents, terminals, machines, focused } = side.snap;
+    const { side } = this, { spaces, panes, agents, terminals, machines, focused } = side.snap;
     this.order = [];
+    this.openAt = openRow(focused, panes, agentBlock(layout()));
     this.choices = helperChoices();
     this.foldHelpers = layoutOptions().helpers === "folded";
     this.layouts = new Map(machines.map((m) => [m.name, m.layout]));
@@ -804,7 +808,7 @@ export class SideView {
       if (this.rail) return this.railAgent(h.address, h.program, h.name, h.status, h.held, h.onClick, h.onMenu);
       const bold = h.status === "blocked" || h.status === "done";
       return helperRow(this.t, { id: h.id, lines: h.lines, pic: this.side.programIcon(h.program, 14, this.t) ?? icon("terminal", 14).text_color(this.t.dim),
-        name: this.said(h.name, h.program), more: h.more, machine: h.machine, focused: this.side.snap.focused?.agent === h.address, bold,
+        name: this.said(h.name, h.program), more: h.more, machine: h.machine, focused: this.openAt === h.address, bold,
         mark: this.mark(h.address, h.status, { row: h.row, held: h.held }), onClick: h.onClick, onMenu: h.onMenu, pl: pl + 4 });
     });
     return rows.filter(Boolean);
@@ -858,7 +862,7 @@ export class SideView {
     const { side, t } = this;
     const loud = status === "blocked" || status === "done" || (status === "idle" && this.unread[address]);
     return railCell(h_flex().id(`rail-agent-${address}`).relative().w(RAIL_CELL).h(26).rounded(6).flex_none().items_center().justify_center().cursor_pointer()
-      .when(side.snap.focused?.agent === address, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
+      .when(this.openAt === address, (el) => el.bg(t.selected)).hover((s) => s.bg(t.hover))
       .tooltip([this.said(name, program), held?.question && this.unsaid(held.question)].filter(Boolean).join(" · "))
       .on_click((_e, cx) => onClick(cx)).on_mouse_down("right", () => onMenu())
       .child(side.programIcon(program, 13, t) ?? icon("terminal", 13).text_color(t.dim))
@@ -924,7 +928,7 @@ export class SideView {
       name: this.said(b.name), color: r.stopped ? t.muted : side.inkOf(b, this.dark), bold: r.main || facts.status === "done", tags,
       machine: r.main ? machine : null, tip: [this.said(b.name), this.hidden ? null : second, machine].filter(Boolean).join(" · "),
       since: typeof a?.since === "number" ? a.since : 0, now: side.now,
-      focused: Boolean(live) && side.snap.focused?.agent === live.terminal, dim: r.stopped || Boolean(tree.stale),
+      focused: Boolean(terminal) && this.openAt === terminal, dim: r.stopped || Boolean(tree.stale),
       hovered: this.hover === id, setHovered: (next, was) => this.setHover(next, null, was),
       pinned: a && (!machineOf(a.address) || REMOTE_PIN) ? Boolean(a.pinned) : undefined, helpers, mark, onClick, onMenu, pl }), ...below];
   }
