@@ -14,7 +14,7 @@ const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 const SHELLS = new Set(["sh", "bash", "zsh", "dash", "ksh", "fish"]);
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/;
 /** What runs a script whose first line names it: the command line then starts with it. */
-const RUNTIMES = new Set(["node", "bun", "deno", "python", "python3", "ruby"]);
+const RUNTIME = /^(node|bun|deno|ruby|python[\d.]*)$/;
 /** A command up to and with the agent's executable: its runtime or `env` words too, none of its flags. */
 const leadOf = (argv) => argv.slice(0, argv.length - agentArgv(argv).args.length);
 /** Session labels: a new conversation gets none of the old one's. */
@@ -93,18 +93,18 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
   let own = [...start, ...withoutPrompt(withoutResume(agent, [start.at(-1), ...ran.slice(start.length)])).slice(1)];
   if (typed) {
     // A full path in front may name the version that was replaced: the agent's own command finds the new one.
-    // A script's runtime (`/usr/bin/bun /h/.bun/bin/omp`) goes with that path; any other word in front is the person's.
     const { args } = agentArgv(own), lead = leadOf(own), run = leadOf(agents[agent]?.run ?? []);
-    const agentsOwn = lead.length === 1 || (lead.length === 2 && RUNTIMES.has(base(lead[0])) && lead[1].startsWith("/"));
-    // An option in the configured command may take the word after it (`env -C /work/codex node …`), so which word is
-    // the agent isn't guessed: what ran is kept.
-    const plain = !run.some((w) => w.startsWith("-")) && agentKeyOfArgv(run, agents) === agent;
-    // The same program in front of both is only spelled as configured; a runtime alone (`/usr/bin/node`) is no agent.
-    const same = base(own[0]) === base(run[0]);
-    if (own[0]?.startsWith("/")) {
-      if (agentsOwn && plain && !(same && lead.length === 1)) own = [...run, ...args];
-      else if (same) own = [run[0], ...own.slice(1)];
-    }
+    const runtime = (w) => RUNTIME.test(base(w));
+    // The same program or a runtime in front of both: only that word is spelled as configured, and the script that ran
+    // stays. The configured one may be relative to another folder, and a runtime alone doesn't say that an agent ran.
+    const alike = base(own[0]) === base(run[0]) || (runtime(own[0]) && runtime(run[0]));
+    // Else the whole configured command, if what ran is the agent alone or a script of it with its runtime
+    // (`/usr/bin/bun /h/.bun/bin/omp`): any other word in front is the person's. An option in the configured command may
+    // take the word after it (`env -C /work/codex node …`) and a relative path another folder: then what ran is kept.
+    const agentsOwn = lead.length === 1 || (lead.length === 2 && runtime(lead[0]) && lead[1].startsWith("/"));
+    const plain = agentKeyOfArgv(run, agents) === agent && !run.some((w) => w.startsWith("-") || /^[^/]+\//.test(w));
+    if (own[0]?.startsWith("/") && alike) own = [run[0], ...own.slice(1)];
+    else if (own[0]?.startsWith("/") && agentsOwn && plain) own = [...run, ...args];
     return { agent, argv: [...KEPT, ...own, ...resume], ownPath: false, mode, session: id };
   }
   return { agent, argv: [...before, ...own, ...resume], ownPath: before.length > 0, mode, session: id };

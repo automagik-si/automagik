@@ -218,7 +218,7 @@ test("what runs again keeps the person's own words", () => {
   }
   // A command the person configured (programs.json) goes back whole, script and all, its own flags once.
   const front = ["/usr/bin/node", "/opt/codex.js", "--model", "gpt"];
-  for (const [run, want] of [[front.slice(0, 2), front], [["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"], ["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"]], [["env", "A=1", "codex"], ["env", "A=1", "codex", "--model", "gpt"]],
+  for (const [run, want] of [[front.slice(0, 2), front], [["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"], front], [["env", "A=1", "codex"], ["env", "A=1", "codex", "--model", "gpt"]],
     [["/usr/bin/node", "--no-warnings", "/opt/new/codex.js"], front],
     // Where the agent isn't found in it, what ran is kept.
     [["/usr/bin/env", "-C", "/work/app", "node", "/opt/codex.js"], front], [["/usr/bin/env", "-C", "/work/codex", "node", "/opt/codex.js"], front], [["/usr/bin/node", "--require", "/opt/hook.js", "/opt/codex.js"], front],
@@ -231,6 +231,15 @@ test("what runs again keeps the person's own words", () => {
   const old = "/versions/v22/bin/node", flagged = ["--no-warnings", "/opt/codex.js", "--model", "gpt"];
   for (const [run, front, want] of [[["node", "--no-warnings", "/opt/codex.js"], [old, ...flagged], ["node", ...flagged]], [["node", "/opt/codex.js"], [old, ...flagged], ["node", ...flagged]],
     [["node", "--no-warnings", "/opt/codex.js"], [old, "/opt/codex.js"], ["node", "/opt/codex.js"]],
+    // The script that ran stays: the configured one may be relative to another folder, or what ran may be no agent at all.
+    [["node", "./node_modules/codex/bin/codex.js"], ["/usr/bin/node", "/repo/node_modules/codex/bin/codex.js"], ["node", "/repo/node_modules/codex/bin/codex.js"]],
+    [["node", "/opt/codex.js"], ["/usr/bin/node", "/w/node_modules/.bin/nodemon"], ["node", "/w/node_modules/.bin/nodemon"]],
+    [["bun", "./codex.js"], ["/usr/bin/node", "/repo/codex.js"], ["bun", "/repo/codex.js"]],
+    [["python3.12", "/opt/codex.py"], ["/usr/bin/python3", "/h/bin/codex"], ["python3.12", "/h/bin/codex"]],
+    [["nice", "./node_modules/.bin/codex"], ["/usr/bin/node", "/repo/codex.js"], ["/usr/bin/node", "/repo/codex.js"]],
+    [["nice", "codex"], ["/usr/bin/nice", "/opt/x/codex"], ["nice", "/opt/x/codex"]],
+    [["/usr/bin/bun", "/opt/codex.js"], ["node", "/repo/codex.js"], ["node", "/repo/codex.js"]],
+    [["node", "/new/codex.js"], ["/old/2.1/codex", "--model", "gpt"], ["node", "/new/codex.js", "--model", "gpt"]],
     // A runtime alone is no agent, whatever it is configured to run.
     [["/usr/bin/node", "/opt/codex.js"], ["/usr/bin/node"], ["/usr/bin/node"]], [["/usr/bin/python3.12", "/opt/codex.py"], ["/usr/bin/python3.12"], ["/usr/bin/python3.12"]]]) {
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents: { ...AGENTS, codex: { ...AGENTS.codex, run } } }).argv.slice(4), want);
@@ -246,7 +255,7 @@ test("a script whose path has a blank in it is no prompt: it runs again, and onl
   const typed = (front, run = ["codex"], more = {}) => plan(["/bin/zsh", "-l"], front, { agents: { ...AGENTS, codex: { ...AGENTS.codex, run } }, ...more }).slice(4);
   const flagged = ["/usr/bin/node", "--max-old-space-size=8192", script], bare = ["/usr/bin/node", script];
   for (const [front, run, want] of [[flagged, ["codex"], flagged], [bare, ["node", "--no-warnings", "/new/codex.js"], ["node", script]], [bare, ["codex"], ["codex"]],
-    [bare, ["node", "/new/My Tools/codex.js"], ["node", "/new/My Tools/codex.js"]], [[script], ["node", "--no-warnings", "/new/codex.js"], [script]]]) {
+    [bare, ["node", "/new/My Tools/codex.js"], ["node", script]], [[script], ["node", "--no-warnings", "/new/codex.js"], [script]]]) {
     for (const rest of [[], ["--model", "gpt"], ["resume", SID2], ["fix the login bug"], ["resume", SID2, "fix the login bug"]]) {
       const kept = rest[0] === "--model" ? rest : [];
       assert.deepEqual(typed([...front, ...rest], run, { fresh: true }), [...want, ...kept], [...front, ...rest].join(" "));
