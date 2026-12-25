@@ -231,6 +231,26 @@ test("what runs again keeps the person's own words", () => {
   assert.deepEqual(plan(["hermes"], ["hermes"], { session: null }), { refused: "no-session" });
 });
 
+test("a script whose path has a blank in it is no prompt: it runs again, and only the prompt goes", () => {
+  const script = "/opt/My Tools/codex.js";
+  const plan = (argv, front, more = {}) => relaunchPlan({ get: { argv, foreground: { argv: front }, status: { state: "idle" } }, agents: AGENTS, session: SID, ...more }).argv;
+  const typed = (front, run = ["codex"], more = {}) => plan(["/bin/zsh", "-l"], front, { agents: { ...AGENTS, codex: { ...AGENTS.codex, run } }, ...more }).slice(4);
+  const flagged = ["/usr/bin/node", "--max-old-space-size=8192", script], bare = ["/usr/bin/node", script];
+  for (const [front, run, want] of [[flagged, ["codex"], flagged], [bare, ["node", "--no-warnings", "/new/codex.js"], bare], [bare, ["codex"], ["codex"]],
+    [bare, ["node", "/new/My Tools/codex.js"], ["node", "/new/My Tools/codex.js"]], [[script], ["node", "--no-warnings", "/new/codex.js"], [script]]]) {
+    for (const rest of [[], ["--model", "gpt"], ["resume", SID2], ["fix the login bug"], ["resume", SID2, "fix the login bug"]]) {
+      const kept = rest[0] === "--model" ? rest : [];
+      assert.deepEqual(typed([...front, ...rest], run, { fresh: true }), [...want, ...kept], [...front, ...rest].join(" "));
+      assert.deepEqual(typed([...front, ...rest], run), [...want, ...kept, "resume", SID], [...front, ...rest].join(" "));
+    }
+  }
+  // Launched with it, not typed into a shell.
+  for (const wrap of [[], HERDR_WRAP]) {
+    assert.deepEqual(plan([...wrap, ...flagged, "fix the login bug"], flagged, { fresh: true }), [...wrap, ...flagged]);
+    assert.deepEqual(plan([...wrap, ...bare], bare), [...wrap, ...bare, "resume", SID]);
+  }
+});
+
 test("a shell comes back as its shell; one an agent left behind does not start the agent again", () => {
   const plan = (argv, front) => relaunchPlan({ get: { argv, foreground: { argv: front } }, agents: AGENTS });
   assert.deepEqual(plan(["/bin/zsh", "-l"], ["/bin/zsh", "-l"]).argv, ["/bin/zsh", "-l"]);

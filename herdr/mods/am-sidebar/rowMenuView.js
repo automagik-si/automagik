@@ -10,7 +10,7 @@ import { MACHINE_EXEC_MS, honoursTimeout, runCli } from "./launch.js";
 import { restoreDiscovery } from "./bots.js";
 import { openBotForm, restartQueued } from "./create.js";
 import { BOT_LABEL } from "./model.js";
-import { agentKeyOfArgv, resolveAgent } from "./models.js";
+import { agentKeyOfArgv, agentWordUnsure, resolveAgent } from "./models.js";
 import { WORKER_OF_LABEL } from "./workers.js";
 import { clickActionOf } from "./rows.js";
 import { CHANGED, NOBODY, REQUESTS_KEY, askOf, claimOf, paneRestartArgs, pinOf, post, readFacts, refusalText, samePin, updateArgs, without } from "./paneActions.js";
@@ -43,11 +43,14 @@ export function rowOf(p) {
   const pane = (panes() ?? []).find((x) => x.terminal === terminal) ?? null;
   const machine = p.machine ?? bot?.machine ?? machineOf(terminal);
   const focusedPane = all.find((x) => x?.address === bot?.terminal);
-  const front = agentKeyOfArgv(t?.foreground?.argv) ?? t?.program?.key ?? a?.program?.key ?? null;
+  const argv = t?.foreground?.argv, program = t?.program?.key ? t.program : a?.program;
+  // A command that may name something else there doesn't say which agent runs; Herdr's own word does.
+  const named = agentWordUnsure(argv) ? null : agentKeyOfArgv(argv);
+  const front = named ?? program?.key ?? null;
   // The agent that runs, which a restart with another one or an edited bot makes differ from the bot's
   // saved one. Herdr's word for a program ("claude-code", "agy") is not always our key.
   // An agent that runs and that we don't know keeps its own key: the saved one isn't what runs.
-  const unknown = Boolean(front && (t?.program?.agent ?? a?.program?.agent));
+  const unknown = Boolean(front && program?.agent);
   const agent = resolveAgent(front) ?? (unknown ? front : bot?.agent ?? front);
   return {
     kind: p.kind ?? (bot ? (terminal ? "bot" : "stopped") : "agent"), terminal,

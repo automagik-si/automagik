@@ -88,7 +88,9 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
     if (resume.length && !takesWords(shell)) return { refused: "no-session" };
     return { agent, argv: [...before, ...commandArgv({ shell }, resume)], ownPath: before.length > 0, mode, session: id };
   }
-  let own = withoutPrompt(withoutResume(agent, typed ? front : program));
+  // Only what follows the agent can hold a prompt or resume words: a script's path with a blank in it is neither.
+  const ran = typed ? front : program, start = leadOf(ran);
+  let own = [...start, ...withoutPrompt(withoutResume(agent, [start.at(-1), ...ran.slice(start.length)])).slice(1)];
   if (typed) {
     // A full path in front may name the version that was replaced: the agent's own command finds the new one.
     // A script's runtime (`/usr/bin/bun /h/.bun/bin/omp`) goes with that path; any other word in front is the person's.

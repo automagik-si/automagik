@@ -121,6 +121,17 @@ export function agentArgv(argv) {
   return { program: base(words[i]).replace(/\.(m|c)?js$/, ""), args: words.slice(i + 1) };
 }
 
+/**
+ * Whether the word agentArgv takes for the agent may be the value of the option before it
+ * (`node --require /opt/claude.js /opt/codex.js`, `env -C /work/claude node …`). An option that
+ * holds its value (`--name=value`), a closing `--` and env's `-u NAME` leave no doubt.
+ */
+export function agentWordUnsure(argv) {
+  const words = Array.isArray(argv) ? argv.map(String) : [];
+  const i = programAt(words), before = words[i - 1];
+  return i > 0 && i < words.length && before.startsWith("-") && before !== "--" && !before.includes("=");
+}
+
 /** The agent key a foreground argv runs, by `run[0]`, key or `match` in `agents`, or null. */
 export function agentKeyOfArgv(argv, agents = AGENTS) {
   const { program } = agentArgv(argv);

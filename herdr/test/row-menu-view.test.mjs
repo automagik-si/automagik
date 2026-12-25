@@ -237,6 +237,38 @@ test("Update on a bot running another agent than its saved one checks and update
   assert.deepEqual(cli, ["agent update codex --check", "agent update codex"]);
 });
 
+// A word after an option may be that option's value (`--require FILE`, `env -C DIR`), not what runs.
+test("Update never takes an option's value in a start command for the agent that runs", async () => {
+  const bot = { bot: "b-1", name: "Reviewer", project: "/p", agent: "codex", live: "t9", liveCreated: 100, focus: "t9", focusCreated: 100 };
+  const show = (argv, program) => { state.terminals = [term("t9", { program, foreground: { argv, cwd: "/work/app" } })]; state.agentRows[0].program = program; };
+  const labels = (p) => { const m = open(p); return all(m.draw()).filter((n) => n.click).map(textOf); };
+  state.am = (words) => (words.includes("--check") ? { ok: true, before: "0.9" } : { ok: true, state: "same", before: "0.9", after: "0.9", last: "Done." });
+  for (const argv of [["/usr/bin/node", "--require", "/opt/claude.js", "/opt/codex.js"], ["/usr/bin/env", "-C", "/work/claude", "node", "/opt/codex.js"]]) {
+    for (const [program, saved] of [[{ key: "codex", agent: true }, "codex"], [{ key: "codex", agent: true }, "claude"], [{ key: "node", agent: false }, "codex"]]) {
+      cli.length = 0;
+      show(argv, program);
+      const m = open({ terminal: "t9", kind: "bot", bot: { ...bot, agent: saved } });
+      await m.click("update");
+      await m.click("update-now");
+      assert.deepEqual(cli, ["agent update codex --check", "agent update codex"], `${argv.join(" ")}, ${program.key}, saved ${saved}`);
+    }
+    show([...argv.slice(0, -1), "/opt/my-agent.js"], { key: "my-agent", agent: true });
+    assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "omp" } }).agent, "my-agent");
+    assert.ok(!labels({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "omp" } }).some((l) => l.startsWith("Update")), "an agent with no update here");
+    show(argv, { key: "node", agent: false });
+    assert.ok(!labels({ terminal: "t9", kind: "agent" }).some((l) => l.startsWith("Update")), "nothing names the agent for sure");
+  }
+  // An option that holds its value, or env's own `-u NAME`, leaves the agent where it is.
+  for (const argv of [["/usr/bin/node", "--max-old-space-size=8192", "/opt/codex.js"], ["env", "-u", "CODEX_HOME", "A=1", "codex"], ["env", "--", "codex"]]) {
+    show(argv, { key: "node", agent: false });
+    assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "claude" } }).agent, "codex", argv.join(" "));
+  }
+  // Which program is an agent is read from the one that names it.
+  state.terminals = [term("t9", { program: { key: "zsh" }, foreground: { argv: ["zsh"] } })];
+  state.agentRows[0].program = { key: "claude", agent: true };
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "codex");
+});
+
 test("quick rows act through Herdr and close; Copy says Copied first", async () => {
   for (const [id, runs] of [["pin", [["terminal.pin", { terminal: "t9", pinned: true }]]], ["rename", [["tab.rename", { id: "tab1" }]]]]) {
     Object.assign(state, { runs: [], closed: [] });
