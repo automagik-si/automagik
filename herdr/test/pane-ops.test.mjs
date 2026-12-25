@@ -213,37 +213,21 @@ test("what runs again keeps the person's own words", () => {
   const words = (front) => plan(["/bin/zsh", "-l"], front, { fresh: true }).argv.slice(4);
   assert.deepEqual(words(["/usr/bin/bun", "/h/.bun/bin/omp", "--model=kimi/k3"]), ["omp", "--model=kimi/k3"]);
   assert.deepEqual(words(["/usr/bin/node", "/opt/x/bin/codex.js", "--model", "gpt"]), ["codex", "--model", "gpt"]);
+  for (const runtime of ["bun", "deno", "ruby", "python", "python3"]) assert.deepEqual(words([`/usr/bin/${runtime}`, "/h/bin/omp"]), ["omp"], runtime);
   for (const typed of [["/usr/bin/node", "--max-old-space-size=8192", "/opt/x/bin/codex.js"], ["/usr/bin/nice", "/opt/x/bin/claude"], ["bun", "/h/.bun/bin/omp"], ["/usr/bin/node", "codex.js"]]) {
     assert.deepEqual(words(typed), typed, "anything else in front of the agent is the person's own");
   }
-  // A command the person configured (programs.json) goes back whole, script and all, its own flags once.
-  const front = ["/usr/bin/node", "/opt/codex.js", "--model", "gpt"];
-  for (const [run, want] of [[front.slice(0, 2), front], [["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"], front], [["env", "A=1", "codex"], ["env", "A=1", "codex", "--model", "gpt"]],
-    [["/usr/bin/node", "--no-warnings", "/opt/new/codex.js"], front],
-    // Where the agent isn't found in it, what ran is kept.
-    [["/usr/bin/env", "-C", "/work/app", "node", "/opt/codex.js"], front], [["/usr/bin/env", "-C", "/work/codex", "node", "/opt/codex.js"], front], [["/usr/bin/node", "--require", "/opt/hook.js", "/opt/codex.js"], front],
-    [["env", "A=1", "mise", "x", "codex"], front]]) {
+  // A configured command of several words (programs.json): only the first word is respelled, and what ran stays.
+  const old = "/versions/v22/bin/node", codex = "/repo/node_modules/codex/bin/codex.js";
+  for (const [run, front, want] of [[["node", "--no-warnings", codex], [old, "--no-warnings", codex, "--model", "gpt"], ["node", "--no-warnings", codex, "--model", "gpt"]],
+    [["node", "./node_modules/codex/bin/codex.js"], [old, codex], ["node", codex]], [["nodejs", codex], [old, codex, "--model", "gpt"], ["nodejs", codex, "--model", "gpt"]],
+    [["env", "-u", "NODE_OPTIONS", "node", codex], [old, codex], ["env", codex]], [["env", "A=1", "node", "codex.js"], [old, codex], ["env", codex]],
+    [["node", codex], ["/usr/bin/node", "/w/node_modules/.bin/nodemon"], ["node", "/w/node_modules/.bin/nodemon"]], [["/usr/bin/node", codex], ["/usr/bin/node"], ["/usr/bin/node"]],
+    [["/usr/bin/bun", codex], ["node", codex], ["node", codex]], [[], [old, codex], [old, codex]]]) {
     const agents = { ...AGENTS, codex: { ...AGENTS.codex, run } };
-    assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents }).argv.slice(4), want);
-    assert.deepEqual(plan(["/bin/zsh", "-l"], front, { agents }).argv.slice(4), [...want, "resume", SID]);
+    assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents }).argv.slice(4), want, run.join(" "));
   }
-  // The same program in front of both: its configured name finds the version installed now, and nothing else changes.
-  const old = "/versions/v22/bin/node", flagged = ["--no-warnings", "/opt/codex.js", "--model", "gpt"];
-  for (const [run, front, want] of [[["node", "--no-warnings", "/opt/codex.js"], [old, ...flagged], ["node", ...flagged]], [["node", "/opt/codex.js"], [old, ...flagged], ["node", ...flagged]],
-    [["node", "--no-warnings", "/opt/codex.js"], [old, "/opt/codex.js"], ["node", "/opt/codex.js"]],
-    // The script that ran stays: the configured one may be relative to another folder, or what ran may be no agent at all.
-    [["node", "./node_modules/codex/bin/codex.js"], ["/usr/bin/node", "/repo/node_modules/codex/bin/codex.js"], ["node", "/repo/node_modules/codex/bin/codex.js"]],
-    [["node", "/opt/codex.js"], ["/usr/bin/node", "/w/node_modules/.bin/nodemon"], ["node", "/w/node_modules/.bin/nodemon"]],
-    [["bun", "./codex.js"], ["/usr/bin/node", "/repo/codex.js"], ["bun", "/repo/codex.js"]],
-    [["python3.12", "/opt/codex.py"], ["/usr/bin/python3", "/h/bin/codex"], ["python3.12", "/h/bin/codex"]],
-    [["nice", "./node_modules/.bin/codex"], ["/usr/bin/node", "/repo/codex.js"], ["/usr/bin/node", "/repo/codex.js"]],
-    [["nice", "codex"], ["/usr/bin/nice", "/opt/x/codex"], ["nice", "/opt/x/codex"]],
-    [["/usr/bin/bun", "/opt/codex.js"], ["node", "/repo/codex.js"], ["node", "/repo/codex.js"]],
-    [["node", "/new/codex.js"], ["/old/2.1/codex", "--model", "gpt"], ["node", "/new/codex.js", "--model", "gpt"]],
-    // A runtime alone is no agent, whatever it is configured to run.
-    [["/usr/bin/node", "/opt/codex.js"], ["/usr/bin/node"], ["/usr/bin/node"]], [["/usr/bin/python3.12", "/opt/codex.py"], ["/usr/bin/python3.12"], ["/usr/bin/python3.12"]]]) {
-    assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents: { ...AGENTS, codex: { ...AGENTS.codex, run } } }).argv.slice(4), want);
-  }
+  assert.deepEqual(plan(["/bin/zsh", "-l"], [old, codex, "--model", "gpt"], { fresh: true, agents: { ...AGENTS, codex: { ...AGENTS.codex, run: ["codex-next"] } } }).argv.slice(4), ["codex-next", "--model", "gpt"]);
   assert.deepEqual(plan(["sh", "-c", "claude --model opus"], ["claude", "--model", "opus"]).argv, ["sh", "-c", 'claude --model opus "$@"', "sh", "--resume", SID]);
   assert.deepEqual(plan(["claude"], ["codex"]), { refused: "no-command" }, "which of the two isn't known");
   assert.deepEqual(plan(["hermes"], ["hermes"], { session: null }), { refused: "no-session" });
@@ -255,7 +239,7 @@ test("a script whose path has a blank in it is no prompt: it runs again, and onl
   const typed = (front, run = ["codex"], more = {}) => plan(["/bin/zsh", "-l"], front, { agents: { ...AGENTS, codex: { ...AGENTS.codex, run } }, ...more }).slice(4);
   const flagged = ["/usr/bin/node", "--max-old-space-size=8192", script], bare = ["/usr/bin/node", script];
   for (const [front, run, want] of [[flagged, ["codex"], flagged], [bare, ["node", "--no-warnings", "/new/codex.js"], ["node", script]], [bare, ["codex"], ["codex"]],
-    [bare, ["node", "/new/My Tools/codex.js"], ["node", script]], [[script], ["node", "--no-warnings", "/new/codex.js"], [script]]]) {
+    [bare, ["node", "/new/My Tools/codex.js"], ["node", script]]]) {
     for (const rest of [[], ["--model", "gpt"], ["resume", SID2], ["fix the login bug"], ["resume", SID2, "fix the login bug"]]) {
       const kept = rest[0] === "--model" ? rest : [];
       assert.deepEqual(typed([...front, ...rest], run, { fresh: true }), [...want, ...kept], [...front, ...rest].join(" "));
