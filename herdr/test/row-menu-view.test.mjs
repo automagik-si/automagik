@@ -258,6 +258,24 @@ test("Update never takes an option's value in a start command for the agent that
     show(argv, { key: "node", agent: false });
     assert.ok(!labels({ terminal: "t9", kind: "agent" }).some((l) => l.startsWith("Update")), "nothing names the agent for sure");
   }
+  // A switch that takes no value leaves no doubt: the agent after it is the one that runs, bot or not.
+  for (const argv of [["/usr/bin/node", "--no-warnings", "/opt/codex.js", "--model", "gpt"], ["/usr/bin/node", "--require=/opt/claude.js", "--trace-warnings", "/opt/codex.js"],
+    ["/usr/bin/node", "--enable-source-maps", "/opt/codex.js"], ["node", "--expose_gc", "/opt/codex.js"], ["/usr/bin/bun", "--smol", "/opt/codex.js"], ["env", "-i", "A=1", "codex"], ["nice", "-5", "codex"],
+    ["sudo", "-E", "codex"], ["npx", "-y", "codex"], ["bunx", "--bun", "codex"], ["python3", "-u", "/opt/codex"], ["time", "-p", "codex"], ["env", "-u", "node", "bun", "--smol", "/opt/codex.js"]]) {
+    for (const p of [{ kind: "agent" }, { kind: "bot", bot: { ...bot, agent: "claude" } }, { kind: "bot", bot: { ...bot, agent: "omp" } }]) {
+      cli.length = 0;
+      show(argv, { key: "node", agent: false });
+      const m = open({ terminal: "t9", ...p });
+      await m.click("update");
+      await m.click("update-now");
+      assert.deepEqual(cli, ["agent update codex --check", "agent update codex"], `${argv.join(" ")}, ${p.kind} ${p.bot?.agent}`);
+    }
+  }
+  // The same letter is another option elsewhere, and one this doesn't know may take a value.
+  for (const argv of [["sudo", "-p", "claude", "codex"], ["env", "--smol", "claude"], ["env", "-S", "claude"], ["/usr/bin/node", "--a-new-option", "/opt/claude.js"], ["/usr/bin/node", "--no-warnings", "-r", "/opt/claude.js", "/opt/codex.js"]]) {
+    show(argv, { key: "node", agent: false });
+    assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "codex", argv.join(" "));
+  }
   // An option that holds its value, or env's own `-u NAME`, leaves the agent where it is.
   for (const argv of [["/usr/bin/node", "--max-old-space-size=8192", "/opt/codex.js"], ["env", "-u", "CODEX_HOME", "A=1", "codex"], ["env", "--", "codex"]]) {
     show(argv, { key: "node", agent: false });
@@ -267,6 +285,9 @@ test("Update never takes an option's value in a start command for the agent that
   state.terminals = [term("t9", { program: { key: "zsh" }, foreground: { argv: ["zsh"] } })];
   state.agentRows[0].program = { key: "claude", agent: true };
   assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "codex");
+  // A terminal with no program of its own: the agents list names it. An unfinished command breaks nothing.
+  state.terminals = [term("t9", { program: null, foreground: { argv: ["env", "-u"] } })];
+  assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "claude");
 });
 
 test("quick rows act through Herdr and close; Copy says Copied first", async () => {
