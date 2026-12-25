@@ -10,7 +10,7 @@ import { MACHINE_EXEC_MS, honoursTimeout, runCli } from "./launch.js";
 import { restoreDiscovery } from "./bots.js";
 import { openBotForm, restartQueued } from "./create.js";
 import { BOT_LABEL } from "./model.js";
-import { agentInFront, resolveAgent } from "./models.js";
+import { agentKeyOfArgv, resolveAgent } from "./models.js";
 import { WORKER_OF_LABEL } from "./workers.js";
 import { clickActionOf } from "./rows.js";
 import { CHANGED, NOBODY, REQUESTS_KEY, askOf, claimOf, paneRestartArgs, pinOf, post, readFacts, refusalText, samePin, updateArgs, without } from "./paneActions.js";
@@ -43,15 +43,8 @@ export function rowOf(p) {
   const pane = (panes() ?? []).find((x) => x.terminal === terminal) ?? null;
   const machine = p.machine ?? bot?.machine ?? machineOf(terminal);
   const focusedPane = all.find((x) => x?.address === bot?.terminal);
-  const program = t?.program?.key ? t.program : a?.program;
-  const { agent: named, doubt } = agentInFront(t?.foreground?.argv);
-  const front = (doubt ? null : named) ?? program?.key ?? null;
-  // The agent that runs, which a restart with another one or an edited bot makes differ from the bot's
-  // saved one. Herdr's word for a program ("claude-code", "agy") is not always our key.
-  // An agent that runs and that we don't know keeps its own key: the saved one isn't what runs. Nor is
-  // it known to be when the command may run another.
-  const other = program?.agent || (doubt && resolveAgent(bot?.agent) !== named);
-  const agent = resolveAgent(front) ?? (other ? front : bot?.agent ?? front);
+  const front = agentKeyOfArgv(t?.foreground?.argv) ?? t?.program?.key ?? a?.program?.key ?? null;
+  const agent = bot?.agent ?? front; // Herdr's word for a program ("claude-code", "agy") is not always our key
   return {
     kind: p.kind ?? (bot ? (terminal ? "bot" : "stopped") : "agent"), terminal,
     name: bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal || "This terminal"),

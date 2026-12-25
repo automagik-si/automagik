@@ -94,22 +94,16 @@ const INTERPRETERS = new Set(["node", "bun", "bunx", "deno", "python", "python3"
   "ruby", "bundle", "env", "sudo", "nice", "time", "watch", "nodemon"]);
 const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 
-// The options of an interpreter that always take the next word. env's `-u NAME` is a launch on the
-// default Claude login (logins.js): `env -u CLAUDE_CONFIG_DIR PATH=… claude` runs claude.
-const VALUED = {
-  env: ["-u", "--unset", "-C", "--chdir", "-a", "--argv0"],
-  node: ["-r", "--require", "--import"],
-  bun: ["-r", "--require", "--import", "--preload"],
-};
-
-// The index of the agent's own executable in `words`: past any interpreter, its flags and their values.
+// The index of the agent's own executable in `words`: past any interpreter and its flags. env's
+// `-u NAME` (`--unset NAME`) takes the next word, so `env -u CLAUDE_CONFIG_DIR PATH=… claude`
+// (a launch on the default Claude login, logins.js) runs claude, not CLAUDE_CONFIG_DIR.
 function programAt(words) {
   let i = 0;
   while (i < words.length && INTERPRETERS.has(base(words[i]))) {
-    const valued = VALUED[base(words[i])] ?? [];
+    const env = base(words[i]) === "env";
     i += 1;
     while (i < words.length && (words[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
-      i += valued.includes(words[i]) ? 2 : 1;
+      i += env && (words[i] === "-u" || words[i] === "--unset") ? 2 : 1;
     }
   }
   return i;
@@ -135,26 +129,6 @@ export function agentKeyOfArgv(argv, agents = AGENTS) {
     if (key === program || base(a.run?.[0]) === program || (a.match ?? []).includes(program)) return key;
   }
   return null;
-}
-
-// A script file, not a prompt that ends in one ("fix app.js").
-const SCRIPT = /^(\S+|[./].*)\.([mc]?[jt]s|py)$/;
-
-/**
- * The agent a foreground argv names, and whether that is in doubt: { agent, doubt }. The word after
- * an option may be that option's value (`node --title claude /opt/codex.js`), and beyond VALUED it
- * isn't known which options take one. So the command is read both ways: it is in doubt only when
- * another agent or a script follows that would then run instead, and `agent` is the one that
- * follows (null for a script that is none).
- */
-export function agentInFront(argv) {
-  const words = Array.isArray(argv) ? argv.map(String) : [];
-  const i = programAt(words), before = words[i - 1] ?? "";
-  const agent = agentKeyOfArgv(words);
-  if (!agent || !before.startsWith("-") || before === "--" || before.includes("=")) return { agent, doubt: false };
-  const rest = ["env", ...words.slice(i + 1)], next = agentKeyOfArgv(rest);
-  if (next === agent || !(next || SCRIPT.test(rest[programAt(rest)] ?? ""))) return { agent, doubt: false };
-  return { agent: next, doubt: true };
 }
 
 // Each agent's model flags, read from `<agent> --help` on this host (2026-11-01: Claude Code

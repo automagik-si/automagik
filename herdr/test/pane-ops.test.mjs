@@ -221,7 +221,8 @@ test("what runs again keeps the person's own words", () => {
   for (const [run, want] of [[front.slice(0, 2), front], [["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"], ["/usr/bin/node", "/opt/new/codex.js", "--model", "gpt"]], [["env", "A=1", "codex"], ["env", "A=1", "codex", "--model", "gpt"]],
     [["/usr/bin/node", "--no-warnings", "/opt/new/codex.js"], front],
     // Where the agent isn't found in it, what ran is kept.
-    [["/usr/bin/env", "-C", "/work/app", "node", "/opt/codex.js"], front], [["/usr/bin/env", "-C", "/work/codex", "node", "/opt/codex.js"], front], [["/usr/bin/node", "--require", "/opt/hook.js", "/opt/codex.js"], front]]) {
+    [["/usr/bin/env", "-C", "/work/app", "node", "/opt/codex.js"], front], [["/usr/bin/env", "-C", "/work/codex", "node", "/opt/codex.js"], front], [["/usr/bin/node", "--require", "/opt/hook.js", "/opt/codex.js"], front],
+    [["env", "A=1", "mise", "x", "codex"], front]]) {
     const agents = { ...AGENTS, codex: { ...AGENTS.codex, run } };
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents }).argv.slice(4), want);
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { agents }).argv.slice(4), [...want, "resume", SID]);
@@ -243,11 +244,6 @@ test("a script whose path has a blank in it is no prompt: it runs again, and onl
       assert.deepEqual(typed([...front, ...rest], run, { fresh: true }), [...want, ...kept], [...front, ...rest].join(" "));
       assert.deepEqual(typed([...front, ...rest], run), [...want, ...kept, "resume", SID], [...front, ...rest].join(" "));
     }
-  }
-  // The value of an option before the agent is not the agent: its resume words are Codex's, and the script stays.
-  for (const front of [["/usr/bin/node", "--require", "/opt/claude.js", script], ["/usr/bin/env", "-C", "/work/claude", "node", script], ["bun", "--preload", "/opt/claude.js", script]]) {
-    assert.deepEqual(typed([...front, "fix the login bug"]), [...front, "resume", SID]);
-    assert.deepEqual(typed(front, ["codex"], { fresh: true }), front);
   }
   // Launched with it, not typed into a shell.
   for (const wrap of [[], HERDR_WRAP]) {
