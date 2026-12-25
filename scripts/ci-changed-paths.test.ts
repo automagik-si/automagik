@@ -884,6 +884,23 @@ describe('the Pocket Link aggregate', () => {
     expect(step.env.CHANGED).toBe('${{ needs.changes.outputs.link }}');
     expect(step.env.TESTS).toBe('${{ needs.pocket-link.result }}');
     expect(step.run).toContain('false:skipped');
+    expect(step.env.EVENT).toBe('${{ github.event_name }}');
+    const status = (changed: string, result: string, detection = 'success', event = 'pull_request') => spawnSync('bash', ['-c', step.run], {
+      env: { ...process.env, EVENT: event, DETECTION: detection, CHANGED: changed, TESTS: result },
+    }).status;
+    expect(status('true', 'success')).toBe(0);
+    expect(status('false', 'skipped')).toBe(0);
+    // A leg GitHub never gave a machine: CI result reads which one (scripts/ci-result.test.ts).
+    for (const event of ['pull_request', 'push']) expect(status('true', 'abandoned', 'success', event)).toBe(0);
+    for (const event of ['schedule', 'workflow_dispatch', 'merge_group']) {
+      expect(status('true', 'abandoned', 'success', event)).toBe(1);
+      expect(status('true', 'success', 'success', event)).toBe(0);
+    }
+    for (const event of ['pull_request', 'push']) {
+      for (const result of ['failure', 'cancelled', 'skipped', '']) expect(status('true', result, 'success', event)).toBe(1);
+    }
+    expect(status('false', 'abandoned')).toBe(1);
+    expect(status('true', 'abandoned', 'failure')).toBe(1);
   });
 });
 
