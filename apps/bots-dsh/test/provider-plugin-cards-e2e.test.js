@@ -287,6 +287,9 @@ ${live ? `    - id: hmr
     ? pathToFileURL(join(realpathSync(join(packages, onePassword)), 'src', 'provider.js')).href
     : undefined
   const providerUrls = Object.values(providerEntries).map(parts => installedUrl(profile, parts))
+  // Before the hook: with a load hook on, Node 22 and 24.9.0 can't require() an ES module ("module is
+  // not linked"), and the plugin manager's lru-cache has been one for require() since 11.6.1.
+  await import('@deepseek-ai/dsh-plugin-manager')
   hook = registerHooks({
     load(url, context, next) {
       const result = next(url, context)
