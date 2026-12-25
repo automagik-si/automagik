@@ -6,6 +6,7 @@ import { setTimeout as pause } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { safeDshLine } from './lib.mjs'
 import { omniJobFailure, omniSmokeErrorLines, untrustedOutput } from './omni-smoke-report.mjs'
+import { waitForLaunch } from './smoke-launch.mjs'
 
 const run = promisify(execFile)
 const image = process.argv[2] || 'automagik-server:local'
@@ -192,6 +193,11 @@ async function smoke() {
     return
   }
   await waitForDsh()
+  // Health can answer before the entrypoint has written the launch URL the install signs in with.
+  await waitForLaunch(async () => {
+    const { stdout, stderr } = await docker(['logs', container])
+    return stdout + stderr
+  })
   const installDeadline = Math.min(workDeadline, Date.now() + 26 * 60_000)
   const installed = await inContainer(installOmni, [welcome, installDeadline], {
     deadline: installDeadline + 1000, timeout: 26 * 60_000 + 1000, formatFailure: omniJobFailure,

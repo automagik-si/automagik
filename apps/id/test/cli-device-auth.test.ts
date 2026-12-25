@@ -501,6 +501,12 @@ test('Allow and Cancel on one code: exactly one answer wins, and the other chang
   await jsonOK(await claim(twice.user_code));
   expect((await Promise.all([approve(twice.user_code), approve(twice.user_code)])).map(answer => answer.status).sort())
     .toEqual([200, 409]);
+  // An acknowledged Allow is final too. The rounds above leave the order to chance.
+  const allowed = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(allowed.user_code));
+  await jsonOK(await approve(allowed.user_code));
+  await oauthError(await deny(allowed.user_code), 409, 'invalid_grant');
+  expect((await row(allowed))!.status).toBe('approved');
   // An acknowledged cancellation is final: a later Allow is refused and the client is denied.
   const cancelled = await jsonOK<DeviceCodes>(await deviceCode());
   await jsonOK(await claim(cancelled.user_code));

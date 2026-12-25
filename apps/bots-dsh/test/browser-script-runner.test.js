@@ -316,7 +316,9 @@ test('replies a script does not read are held up to a limit, then the run ends',
     runIsolatedScript('for (let index = 0; index < 20; index += 1) snapshot(); for (;;) {}', { snapshot: async () => { calls += 1; return 'A'.repeat(3_900_000) } }, { timeout: 15_000 }),
     /more than 64 MB of helper replies were waiting for it\. It made calls and did not read their replies, or it waited for too many large replies at once\./,
   )
-  assert.equal(calls, 20)
+  // Seventeen replies pass 64 MB. The calls sent together with that one are still answered, so the
+  // run may see up to all twenty: how many come together is the pipe's to decide.
+  assert.ok(calls >= 17 && calls <= 20, `${calls} calls`)
   assert.ok(Date.now() - started < 10_000, 'the deadline ended the run, not the limit')
   const { child } = children[0]
   if (child.exitCode === null && child.signalCode === null) await new Promise(resolve => child.once('exit', resolve))

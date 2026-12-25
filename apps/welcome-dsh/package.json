@@ -1,6 +1,6 @@
 {
   "name": "@automagik/welcome-dsh",
-  "version": "3.210.0",
+  "version": "3.212.0",
   "description": "Omni's welcome for DeepSeek Harness: the Omni octopus greets you and connects your AI through DSH's own sign-ins",
   "keywords": [
     "dsh-plugin",
@@ -73,9 +73,9 @@
   "automagik": {
     "omni": {
       "repository": "https://github.com/automagik-si/omni",
-      "version": "2.261222.9",
-      "commit": "b7dd366c8eb5e42bdd755965f162007892e4bc16",
-      "tree": "0a360d1c45c8c22e2193eaef11d66984beeb018d"
+      "version": "2.261224.1",
+      "commit": "69b0ca074a3da614aabb5be14b68321f20fea26e",
+      "tree": "6b98ca2d671004fcc04f344ee22fe642c5509808"
     },
     "genie": {
       "repository": "https://github.com/automagik-si/genie",

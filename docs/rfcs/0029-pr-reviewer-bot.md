@@ -295,6 +295,9 @@ The bot's check on a PR head passes only when all of these hold:
 fails when any of them failed or was cancelled. The ruleset names only `CI result` and
 `pr-reviewer`, so a job added to `ci.yml` never needs a ruleset edit.
 
+On a pull request or a push, a macOS job GitHub never gave a machine is reported there as not run
+instead of failing the check. A merge group, manual or nightly run still fails for one.
+
 ### (g) What it never merges on its own
 
 A committed list, `.github/pr-reviewer.json`, names the owner-review paths and the hold labels:
