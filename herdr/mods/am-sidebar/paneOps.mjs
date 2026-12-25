@@ -99,7 +99,12 @@ export function relaunchPlan({ get, agents, session = null, fresh = false }) {
     // An option in the configured command may take the word after it (`env -C /work/codex node …`), so which word is
     // the agent isn't guessed: what ran is kept.
     const plain = !run.some((w) => w.startsWith("-")) && agentKeyOfArgv(run, agents) === agent;
-    if (own[0]?.startsWith("/") && agentsOwn && plain) own = [...run, ...args];
+    // The same program in front of both is only spelled as configured; a runtime alone (`/usr/bin/node`) is no agent.
+    const same = base(own[0]) === base(run[0]);
+    if (own[0]?.startsWith("/")) {
+      if (agentsOwn && plain && !(same && lead.length === 1)) own = [...run, ...args];
+      else if (same) own = [run[0], ...own.slice(1)];
+    }
     return { agent, argv: [...KEPT, ...own, ...resume], ownPath: false, mode, session: id };
   }
   return { agent, argv: [...before, ...own, ...resume], ownPath: before.length > 0, mode, session: id };

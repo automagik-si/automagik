@@ -227,6 +227,14 @@ test("what runs again keeps the person's own words", () => {
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents }).argv.slice(4), want);
     assert.deepEqual(plan(["/bin/zsh", "-l"], front, { agents }).argv.slice(4), [...want, "resume", SID]);
   }
+  // The same program in front of both: its configured name finds the version installed now, and nothing else changes.
+  const old = "/versions/v22/bin/node", flagged = ["--no-warnings", "/opt/codex.js", "--model", "gpt"];
+  for (const [run, front, want] of [[["node", "--no-warnings", "/opt/codex.js"], [old, ...flagged], ["node", ...flagged]], [["node", "/opt/codex.js"], [old, ...flagged], ["node", ...flagged]],
+    [["node", "--no-warnings", "/opt/codex.js"], [old, "/opt/codex.js"], ["node", "/opt/codex.js"]],
+    // A runtime alone is no agent, whatever it is configured to run.
+    [["/usr/bin/node", "/opt/codex.js"], ["/usr/bin/node"], ["/usr/bin/node"]], [["/usr/bin/python3.12", "/opt/codex.py"], ["/usr/bin/python3.12"], ["/usr/bin/python3.12"]]]) {
+    assert.deepEqual(plan(["/bin/zsh", "-l"], front, { fresh: true, agents: { ...AGENTS, codex: { ...AGENTS.codex, run } } }).argv.slice(4), want);
+  }
   assert.deepEqual(plan(["sh", "-c", "claude --model opus"], ["claude", "--model", "opus"]).argv, ["sh", "-c", 'claude --model opus "$@"', "sh", "--resume", SID]);
   assert.deepEqual(plan(["claude"], ["codex"]), { refused: "no-command" }, "which of the two isn't known");
   assert.deepEqual(plan(["hermes"], ["hermes"], { session: null }), { refused: "no-session" });
@@ -237,7 +245,7 @@ test("a script whose path has a blank in it is no prompt: it runs again, and onl
   const plan = (argv, front, more = {}) => relaunchPlan({ get: { argv, foreground: { argv: front }, status: { state: "idle" } }, agents: AGENTS, session: SID, ...more }).argv;
   const typed = (front, run = ["codex"], more = {}) => plan(["/bin/zsh", "-l"], front, { agents: { ...AGENTS, codex: { ...AGENTS.codex, run } }, ...more }).slice(4);
   const flagged = ["/usr/bin/node", "--max-old-space-size=8192", script], bare = ["/usr/bin/node", script];
-  for (const [front, run, want] of [[flagged, ["codex"], flagged], [bare, ["node", "--no-warnings", "/new/codex.js"], bare], [bare, ["codex"], ["codex"]],
+  for (const [front, run, want] of [[flagged, ["codex"], flagged], [bare, ["node", "--no-warnings", "/new/codex.js"], ["node", script]], [bare, ["codex"], ["codex"]],
     [bare, ["node", "/new/My Tools/codex.js"], ["node", "/new/My Tools/codex.js"]], [[script], ["node", "--no-warnings", "/new/codex.js"], [script]]]) {
     for (const rest of [[], ["--model", "gpt"], ["resume", SID2], ["fix the login bug"], ["resume", SID2, "fix the login bug"]]) {
       const kept = rest[0] === "--model" ? rest : [];
