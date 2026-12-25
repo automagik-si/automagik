@@ -287,6 +287,9 @@ ${live ? `    - id: hmr
     ? pathToFileURL(join(realpathSync(join(packages, onePassword)), 'src', 'provider.js')).href
     : undefined
   const providerUrls = Object.values(providerEntries).map(parts => installedUrl(profile, parts))
+  // Before the hook: with a load hook on, Node 24.9.0 fails an import whose CommonJS file requires an ES
+  // module ("module is not linked"), and lru-cache is one here, under the plugin manager, since 11.6.1.
+  await import('@deepseek-ai/dsh-plugin-manager')
   hook = registerHooks({
     load(url, context, next) {
       const result = next(url, context)
