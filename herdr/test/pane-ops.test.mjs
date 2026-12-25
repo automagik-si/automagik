@@ -244,6 +244,11 @@ test("a script whose path has a blank in it is no prompt: it runs again, and onl
       assert.deepEqual(typed([...front, ...rest], run), [...want, ...kept, "resume", SID], [...front, ...rest].join(" "));
     }
   }
+  // The value of an option before the agent is not the agent: its resume words are Codex's, and the script stays.
+  for (const front of [["/usr/bin/node", "--require", "/opt/claude.js", script], ["/usr/bin/env", "-C", "/work/claude", "node", script], ["bun", "--preload", "/opt/claude.js", script]]) {
+    assert.deepEqual(typed([...front, "fix the login bug"]), [...front, "resume", SID]);
+    assert.deepEqual(typed(front, ["codex"], { fresh: true }), front);
+  }
   // Launched with it, not typed into a shell.
   for (const wrap of [[], HERDR_WRAP]) {
     assert.deepEqual(plan([...wrap, ...flagged, "fix the login bug"], flagged, { fresh: true }), [...wrap, ...flagged]);

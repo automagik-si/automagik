@@ -94,16 +94,22 @@ const INTERPRETERS = new Set(["node", "bun", "bunx", "deno", "python", "python3"
   "ruby", "bundle", "env", "sudo", "nice", "time", "watch", "nodemon"]);
 const base = (p) => String(p ?? "").split("/").pop().replace(/^-/, "");
 
-// The index of the agent's own executable in `words`: past any interpreter and its flags. env's
-// `-u NAME` (`--unset NAME`) takes the next word, so `env -u CLAUDE_CONFIG_DIR PATH=… claude`
-// (a launch on the default Claude login, logins.js) runs claude, not CLAUDE_CONFIG_DIR.
+// The options of an interpreter that always take the next word. env's `-u NAME` is a launch on the
+// default Claude login (logins.js): `env -u CLAUDE_CONFIG_DIR PATH=… claude` runs claude.
+const VALUED = {
+  env: ["-u", "--unset", "-C", "--chdir", "-a", "--argv0"],
+  node: ["-r", "--require", "--import"],
+  bun: ["-r", "--require", "--import", "--preload"],
+};
+
+// The index of the agent's own executable in `words`: past any interpreter, its flags and their values.
 function programAt(words) {
   let i = 0;
   while (i < words.length && INTERPRETERS.has(base(words[i]))) {
-    const env = base(words[i]) === "env";
+    const valued = VALUED[base(words[i])] ?? [];
     i += 1;
     while (i < words.length && (words[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i]))) {
-      i += env && (words[i] === "-u" || words[i] === "--unset") ? 2 : 1;
+      i += valued.includes(words[i]) ? 2 : 1;
     }
   }
   return i;
@@ -121,70 +127,6 @@ export function agentArgv(argv) {
   return { program: base(words[i]).replace(/\.(m|c)?js$/, ""), args: words.slice(i + 1) };
 }
 
-// The switches that take no value, by the interpreter they belong to (node's and bun's `--no-…` ones
-// too). Measured on 2026-12-25: each one that left the next word to run, on Node 22.23 and 24.22, Bun,
-// Python 3, env and GNU time; sudo's, npx's and bunx's are as documented. One that isn't listed
-// may take the next word.
-const PYTHON = "-b -B -d -E -i -I -O -OO -P -q -R -s -S -u -v";
-const SWITCHES = Object.fromEntries(Object.entries({
-  node: "--abort-on-uncaught-exception --allow-addons --allow-child-process --allow-inspector --allow-openssl-store " +
-    "--allow-wasi --allow-worker --cpu-prof --disable-sigusr1 --disable-wasm-trap-handler " +
-    "--disallow-code-generation-from-strings --enable-etw-stack-walking --enable-fips-indicator-events " +
-    "--enable-network-family-autoselection --enable-source-maps --entry-url --experimental-addon-modules " +
-    "--experimental-async-context-frame --experimental-eventsource --experimental-import-meta-resolve " +
-    "--experimental-import-text --experimental-inspector-network-resource --experimental-network-inspection " +
-    "--experimental-permission --experimental-print-required-tla --experimental-require-module " +
-    "--experimental-storage-inspection --experimental-stream-iter --experimental-strip-types " +
-    "--experimental-test-coverage --experimental-test-module-mocks --experimental-transform-types " +
-    "--experimental-vm-modules --experimental-webstorage --experimental-worker-inspection --expose-gc " +
-    "--force-context-aware --force-node-api-uncaught-exceptions-policy --frozen-intrinsics --heap-prof " +
-    "--huge-max-old-generation-size --insecure-http-parser --interpreted-frames-native-stack --jitless " +
-    "--node-memory-debug --openssl-legacy-provider --openssl-shared-config --pending-deprecation --permission " +
-    "--permission-audit --preserve-symlinks --preserve-symlinks-main --prof --report-compact --report-exclude-env " +
-    "--report-exclude-network --report-on-fatalerror --report-on-signal --report-uncaught-exception " +
-    "--require-module --throw-deprecation --trace-atomics-wait --trace-deprecation --trace-env " +
-    "--trace-env-js-stack --trace-env-native-stack --trace-exit --trace-promises --trace-sigint --trace-sync-io " +
-    "--trace-tls --trace-uncaught --trace-warnings --track-heap-objects --use-bundled-ca --use-env-proxy " +
-    "--use-openssl-ca --use-system-ca --zero-fill-buffers " +
-    "-i --interactive --inspect --inspect-brk --inspect-wait --watch --watch-preserve-output",
-  bun: "--bun --cpu-prof --cpu-prof-md --experimental-http2-fetch --experimental-http3-fetch " +
-    "--experimental-stream-iter --expose-gc --heap-prof --heap-prof-md --if-present --ignore-dce-annotations " +
-    "--insecure-http-parser --jsx-side-effects --pending-deprecation --prefer-latest --prefer-offline " +
-    "--preserve-symlinks --preserve-symlinks-main --redis-preconnect --silent --smol --sql-preconnect " +
-    "--throw-deprecation --tls-max-v1 --tls-min-v1 --trace-deprecation --trace-warnings --use-bundled-ca " +
-    "--use-openssl-ca --use-system-ca --zero-fill-buffers -b --hot --watch --inspect --inspect-brk --inspect-wait",
-  bunx: "--bun --ignore-scripts --silent --trust --verbose",
-  npx: "-y --yes",
-  env: "-i --ignore-environment -v --debug",
-  python: PYTHON,
-  python3: PYTHON,
-  sudo: "-A --askpass -b --background -B --bell -E --preserve-env -H --set-home -i --login -k --reset-timestamp -n " +
-    "--non-interactive -P --preserve-groups -S --stdin -s --shell",
-  time: "-a --append -p --portability -q --quiet -v --verbose",
-}).map(([k, v]) => [k, new Set(v.split(" "))]));
-const NEGATED = new Set(["node", "bun", "bunx"]);
-
-function isSwitch(interpreter, word) {
-  const name = word.startsWith("--") ? word.replace(/_/g, "-") : word;
-  return Boolean(SWITCHES[interpreter]?.has(name)) || (NEGATED.has(interpreter) && name.startsWith("--no-"))
-    || (interpreter === "nice" && /^-\d+$/.test(name));
-}
-
-/**
- * Whether the word agentArgv takes for the agent may be the value of the option before it
- * (`node --require /opt/claude.js /opt/codex.js`, `env -C /work/claude node …`). A switch that
- * takes none (`--no-warnings`), an option that holds its value (`--name=value`), a closing `--`
- * and env's `-u NAME` leave no doubt.
- */
-export function agentWordUnsure(argv) {
-  const words = Array.isArray(argv) ? argv.map(String) : [];
-  const i = programAt(words), before = words[i - 1];
-  if (i < 1 || i >= words.length || !before.startsWith("-") || before === "--" || before.includes("=")) return false;
-  let at = i - 1;
-  while (at > 0 && (words[at].startsWith("-") || !INTERPRETERS.has(base(words[at])))) at -= 1;
-  return !isSwitch(base(words[at]), before);
-}
-
 /** The agent key a foreground argv runs, by `run[0]`, key or `match` in `agents`, or null. */
 export function agentKeyOfArgv(argv, agents = AGENTS) {
   const { program } = agentArgv(argv);
@@ -193,6 +135,26 @@ export function agentKeyOfArgv(argv, agents = AGENTS) {
     if (key === program || base(a.run?.[0]) === program || (a.match ?? []).includes(program)) return key;
   }
   return null;
+}
+
+// A script file, not a prompt that ends in one ("fix app.js").
+const SCRIPT = /^(\S+|[./].*)\.([mc]?[jt]s|py)$/;
+
+/**
+ * The agent a foreground argv names, and whether that is in doubt: { agent, doubt }. The word after
+ * an option may be that option's value (`node --title claude /opt/codex.js`), and beyond VALUED it
+ * isn't known which options take one. So the command is read both ways: it is in doubt only when
+ * another agent or a script follows that would then run instead, and `agent` is the one that
+ * follows (null for a script that is none).
+ */
+export function agentInFront(argv) {
+  const words = Array.isArray(argv) ? argv.map(String) : [];
+  const i = programAt(words), before = words[i - 1] ?? "";
+  const agent = agentKeyOfArgv(words);
+  if (!agent || !before.startsWith("-") || before === "--" || before.includes("=")) return { agent, doubt: false };
+  const rest = ["env", ...words.slice(i + 1)], next = agentKeyOfArgv(rest);
+  if (next === agent || !(next || SCRIPT.test(rest[programAt(rest)] ?? ""))) return { agent, doubt: false };
+  return { agent: next, doubt: true };
 }
 
 // Each agent's model flags, read from `<agent> --help` on this host (2026-11-01: Claude Code

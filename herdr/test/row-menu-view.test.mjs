@@ -255,13 +255,14 @@ test("Update never takes an option's value in a start command for the agent that
     show([...argv.slice(0, -1), "/opt/my-agent.js"], { key: "my-agent", agent: true });
     assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "omp" } }).agent, "my-agent");
     assert.ok(!labels({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "omp" } }).some((l) => l.startsWith("Update")), "an agent with no update here");
-    show(argv, { key: "node", agent: false });
-    assert.ok(!labels({ terminal: "t9", kind: "agent" }).some((l) => l.startsWith("Update")), "nothing names the agent for sure");
   }
-  // A switch that takes no value leaves no doubt: the agent after it is the one that runs, bot or not.
-  for (const argv of [["/usr/bin/node", "--no-warnings", "/opt/codex.js", "--model", "gpt"], ["/usr/bin/node", "--require=/opt/claude.js", "--trace-warnings", "/opt/codex.js"],
-    ["/usr/bin/node", "--enable-source-maps", "/opt/codex.js"], ["node", "--expose_gc", "/opt/codex.js"], ["/usr/bin/bun", "--smol", "/opt/codex.js"], ["env", "-i", "A=1", "codex"], ["nice", "-5", "codex"],
-    ["sudo", "-E", "codex"], ["npx", "-y", "codex"], ["bunx", "--bun", "codex"], ["python3", "-u", "/opt/codex"], ["time", "-p", "codex"], ["env", "-u", "node", "bun", "--smol", "/opt/codex.js"]]) {
+  // With nothing else in the command that could run, a switch before the agent changes nothing, whichever it is.
+  for (const argv of [["/usr/bin/node", "--no-warnings", "/opt/codex.js", "--model", "gpt"], ["/usr/bin/node", "--require=/opt/claude.js", "--trace-gc", "/opt/codex.js"],
+    ["/usr/bin/node", "--use-strict", "/opt/codex.js", "resume", "s1"], ["node", "--tls-min-v1.2", "/opt/codex.js", "fix app.js"], ["/usr/bin/bun", "--smol", "/opt/codex.js", "-c", "a=1"],
+    ["env", "-i", "A=1", "codex"], ["nice", "-5", "codex"], ["sudo", "-E", "codex"], ["npx", "-y", "codex"], ["node", "--a-new-switch", "/opt/codex.js"],
+    // An option known to take the next word, before it.
+    ["node", "-r", "/opt/claude.js", "/opt/codex.js"], ["node", "--no-warnings", "--import", "/opt/claude.js", "--trace-gc", "/opt/codex.js"], ["bun", "--preload", "/opt/claude.js", "/opt/codex.js"],
+    ["/usr/bin/env", "-u", "time", "-a", "claude", "node", "/opt/codex.js"], ["env", "-C", "/work/claude", "-u", "A", "B=1", "codex"]]) {
     for (const p of [{ kind: "agent" }, { kind: "bot", bot: { ...bot, agent: "claude" } }, { kind: "bot", bot: { ...bot, agent: "omp" } }]) {
       cli.length = 0;
       show(argv, { key: "node", agent: false });
@@ -271,13 +272,22 @@ test("Update never takes an option's value in a start command for the agent that
       assert.deepEqual(cli, ["agent update codex --check", "agent update codex"], `${argv.join(" ")}, ${p.kind} ${p.bot?.agent}`);
     }
   }
-  // The same letter is another option elsewhere, and one this doesn't know may take a value.
-  for (const argv of [["sudo", "-p", "claude", "codex"], ["env", "--smol", "claude"], ["env", "-S", "claude"], ["/usr/bin/node", "--a-new-option", "/opt/claude.js"], ["/usr/bin/node", "--no-warnings", "-r", "/opt/claude.js", "/opt/codex.js"]]) {
-    show(argv, { key: "node", agent: false });
-    assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "codex", argv.join(" "));
+  // In doubt, and Herdr names only the runtime: the saved agent when it is the one that follows, else none.
+  for (const argv of [["sudo", "-p", "claude", "codex"], ["node", "--title", "claude", "--trace-gc", "/opt/codex.js"], ["npx", "-p", "claude", "codex"], ["node", "--title", "claude", "/opt/My Tools/my-agent.js"]]) {
+    const same = !argv.at(-1).includes("my-agent");
+    for (const program of [{ key: "node", agent: false }, null]) {
+      show(argv, program);
+      assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, same ? "codex" : program?.key ?? null, argv.join(" "));
+      for (const p of [{ kind: "agent" }, { kind: "bot", bot: { ...bot, agent: "claude" } }, { kind: "bot", bot: { ...bot, agent: "omp" } }]) {
+        assert.ok(!labels({ terminal: "t9", ...p }).some((l) => l.startsWith("Update")), `${argv.join(" ")}, ${p.kind} ${p.bot?.agent}`);
+      }
+    }
+    show(argv, { key: "my-agent", agent: true });
+    assert.equal(rowOf({ terminal: "t9", kind: "bot", bot }).agent, "my-agent", argv.join(" "));
   }
   // An option that holds its value, or env's own `-u NAME`, leaves the agent where it is.
-  for (const argv of [["/usr/bin/node", "--max-old-space-size=8192", "/opt/codex.js"], ["env", "-u", "CODEX_HOME", "A=1", "codex"], ["env", "--", "codex"]]) {
+  for (const argv of [["/usr/bin/node", "--max-old-space-size=8192", "/opt/codex.js"], ["env", "-u", "CODEX_HOME", "A=1", "codex"], ["env", "--", "codex"],
+    ["node", "--title=x", "/opt/codex.js", "/work/claude.js"], ["env", "--", "codex", "claude"]]) {
     show(argv, { key: "node", agent: false });
     assert.equal(rowOf({ terminal: "t9", kind: "bot", bot: { ...bot, agent: "claude" } }).agent, "codex", argv.join(" "));
   }
