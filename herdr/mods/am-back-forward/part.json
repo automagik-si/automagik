@@ -1,0 +1,47 @@
+{
+  "id": "herdr.am-back-forward",
+  "title": "Automagik Back and Forward",
+  "kind": "herdr-mod",
+  "paths": [
+    "herdr/mods/am-back-forward/**"
+  ],
+  "provides": [
+    "herdr.back-forward@1"
+  ],
+  "requires": [
+    {
+      "cap": "herdr.pack",
+      "major": 1
+    }
+  ],
+  "os": [
+    "macos"
+  ],
+  "targets": "local",
+  "artifact": "automagik-herdr-pack-{version}.tgz",
+  "select": "am-back-forward/",
+  "entry": {
+    "install": [
+      "node",
+      "../am-sidebar/pack/part.mjs",
+      "install",
+      "herdr.am-back-forward"
+    ],
+    "uninstall": [
+      "node",
+      "../am-sidebar/pack/part.mjs",
+      "uninstall",
+      "herdr.am-back-forward"
+    ],
+    "doctor": [
+      "node",
+      "../am-sidebar/pack/part.mjs",
+      "doctor",
+      "herdr.am-back-forward"
+    ]
+  },
+  "writes": [],
+  "set": [
+    "code"
+  ]
+}

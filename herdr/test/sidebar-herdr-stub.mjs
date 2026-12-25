@@ -15,5 +15,8 @@ export const agents = counted("agents", () => state.agentRows ?? []);
 export const machines = counted("machines", () => state.machineRows ?? []);
 export const setAgentOrder = (order) => { state.agentOrder = order; return null; };
 export const window = () => ({ active: true });
-export const props = () => null;
+export const props = () => state.props ?? null;
 export const nextCommand = () => new Promise(() => {});
+// The layout tree (null: no `sidebar` block, so the shared collapsed flag decides) and the bound keys.
+export const layout = () => state.layout ?? null;
+export const keys = () => state.keys ?? [];

@@ -82,8 +82,15 @@ export class SpaceIconDialog {
     const { id } = this.target();
     const { map, drop } = withIcon(shared(KEY), id, value);
     setShared(KEY, map);
+    this.dropMark(id);
     if (drop) await fs.unlink(`${appHome()}/${drop}`).catch(() => {});
     closeOverlay(this.p.overlay);
+  }
+
+  // One icon per space: the Color & Icon dialog's (sideAppearance.js, shared "space.icons") goes.
+  dropMark(id) {
+    const { [id]: had, ...rest } = shared("space.icons") ?? {};
+    if (had) setShared("space.icons", rest);
   }
 
   applyEmoji(raw, cx) {
@@ -187,6 +194,7 @@ export class SpaceIconDialog {
     cx.spawn(async () => {
       const { map, drop } = withoutIcon(shared(KEY), id);
       setShared(KEY, map);
+      this.dropMark(id);
       if (drop) await fs.unlink(`${appHome()}/${drop}`).catch(() => {});
       closeOverlay(this.p.overlay);
     });

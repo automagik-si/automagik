@@ -13,6 +13,8 @@ import { BOT_LABEL } from "./model.js";
 import { agentKeyOfArgv, resolveAgent } from "./models.js";
 import { WORKER_OF_LABEL } from "./workers.js";
 import { clickActionOf } from "./rows.js";
+import * as alias from "./sideAlias.js";
+import * as names from "./sideNames.js";
 import { CHANGED, NOBODY, REQUESTS_KEY, askOf, claimOf, paneRestartArgs, pinOf, post, readFacts, refusalText, samePin, updateArgs, without } from "./paneActions.js";
 import { MENU_WIDTH, ROW_HEIGHT, RULE_HEIGHT, TEXT_LINE, TEXT_PADDING, answerFlags, firstRow, machineOf, menuHeight, menuItems, menuKey, stepItems } from "./rowMenu.js";
 
@@ -35,6 +37,8 @@ const clean = (s) => String(s ?? "").replace(/^[^\p{L}\p{N}]+/u, "").trim();
  * { terminal, kind, bot, machine }, `bot` being a bot row's own details (main.js botDetails).
  */
 export function rowOf(p) {
+  // The made-up name its row shows while names are hidden: only text said to the person uses it.
+  const said = (name, program) => (names.hidden() ? alias.label(name, program) : name);
   const bot = p.bot ?? null;
   const terminal = p.terminal ?? bot?.focus ?? bot?.live ?? null;
   const all = terminals() ?? [];
@@ -47,10 +51,10 @@ export function rowOf(p) {
   const agent = bot?.agent ?? front; // Herdr's word for a program ("claude-code", "agy") is not always our key
   return {
     kind: p.kind ?? (bot ? (terminal ? "bot" : "stopped") : "agent"), terminal,
-    name: bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal || "This terminal"),
+    name: said(bot?.name ?? ((/^\d+$/.test(a?.tab_name ?? "") ? "" : clean(a?.tab_name)) || clean(a?.title) || t?.name || t?.program?.name || a?.program?.name || terminal), t?.program?.name ?? a?.program?.name) || "This terminal",
     agent: resolveAgent(agent) ?? agent,
     status: a?.status ?? (typeof t?.status === "string" ? t.status : t?.status?.state) ?? null,
-    machine, offline: Boolean(machine && (bot?.stale || away(machine))), pinned: Boolean(a?.pinned),
+    machine, ...(names.hidden() ? { hidden: true, ...(machine ? { shown: names.machine(machine) } : {}) } : {}), offline: Boolean(machine && (bot?.stale || away(machine))), pinned: Boolean(a?.pinned),
     pinnable: Boolean(a), unread: Object.hasOwn(shared(UNREAD_KEY) ?? {}, terminal ?? ""),
     tab: pane?.tab ?? null, pane: pane?.pane ?? null, folder: t?.foreground?.cwd ?? t?.cwd ?? pane?.cwd ?? null,
     finder: mac() ? "Reveal in Finder" : "Open folder", computer: mac() ? "on this Mac" : "on this computer",
@@ -221,7 +225,7 @@ export class RowMenu {
 
   request(what, pin, more = {}) {
     const { row } = this, { bot } = this.p;
-    return { id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, what, terminal: row.terminal, pin, machine: row.machine ?? null, name: row.name,
+    return { id: `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`, what, terminal: row.terminal, pin, machine: row.machine ?? null, name: row.name, ...(row.hidden ? { hidden: true, ...(row.shown ? { shown: row.shown } : {}) } : {}),
       agent: row.agent, bot: row.kind === "bot" ? bot.bot : null, project: row.kind === "bot" ? bot.project : null,
       force: false, fresh: false, queue: false, helpers: 0, then: false, folder: null, pinned: false, ...more, at: Date.now() };
   }

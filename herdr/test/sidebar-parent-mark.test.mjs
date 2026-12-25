@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseBots } from "../mods/am-sidebar/model.js";
 import { botFold, categoryFold } from "../mods/am-sidebar/rows.js";
+import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 
 const here = (f) => new URL(f, import.meta.url).href;
 const stubs = { herdr: here("./sidebar-herdr-stub.mjs"), "fs/promises": here("./fs-stub.mjs"), "gpui-kit": here("./gpui-stub.mjs"), "gpui-base": here("./gpui-stub.mjs") };
@@ -28,7 +29,8 @@ const { file } = parseBots(JSON.stringify({
 const pane = (address, id, parent = null) => ({ address, state: "live", labels: { bot: id }, parent, status: "idle", status_ms: Date.now(),
   created_ms: 1, program: { key: "claude", name: "Claude Code", agent: true }, foreground: { argv: ["claude"] } });
 
-// A sidebar as init leaves it, without init's timers, discovery and file reads, every fold open.
+// A sidebar as init leaves it, without init's timers, discovery and file reads, every fold open
+// (the stopped bots' one too: a bot with no pane is behind it).
 function render(terminals, machine = null) {
   const space = { id: "s1", name: "proj", folder: KEY, tabs: [{ id: "tab1", name: "tab 1" }] };
   Object.assign(state, { terminals, panes: [], agentRows: [], spaces: [space], machineRows: [] });
@@ -39,7 +41,7 @@ function render(terminals, machine = null) {
     git: {}, checked: {}, unsure: new Set(), pending: new Set(), busy: {}, ready: {}, at: {}, watching: new Set(),
     shown: new Set(["s1"]), born: {}, pressed: null, over: null, machines: [], folded: new Set(),
     screen: {}, extra: {}, bots: [{ key: KEY, machine, file, spaces: ["s1"] }], hoverRow: null, trees: [], places: new Map(), botOf: new Map(),
-    open: new Map([botFold("b-mainmainma"), botFold("b-captaincap"), categoryFold(tree, "eng")].map((k) => [k, true])),
+    open: new Map([botFold("b-mainmainma"), botFold("b-captaincap"), categoryFold(tree, "eng"), stoppedFold(tree)].map((k) => [k, true])),
     pets: new Set(), petsWanted: new Map(), petsFailed: new Set(), wakeAt: null, modelTexts: {}, modelDefaults: {},
     argvOf: new Map(), paneKeys: new Map(), opening: new Set(), known: [],
     hermes: { key: "hermes", name: "Hermes", icon: "icons/hermes.svg", tint: true },

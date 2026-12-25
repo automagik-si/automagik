@@ -350,3 +350,100 @@ test("the footer reads the adopted state and refreshes when am's record changes"
   await cx.settle();
   assert.equal(view.statusPath, join(root, "standalone/public-status.json"));
 });
+
+// ---- the compact footer: the pack's own layout, props.compact ----
+
+const STATE = "am.update.state";
+/** The compact footer drawn: its ids in order, of an install with every tab. `width`: the sidebar's. */
+async function compactFooter({ update = null, machine = null, width = 268, sheet = true, hidden = false } = {}) {
+  await footer({ sidebar: true });
+  ui.props = { footer: true, compact: true };
+  ui.layout = { id: "root", children: [{ id: "sidebar", size: { px: width }, children: sheet ? [{ id: "top", content: { mod: "sheet-side" } }] : [] }] };
+  state.spaces = [{ id: "s0", machine: "other" }, { id: "s1", active: true, machine }];
+  state.shared.set(STATE, update);
+  state.shared.set("names.hidden", hidden);
+  ui.overlays = [];
+  state.runs = [];
+  const view = new Footer();
+  Object.assign(view, { bots: true, on: { "am-automations": true, "am-quota": true }, contributed: [], pocket: false, phone: false });
+  index(view.render());
+  ui.layout = null;
+  state.shared.delete("names.hidden");
+  return [...nodes.keys()];
+}
+const OUT = { kind: "update", current: "3.1.0", update: { version: "3.2.0" } };
+
+test("compact: the machine on the left, then the tabs as quiet icons, Settings last", async () => {
+  assert.deepEqual(await compactFooter(), ["machines", "bots", "mods", "work", "automations", "quota", "settings"]);
+  assert.equal(textOf(nodes.get("machines")), "This computer");
+  await compactFooter({ machine: "box" });
+  assert.equal(textOf(nodes.get("machines")), "box");
+  await compactFooter({ machine: "box", hidden: true });
+  assert.equal(textOf(nodes.get("machines")), "Another machine", "names hidden");
+});
+
+test("compact: every tab does what the older rail's does", async () => {
+  await compactFooter();
+  nodes.get("bots").click();
+  assert.deepEqual(ui.overlays.at(-1).props, { botsMenu: true });
+  nodes.get("settings").click();
+  assert.deepEqual(state.runs.at(-1), ["app.settings", undefined]);
+  nodes.get("quota").click();
+  assert.equal(ui.overlays.at(-1).mod, "am-quota");
+});
+
+test("compact: the machine button opens Herdr's machines popup where the layout has it, else the settings", async () => {
+  await compactFooter();
+  ui.layout = { id: "root", children: [{ id: "top", content: { mod: "sheet-side" } }] };
+  nodes.get("machines").click();
+  assert.deepEqual([ui.overlays.at(-1).mod, ui.overlays.at(-1).props], ["sheet-side", { menu: "machines" }]);
+  ui.layout = null;
+  nodes.get("machines").click();
+  assert.deepEqual(state.runs.at(-1), ["app.settings", { section: "machines" }]);
+});
+
+test("compact: the one dot shows only while an Automagik update is out or failed, and opens the update step", async () => {
+  const quiet = [null, { kind: "current", current: "3.1.0" }, { kind: "off" }, { ...OUT, update: { version: "3.1.0" } }, { ...OUT, busy: { what: "apply" } }];
+  for (const update of quiet) assert.ok(!(await compactFooter({ update })).includes("am-update"), JSON.stringify(update));
+  const tips = { "Automagik update available": OUT, "Automagik update failed": { ...OUT, applyError: "no space" } };
+  for (const [tip, update] of Object.entries(tips)) {
+    assert.ok((await compactFooter({ update })).includes("am-update"), tip);
+    assert.equal(nodes.get("am-update").props.tooltip, tip);
+    nodes.get("am-update").click();
+    assert.deepEqual(ui.overlays.at(-1), { mod: "am-sidebar", kind: "popup", width: 280, height: 220, props: { side: "update" } });
+  }
+  assert.ok((await compactFooter({ update: { kind: "retry" } })).includes("am-update"));
+  // A release that did not load: said as failed while it is still installed, quiet once the one before is back.
+  assert.ok((await compactFooter({ update: { kind: "restore-failed", current: "3.2.0", restoreError: "EACCES", at: 1 } })).includes("am-update"));
+  assert.equal(nodes.get("am-update").props.tooltip, "Automagik update failed");
+  assert.ok(!(await compactFooter({ update: { kind: "restored", current: "3.1.0", restore: { failedVersion: "3.2.0" }, at: 1 } })).includes("am-update"));
+});
+
+test("compact: the dot and the sidebar's menu row read one state the same way", async () => {
+  const { UPDATE_STATE, updateMark } = await import("../mods/am-footer/main.js");
+  const { STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
+  const { automagikRow } = await import("../mods/am-sidebar/paneActions.js");
+  assert.equal(UPDATE_STATE, STATE_KEY);
+  for (const s of [null, "x", {}, OUT, { ...OUT, applyError: "x" }, { ...OUT, busy: { what: "apply" } }, { kind: "retry" }, { kind: "current", current: "1" },
+    { kind: "restore-failed", current: "2" }, { kind: "restored", current: "1" }]) {
+    const { label } = automagikRow(s);
+    assert.equal(updateMark(s), /failed/.test(label) ? "failed" : /^Update /.test(label) ? "update" : null, label);
+  }
+});
+
+test("compact: Herdr's own update dot rides Settings", async () => {
+  await compactFooter();
+  const kids = nodes.get("settings").kids.length;
+  state.updates = { app: { ready: true } };
+  await compactFooter();
+  assert.equal(nodes.get("settings").kids.length, kids + 1);
+  delete state.updates;
+});
+
+test("compact on the rail: a way back to the full width, the dot and the machine", async () => {
+  assert.deepEqual(await compactFooter({ width: 44, update: OUT }), ["sidebar-expand", "am-update", "machines"]);
+  ui.layout = { id: "root", children: [{ id: "sidebar", size: { px: 44 } }] };
+  nodes.get("sidebar-expand").click();
+  ui.layout = null;
+  assert.ok(state.runs.some(([name]) => /^layout\.|^sidebar/.test(name)), JSON.stringify(state.runs));
+});

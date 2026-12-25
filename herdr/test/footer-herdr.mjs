@@ -3,7 +3,8 @@
 import { state } from "./herdr-stub.mjs";
 export * from "./am-markdown-herdr.mjs";
 
-export const updates = () => ({ app: {} });
+// state.updates: Herdr's own update state, as a test sets it.
+export const updates = () => state.updates ?? { app: {} };
 
 // No folder watch under node: it rejects, as Herdr's does on a Linux tree too big to watch, and the
 // footer keeps its 30 s timer. A test can set state.watch to answer batches itself.

@@ -235,10 +235,10 @@ function lastOf(p, failed, timedOut) {
  * CALL_TIMEOUT_MS. A timeout shows the last good file (lastOf: `stale` for one from the
  * last run of Herdr). `opts.onUpdate(list)` gets the list as project reads finish.
  */
-export async function discoverProjects({ sleep = null, onUpdate = null } = {}) {
+export async function discoverProjects({ sleep = null, onUpdate = null, at = spaces() } = {}) {
   // An empty folder is that machine's home. Ours is home(); another machine's isn't known
   // here without asking it, so such a space is skipped (its projects can be remembered).
-  const shown = spaces().map((s) => ({ id: s.id, machine: s.machine ?? null, folder: s.folder || (s.machine ? null : home()) }));
+  const shown = at.map((s) => ({ id: s.id, machine: s.machine ?? null, folder: s.folder || (s.machine ? null : home()) }));
   const failed = new Set();
   const timedOut = new Set();
   const found = await discover({ spaces: shown, remembered: remembered() }, {

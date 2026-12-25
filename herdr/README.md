@@ -43,30 +43,31 @@ a `keys.json` that is a link (your own file) is left as it is, and the installer
 pack's shortcuts for you to add there.
 
 **What a release contains.** From v0.5.0, every release is one pack: `automagik-herdr-pack-<v>.tgz`
-holds nine mod folders and one layout, and nothing else:
+holds ten mod folders and one layout, and nothing else:
 
 | Folder | What you get |
 |---|---|
-| `am-sidebar` | the sidebar: spaces, bots, workers, the Create form, the `am` command |
-| `am-footer` | the footer rail (Bots, Mods, Automations, Accounts, Settings, Add machine) |
-| `am-status` | the bottom status bar, with the pack's version and its update check |
-| `am-tabs` | the tab bar |
-| `am-new-menu` | the `+` menu (a space row's `+` and the tab bar's `+`) |
+| `am-sidebar` | the sidebar: spaces in folders, agents and bots under them, the row menus, the Create form, the update step, the `am` command |
+| `am-footer` | the footer (machine, Bots, Mods, Work, Automations, Accounts, Settings) |
+| `am-back-forward` | the Back and Forward buttons beside the tab bar |
+| `am-status` | a bottom status bar with the pack's version; the pack's layout no longer shows it, layouts of your own may |
+| `am-tabs` | a tab bar; the pack's layout uses Herdr's own, layouts of your own may show this one |
+| `am-new-menu` | the `+` menu (the sidebar's `+`; the tab bar is Herdr's own and opens Herdr's) |
 | `am-markdown` | the terminal's right-click menu with its Markdown files |
 | `am-mods` | the mod manager (`⌘⇧M`) |
 | `am-automations` | the automations panel; installed switched off, turn it on in the Mods panel (it needs the `herdr-automations` scheduler: `install.sh` installs the build the pack pins, and where it is missing the panel shows the command that installs it, with an Install button) |
 | `am-quota` | the Accounts panel (your own CLIProxyAPI's accounts); installed switched off, turn it on in the Mods panel |
-| `../herdr-layout/layouts/automagik.json` | the layout that shows all of the above (its own folder: herdr.dev skips a pack folder that holds `layouts/`) |
+| `../herdr-layout/layouts/automagik.json` | the layout that shows the sidebar, the footer, Back and Forward and the Markdown menu beside Herdr's own tabs and panes; it needs Herdr 0.1.19 or later (its own folder: herdr.dev skips a pack folder that holds `layouts/`) |
 
 Releases up to v0.4.x shipped `automagik-herdr-<v>.tgz` instead: the sidebar alone (under its
 old folder name, see [From v0.2 to v0.4.x](#from-v02-to-v04x)), with no footer, tab bar, `+` menu, Markdown menu, mod manager, automations or quota. A
 checksum and a version number don't tell the two apart; the folder list does. After installing,
 the installer prints `Installed the pack <v> in <mods>: <folders>`; that list must name all
-nine. To check an install later:
+ten. To check an install later:
 
 ```bash
 sed -n 's/^mods=//p' ~/.config/herdr-app/automagik-herdr/installed-by-install.sh
-# am-automations,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs
+# am-automations,am-back-forward,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs
 ```
 
 It never touches anything it did not install:
@@ -407,7 +408,7 @@ pack ships under a new name. v0.5.0 also renames every mod folder (there are no 
 The installer:
 
 - replaces the sidebar-only folder with `am-sidebar` (the old one is kept in
-  `automagik-herdr/.prev/`, its `.state` carried over) and adds the other seven mods;
+  `automagik-herdr/.prev/`, its `.state` carried over) and adds the other mods;
 - replaces the `automagik` layout while it is the unchanged one those releases shipped;
 - renames the pack mods your own layouts and `keys.json` name, each file backed up first in
   `automagik-herdr/backup/layouts-<date>/` (a mod you installed yourself keeps its name until
@@ -439,7 +440,7 @@ Install Automagik Herdr on this macOS or Linux machine and set up my first bot. 
 2. Verify, don't assume: a version and a checksum don't say what was installed. All must hold:
    am --version prints 0.5.0 or later (0.4.x and older are the sidebar alone);
    sed -n 's/^mods=//p' ~/.config/herdr-app/automagik-herdr/installed-by-install.sh prints
-   am-automations,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs;
+   am-automations,am-back-forward,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs;
    herdr-app check ~/.config/herdr-app/mods/<mod> succeeds for each on (am-automations, am-quota ship off).
    If anything is missing or fails, report the install as incomplete. If am is not
    found, use ~/.local/bin/am and tell me to add ~/.local/bin to my PATH.
@@ -2680,11 +2681,12 @@ with its own `RECIPE.md`:
 | Mod | Derived from | What it does |
 |---|---|---|
 | `am-footer` | Herdr's `workspace-chrome` | The sidebar's brand bar and a footer rail of icon tabs — Bots, Mods, Automations, Accounts (while am-quota is on), Settings, Add machine, and up to 4 buttons other mods add — so tabs never stack up. |
-| `am-status` | Herdr's `workspace-status` | The window's bottom status bar (machine, branch, agents, `⌘⇧P commands`) plus the installed Automagik Herdr version beside "commands": click it to check now; when a release is out, `0.8.0 → 0.8.1 · update` installs it after a confirm, the same way `am update` does. |
-| `am-tabs` | Herdr's `tabs` | The tab bar: pills named from the agent's own title, close ✕ on hover, middle-click to close, drag to reorder, per-space side-panel memory. Scrolling never switches tabs. Its `+` opens `am-new-menu`. |
+| `am-back-forward` | PostHog's `back-forward` (MIT), by way of herdr-powertools | Back and Forward beside the tab bar: return to the tab, pane and side panel you left. Right-click for recent spaces. No shortcut until you add one: its `RECIPE.md` has the two `keys.json` lines. |
+| `am-status` | Herdr's `workspace-status` | Not in the pack's layout any more (the sidebar's menu and the footer's dot cover updates). The window's bottom status bar (machine, branch, agents, `⌘⇧P commands`) plus the installed Automagik Herdr version beside "commands": click it to check now; when a release is out, `0.8.0 → 0.8.1 · update` installs it after a confirm, the same way `am update` does. |
+| `am-tabs` | Herdr's `tabs` | Not in the pack's layout any more (it shows Herdr's own tab bar). A tab bar: pills named from the agent's own title, close ✕ on hover, middle-click to close, drag to reorder, per-space side-panel memory. Scrolling never switches tabs. Its `+` opens `am-new-menu`. |
 | `am-automations` | `DnzzL/herdr-automations` (MIT) | Scheduled agent prompts as a side panel: inbox of finished runs, run now, pause all, and a form that previews the next runs. The panel draws and asks; the `herdr-automations` scheduler launches the work. **Ships switched off** (#220): a fresh install puts the mod in `mods-disabled/`; turn it on in the Mods panel (*Automagik Automations*), and the rail's Automations tab then opens it. `install.sh` installs the scheduler the pack pins to `~/.local/bin/herdr-automations`, checked against its sha256 (never over one it did not install; `--no-scheduler` skips it), writes `backend: hc` only where there is no `automations.yaml` yet, asks before starting the login service, and says whether Automations is ready. Without the scheduler (an update through the pack's own updater installs none), the panel shows the hash-checked command that installs it: Copy copies it, Install runs it. An install that already has it keeps its state. |
 | `am-markdown` | Herdr's `menu` + `ohneda/herdr-markdown-browser` (MIT) | Right-click a terminal: under Herdr's own items, the Markdown files that terminal printed. Pick one and it renders in a preview pane — live reload on save, `Default app` — that the next pick replaces in place. |
-| `am-new-menu` | Herdr's `new-menu` | The `+` menu (the sidebar's and the tab bar's, in place of Herdr's own): terminal, the agents actually installed (per machine), new space, worktree dialogs; `⌘1…9`/`⌘T`/`⌘N`. |
+| `am-new-menu` | Herdr's `new-menu` | The `+` menu (the sidebar's, and `am-tabs`' where a kept layout shows it): terminal, the agents actually installed (per machine), new space, worktree dialogs; `⌘1…9`/`⌘T`/`⌘N`. |
 | `am-mods` | `jacksonpires/herdr-app-mod-manager` (MIT) | The table over every installed mod — on/off, check result, version, source, drift — install, update, remove; `⌘⇧M`. |
 | `am-quota` | clean-room | **Accounts**, for people who run their own CLIProxyAPI: per tool (Claude Code or Codex), the account this computer uses and whether it lasts until its window resets, one button to switch to the next account on the proxy, and a restart of the bots still on the old one. **Ships switched off** (a fresh install puts it in `mods-disabled/`): turn it on in the Mods panel (*Automagik Accounts*), and the rail's Accounts tab then toggles it. An install that already has it keeps its state. |
 
@@ -2725,14 +2727,16 @@ The installer does this for the `automagik` layout. To give a layout of your own
 copy these from `~/.config/herdr-app/automagik-herdr/automagik.json` (the pack's copy) into it:
 
 1. root: `"terminal_menu": "am-markdown"`;
-2. the tab bar block: `"mod": "am-tabs"`, `"size": { "px": 42 }`;
-3. the `spaces` block: `"mod": "am-sidebar"`;
-4. the footer block: `"mod": "am-footer"` with `"props": { "footer": true }` and
-   `"size": { "px": 42 }`;
-5. the status bar block (`"id": "status"`, `"size": { "px": 28 }`): `"mod": "am-status"` in place of
-   `workspace-status`.
+2. the `spaces` block: `"mod": "am-sidebar"` (it draws the agents too, so an `agents` block beside it
+   is one list too many);
+3. the footer block: `"mod": "am-footer"` with `"props": { "footer": true, "compact": true }` and
+   `"size": { "px": 32 }` (without `compact`, the older rail at 42);
+4. the Back and Forward block, in a row beside your tab bar: `"mod": "am-back-forward"`,
+   `"size": { "px": 76 }`.
 
-`am-new-menu` (opened by the sidebar's and the tab bar's `+`), `am-mods` (`⌘⇧M`, the rail's
+A layout that still names `am-tabs` or `am-status` keeps working: both ship as before.
+
+`am-new-menu` (opened by the sidebar's **New coding agent…** and `am-tabs`' `+`), `am-mods` (`⌘⇧M`, the rail's
 Mods tab), `am-automations` and `am-quota` need no block. The rail's clock and Accounts tabs open
 those two as a popup over the rail. Don't give them a block: Herdr shows plain Herdr instead of a
 layout that names a mod that is off ("needs mods that aren't here"), even in a hidden block, and

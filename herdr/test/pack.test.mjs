@@ -44,7 +44,8 @@ function assertPackLayout(x) {
     (node?.children ?? []).forEach(walkBlocks);
   };
   walkBlocks(layout);
-  assert.equal(placed.filter((m) => m === "am-status").length, 1);
+  assert.equal(placed.filter((m) => m === "am-sidebar").length, 1);
+  assert.equal(placed.includes("am-status"), false, "the footer's dot and the sidebar's menu say updates");
   assert.equal(placed.includes("workspace-status"), false);
   const named = [];
   const walk = (node) => {
@@ -54,7 +55,7 @@ function assertPackLayout(x) {
     }
   };
   walk(layout);
-  const stock = new Set(["changes", "files", "pane", "tabs", "workspace-chrome", "workspace-status", "spaces", "agents"]);
+  const stock = new Set(["changes", "files", "pane", "sheet-pane", "sheet-side", "sheet-tabs", "tabs", "workspace-chrome", "workspace-status", "spaces", "agents"]);
   assert.ok(named.includes("am-sidebar"));
   assert.deepEqual(named.filter((m) => !PACK_MODS.includes(m) && !stock.has(m)), []);
 }

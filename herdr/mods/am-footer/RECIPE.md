@@ -11,7 +11,21 @@ icon buttons, `selected` when their view is open, `muted` otherwise, hover filli
 into the rail, the same icons; Herdr's update dot still rides the gear. Above, the unchanged brand
 row (Herdr mark, search, sidebar toggle) with the traffic-light padding macOS needs.
 
+**Compact** (`props: {footer: true, compact: true}`, 32 px, the pack's own layout): the shown space's
+machine on the left; Bots, Mods, Work, Automations, Accounts and Settings on the right as 22 px quiet
+icons with tooltips. A 6 px dot appears between them only while an Automagik update is out (`accent`)
+or failed (`blocked`), and Settings carries Herdr's own only while its update is ready. On the
+sidebar's rail it keeps a button that unfolds the sidebar (the window buttons fill the rail's top row
+on macOS) and, on macOS, the machine.
+
 ## How it behaves
+
+- **Compact, the machine**: opens Herdr's machines popup (`sheet-side`, `{menu: "machines"}`: switch,
+  add, manage) when the shown layout has that mod, else Settings at Machines.
+- **Compact, the update dot**: `updateMark()` over the shared `am.update.state`; a press opens the
+  sidebar's update step (`am-sidebar`, props `{side: "update"}`), with the version, the check, the
+  install and the automatic updates switch. Pocket Link and other mods' buttons stay while installed,
+  with their count or the connected phone said in the tooltip, not as a dot.
 
 - **Bots** (tab id `bots`, first in the rail): shown while `<app home>/mods/am-sidebar/mod.json`
   exists (looked up with Pocket Link's, every 30 s). It opens a popup (this mod, props
@@ -57,13 +71,14 @@ row (Herdr mark, search, sidebar toggle) with the traffic-light padding macOS ne
 `updates`, `shared`, `setShared`, `readTextFile`, `appHome`, `exec`, `notify`, `watchFolder`,
 `openOverlay`, `closeOverlay`. `briefcase.svg` is Lucide's briefcase, the Work tab's icon. `circle.svg` is Lucide's circle, the contributed buttons' fallback glyph.
 `bot.svg` is Lucide's bot, as Herdr ships it in `frame/welcome/`. Layout: the `sidebar-footer` block's `content.mod` is
-`am-footer` with `props: {footer: true}`, and its `size.px` is 42.
+`am-footer` with `props: {footer: true}` at 42 px, or `{footer: true, compact: true}` at 32 px as in the pack's layout.
+`monitor.svg`, `server.svg` and `chevron-right.svg` are copied from Herdr's `workspace-chrome`.
 
 ## Watch out
 
 - **Clone, not extension**: Herdr's updates to `workspace-chrome` don't reach it; only the footer
   copy is replaced by this mod — the brand block still uses Herdr's own.
-- The footer's height is part of the layout (`size.px: 42`); a fifth tab still fits, a bigger row
+- The footer's height is part of the layout (`size.px`: 42, or 32 compact); a fifth tab still fits, a bigger row
   would not. Width too: every built-in tab plus 4 contributed ones (about 340 px) is wider than the
   268 px sidebar; the contributed group clips, the built-in tabs keep their place.
 - The pack's layout names neither panel block. Herdr shows plain Herdr instead of a layout that

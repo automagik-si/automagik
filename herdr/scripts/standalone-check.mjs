@@ -29,10 +29,10 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
 const MODS = join(ROOT, "mods");
 
-/** Mods Herdr itself ships (found in the Herdr 0.1.12 binary): a reference to one is not a dependency. */
+/** Mods Herdr itself ships (found in the Herdr 0.1.12 binary; the sheet-* ones in 0.1.21): a reference to one is not a dependency. */
 export const BUILTIN_MODS = new Set([
   "agents", "board", "changes", "clippy", "desktop", "files", "machine-add", "menu", "new-menu",
-  "pane", "picker", "settings", "spaces", "taskbar", "workspace-chrome", "workspace-status", "worktree",
+  "pane", "picker", "settings", "sheet-pane", "sheet-side", "sheet-tabs", "spaces", "taskbar", "workspace-chrome", "workspace-status", "worktree",
 ]);
 /** Node ids in Herdr's own default layouts (same binary): toggling one of these is not a dependency. */
 export const BUILTIN_NODES = new Set([
@@ -56,7 +56,7 @@ const INSTALLER = /data\/am-mods|catalog\.json|\bownership\b|mod-manager/;
  */
 export const REVIEWED = {
   "am-footer": [
-    { dep: "exec node", soft: "runs only after the pocket-link probe found Pocket Link (main.js:104-111)" },
+    { dep: "exec node", soft: "runs only after the pocket-link probe found Pocket Link (main.js:169-184)" },
     { dep: "file ~/.local/state", soft: "Pocket Link's status folder, in that node script (main.js:16)" },
   ],
   "am-automations": [

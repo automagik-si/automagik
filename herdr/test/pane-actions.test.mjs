@@ -351,3 +351,28 @@ test("pins: made of what is known, matched whole", () => {
   for (const pin of [null, "", "t9/100", "/t9/100", "core1//100", "x/core1/t9/100"]) assert.equal(A.samePin(pin, live({ created_ms: 100 })), false, String(pin));
   for (const pin of ["core1/t9/", "core1/t9/x"]) assert.equal(A.samePin(pin, live({ created_ms: 0 })), false, pin);
 });
+
+test("while names are hidden a message says the made-up machine and no free text; what runs and its button keep the real one", async () => {
+  const r = { what: "restart", name: "Fix login", terminal: "t12/t9", machine: "t12", agent: "claude", pin: "x", hidden: true, shown: "studio" };
+  const ok = { ok: true, terminal: "t12", gone: true, warnings: ["/srv/Zq/client was left"] };
+  const done = A.restartToast(r, { code: 0, out: ok });
+  assert.equal(done.body, "Fix login restarted. It is now studio/t12.\nThere is a warning. Show names and look at the terminal.");
+  assert.deepEqual(done.action.args, { terminal: "t12/t12" });
+  const plain = A.restartToast({ ...r, hidden: undefined, shown: undefined }, { code: 0, out: ok });
+  assert.equal(plain.body, "Fix login restarted. It is now t12/t12.\n/srv/Zq/client was left");
+  assert.match(A.restartToast(r, { out: { refused: "old-still-running", terminal: "t13" } }).body, /in studio\/t13, but the old one, studio\/t9,/);
+  assert.equal(A.restartToast(r, { code: 1, out: { refused: "machine-offline", left: "t12/t14" } }).body, "studio is offline.\nCheck studio/t14: it may have been left running.");
+  assert.match(A.botRefusalText("restart", { refused: "attached", terminal: "t3" }, r), /pane studio\/t3\./);
+  assert.match(A.botRefusalText("stop", { refused: "machine-unreachable", machine: "t12" }, r), /reach studio\./);
+  const update = { ...r, what: "update" };
+  assert.equal(A.updateToast(update, { out: { before: "1", after: "2", state: "changed" } }).title, "Update Claude Code on studio");
+  assert.equal(A.updateToast(update, { out: { state: "failed", last: "/srv/Zq/bin/claude" } }).body, "Claude Code was not updated: show names to read why.");
+  assert.equal(A.updateToast(update, { out: { state: "same", before: "2", after: "2", last: "/srv/Zq" } }).body, "Claude Code is still 2.");
+  assert.deepEqual(A.updateArgs(r), ["agent", "update", "claude", "--machine", "t12"]);
+  const open = async (hidden) => {
+    const { io } = fakeIo({});
+    io.exec = async () => ({ code: 1, stderr: "/srv/Zq/client is gone" });
+    return (await A.runRequest({ ...r, terminal: "t9", machine: null, shown: undefined, what: "reveal", folder: "/srv/Zq/client", hidden }, io)).body;
+  };
+  assert.deepEqual([await open(true), await open(undefined)], ["The folder did not open.", "/srv/Zq/client is gone"]);
+});

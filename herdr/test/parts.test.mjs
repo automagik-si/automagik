@@ -239,10 +239,10 @@ test("herdr.layout: install fails, naming the mods, while the layout would be he
   const live = join(m.app, "layouts", "automagik.json");
   // Herdr has run here (its own list of mods), without the ones the pack's layout names.
   writeFileSync(join(m.app, "installed.json"), "{}");
-  assert.throws(() => install(m.ctx(), P("herdr.layout"), packSource), /the automagik layout is not in place: changes, files, pane, workspace-chrome not in mods\//);
+  assert.throws(() => install(m.ctx(), P("herdr.layout"), packSource), /the automagik layout is not in place: changes, files, sheet-pane, sheet-side, sheet-tabs not in mods\//);
   assert.ok(!existsSync(live));
   assert.equal(readMarker(m.mods).layout, null, "asked for again: no longer recorded as uninstalled, so an update adds it");
-  for (const mod of ["changes", "files", "pane", "workspace-chrome"]) mkdirSync(join(m.mods, mod));
+  for (const mod of ["changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"]) mkdirSync(join(m.mods, mod));
   assert.equal(install(m.ctx(), P("herdr.layout"), packSource).changed, true);
   assert.ok(existsSync(live));
 });
@@ -569,7 +569,7 @@ test("uninstall of a mod the shown layout's blocks name is refused, naming the l
   install(m.ctx(), P("herdr.pack"), packSource);
   assert.ok(existsSync(join(m.app, "layouts", "automagik.json")), "the pack's layout is in place");
   showing(m, "automagik");
-  for (const mod of ["am-footer", "am-status", "am-tabs"]) {
+  for (const mod of ["am-footer", "am-back-forward"]) {
     assert.throws(() => uninstall(m.ctx(), P(`herdr.${mod}`)),
       new RegExp(`^Error: ${mod} stays on: the automagik layout shows it, .*Switch layouts first \\(ctrl-shift-l\\), then uninstall it; from a terminal: herdr-app do layout\\.switch`));
     assert.ok(existsSync(join(m.mods, mod, "main.js")) && !existsSync(join(m.off, mod)), `${mod} stays in mods/`);
@@ -611,9 +611,11 @@ test("uninstall when the shown layout can't be read: the mod goes off, and the l
   assert.ok(warned("am-footer", "no herdr-app"), m.logs.join("\n"));
   // herdr-app status fails (Herdr not running).
   showing(m, null);
-  assert.equal(uninstall(m.ctx(), P("herdr.am-status")).changed, true);
-  assert.ok(warned("am-status", "herdr-app status gave no layout: is Herdr running?"), m.logs.join("\n"));
+  assert.equal(uninstall(m.ctx(), P("herdr.am-back-forward")).changed, true);
+  assert.ok(warned("am-back-forward", "herdr-app status gave no layout: is Herdr running?"), m.logs.join("\n"));
   // A layout named whose file is not readable JSON: fail open, said.
+  // A layout of the person's own still shows am-tabs; the pack's doesn't.
+  writeFileSync(join(m.app, "layouts", "mine.json"), JSON.stringify({ id: "root", children: [{ id: "tabs", content: { mod: "am-tabs" } }] }));
   writeFileSync(join(m.app, "layouts", "broken.json"), "{");
   showing(m, "broken");
   assert.equal(uninstall(m.ctx(), P("herdr.am-tabs")).changed, true);

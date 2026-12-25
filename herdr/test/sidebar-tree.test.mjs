@@ -15,9 +15,16 @@
 // Re-recorded for the row menu on every agent row: another machine's agent rows, sub-agents and
 // helpers gain a right-click; with those calls left out, every case's --full tree equals dev's
 // at 6373ecba.
+// Re-recorded for the one sidebar (sideView.js, the spaces-sidebar port): every element is drawn
+// anew, so no tree equals an older one. Compared by row ids and agent order with the golden before
+// it, the four synthetic cases draw the same ag-, sub-, row- and machine- rows. In the owner fixture
+// every running bot and its helpers show without opening a fold, one stopped bot is behind
+// "1 stopped bot", and two agents that are a bot's helpers (t220, t221) are drawn under it only.
+// The agent order drops helpers with no pane, which agent.next can't show.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseBots } from "../mods/am-sidebar/model.js";
 import { GOLDEN, load, trees, digest, cases, setSnapshot, sidebar, state } from "./sidebar-tree.mjs";
 import { all, textOf } from "./gpui-stub.mjs";
 
@@ -133,5 +140,67 @@ test("sidebar #223 maps labelled and unlabelled panes with and without the attac
     const tree = s.trees.find((t) => t.key === project);
     assert.equal(nodeOf(tree, main).live?.terminal, mainPane);
     if (bindings) assert.equal(nodeOf(tree, member).live?.terminal, labelled);
+  }
+});
+
+// A folded machine hides its rows, never that one of them waits on the person (rows.js machineAsksOf).
+test("a folded machine's head says how many panes wait on the person; open, narrow or quiet it says nothing", async () => {
+  const Spaces = await load();
+  const [, base] = cases().find(([name]) => name.startsWith("synthetic n=4"));
+  const mine = (snap) => { const tabs = new Set(snap.spaces.find((w) => w.machine === "hx").tabs.map((tab) => tab.id));
+    return snap.panes.filter((p) => tabs.has(p.tab)).map((p) => snap.terminals.find((k) => k.address === p.terminal)); };
+  const chip = ({ blocked = 0, folded = true, collapsed = false, hidden = false } = {}) => {
+    const snap = structuredClone(base);
+    for (const k of mine(snap).slice(0, blocked)) k.status = "blocked";
+    setSnapshot(snap, collapsed);
+    if (hidden) state.shared.set("names.hidden", true);
+    const s = sidebar(Spaces, snap);
+    if (folded) s.folded.add("hx");
+    const nodes = all(s.render({ notify() {} }));
+    assert.ok(nodes.some((n) => n.id === "machine-hx"));
+    return nodes.find((n) => n.id === "machine-asks-hx");
+  };
+  const tip = (n) => n.props.tooltip;
+  assert.equal(textOf(chip({ blocked: 1 })), "Needs you");
+  const two = chip({ blocked: 2 });
+  assert.equal(textOf(two), "Needs you 2");
+  assert.match(tip(two), /^Permission · space 3: .+\nPermission · space 3: .+$/);
+  assert.doesNotMatch(tip(chip({ blocked: 2, hidden: true })), /space 3/, "a hidden name stays hidden");
+  assert.equal(chip(), undefined, "nothing waits");
+  assert.equal(chip({ blocked: 2, folded: false }), undefined, "open: the rows say it");
+  assert.equal(chip({ blocked: 2, collapsed: true }), undefined, "the narrow rail has no room");
+});
+
+test("while names are hidden no real name, question or error is drawn, in a row or in a tooltip", async () => {
+  const Spaces = await load();
+  for (const collapsed of [false, true]) for (const hide of [false, true]) {
+    const snap = structuredClone(cases().find(([name]) => name.startsWith("synthetic n=4"))[1]);
+    for (const w of snap.spaces) w.name = `Zq${w.name}`;
+    for (const x of [...snap.panes, ...snap.agents]) if (/task|bot/.test(x.title ?? "")) x.title = `Zqtitle ${x.title}`;
+    for (const k of snap.terminals) if (k.name) k.name = `Zq${k.name}`;
+    const bot = (id, name, more) => ({ id, name, kind: "member", role: "", instructions: "", agent: "claude", look: { character: "gem", colour: "rose" }, ...more });
+    const project = (key, spaces, bots, categories = []) => ({ key, machine: null, spaces, ...parseBots(JSON.stringify({ version: 1, categories, bots })) });
+    // A main with two categories, both with a bot at work; a project whose bots have no main; one with no space.
+    snap.bots = [project("/work/s0", ["s0"], [bot("b-bot0aaaa", "Zqmain", { kind: "main" }), bot("b-bot0bbbb", "Zqone", { category: "c1" }), bot("b-bot1bbbb", "Zqtwo", { category: "c2" })],
+      [{ id: "c1", title: "Zqcategory one", sub: "Zqsub" }, { id: "c2", title: "Zqcategory two" }]),
+    { ...project("/work/Zqnotice", ["s1"], [bot("b-zz11zz11", "Zqlone")]), warnings: ["Zqnote about Zqlone"] }, project("/work/Zqspaceless", [], [bot("b-zz22zz22", "Zqafar", { kind: "main" })])];
+    const ask = snap.agents.find((a) => a.space === "s1");
+    Object.assign(snap.terminals.find((k) => k.address === ask.address), { status: "idle", labels: { "automagik-herdr.needs-owner": "Zqquestion?" } });
+    ask.status = "idle";
+    setSnapshot(snap, collapsed);
+    if (hide) state.shared.set("names.hidden", true);
+    state.shared.set("am.sidebar.update-advisories", ["left layouts/Zqclient.json", "a second Zqnote"]);
+    const s = sidebar(Spaces, snap);
+    s.machines[0] = { name: "hx", state: "unreachable", why: 'a different core answers there ("x")' };
+    s.view = s.sideView();
+    s.view.reconnecting = { hx: { error: "Zqerror" } };
+    const real = s.prepareBots;
+    s.prepareBots = function prepareBots() { real.call(this); for (const tree of this.trees) for (const n of [tree.main]) if (n) {
+      n.warning = "Zqwarning"; n.parentMark = { parent: "Zqbox/t9", leadPanes: ["Zqbox/t2"], leadName: "Zqlead" }; } };
+    const drawnText = all(s.render({ notify() {} })).flatMap((n) => [n.props.tooltip, ...n.kids.filter((k) => typeof k === "string")]).filter((x) => /zq/i.test(x ?? ""));
+    if (hide) assert.deepEqual(drawnText, [], collapsed ? "rail" : "sidebar");
+    else for (const word of collapsed ? ["Zqspace", "Zqmain", "Zqquestion"] : ["Zqspace", "Zqmain", "Zqone", "Zqcategory one", "Zqsub", "Zqquestion", "Zqerror", "Zqwarning", "Zqbox", "Zqnotice: ", "Zqspaceless", "Zqtitle", "Zqclient"]) {
+      assert.ok(drawnText.some((x) => x.includes(word)), `${word} is drawn while names show`);
+    }
   }
 });

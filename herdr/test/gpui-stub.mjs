@@ -4,6 +4,9 @@
 // as gpui does. Not Herdr: the form's look is checked live.
 export const nodes = new Map(); // id -> node, of the tree index() last walked
 
+/** What a real Herdr refuses, off by default: `buttons`, the mouse buttons it knows (0.1.13: no back or forward). */
+export const refuses = { buttons: null };
+
 function element(kind, arg) {
   const node = { kind, arg, kids: [], props: {}, calls: [] }; // calls: every other builder call
   const api = {
@@ -16,6 +19,10 @@ function element(kind, arg) {
     id: (x) => { node.id = x; return proxy; },
     on_click: (h) => { node.click = h; return proxy; },
     tooltip: (x) => { node.props.tooltip = x; return proxy; },
+    on_mouse_down: (b, h) => {
+      if (refuses.buttons && !refuses.buttons.includes(b)) throw new Error(`\`${b}\` is not a mouse button`);
+      node.calls.push(["on_mouse_down", b, h]); return proxy;
+    },
     opacity: (x) => { node.props.opacity = x; return proxy; },
     text_color: (x) => { node.props.color = x; return proxy; },
   };
@@ -83,8 +90,14 @@ function textState({ value = "" } = {}) {
     set_value: (x) => { v = String(x); },
     on: (event, h) => { on[event] = h; return true; },
     type: (x, cx) => { v = x; on.change?.(null, cx); }, // a test typing into the field
-    set_auto_grow() {}, set_rows() {}, focus() {}, release: () => true,
+    set_auto_grow() {}, set_rows() {}, set_selected_range() {}, focus() {}, release: () => true,
   };
 }
 export const InputState = { new: textState };
 export const TextareaState = { new: textState };
+// The Color & Icon dialog's sliders. No ScrollHandle: Herdr 0.1.13 has none either (gpui-stub-new.mjs has one).
+export const SliderState = { new: () => { let v = 0; return { value: () => v, set_value: (x) => { v = x; }, on: () => true }; } };
+export const Slider = { new: (state) => element("slider", state) };
+export const SliderTrack = { new: (state) => element("slider-track", state) };
+export const SliderIndicator = { new: (state) => element("slider-indicator", state) };
+export const SliderThumb = { new: (state) => element("slider-thumb", state) };

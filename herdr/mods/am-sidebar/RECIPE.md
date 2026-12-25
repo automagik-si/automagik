@@ -1,9 +1,11 @@
 # am-sidebar
 
-The sidebar of Automagik Herdr, and the bots in it: each project's main bot and its team, drawn
-with Automagik's characters, created and edited in one form, started on or attached to any coding
-agent, labelled for the agent event envelope, and briefed before every Claude turn. Derived from
-Herdr's shipped `spaces` 0.1.7 (the owner's clone of it); everything bot-shaped is this pack's.
+The one sidebar of Automagik Herdr: spaces in folders, and under each space its agents and bots.
+A project's main bot and its team are drawn with Automagik's characters, created and edited in one
+form, started on or attached to any coding agent, labelled for the agent event envelope, and briefed
+before every Claude turn. Derived from Herdr's shipped `spaces` 0.1.7 (the owner's clone of it), with
+the view ported from herdr-powertools' `spaces-sidebar` (Apache-2.0, `NOTICE`); everything
+bot-shaped is this pack's.
 
 ## What you see
 
@@ -11,27 +13,30 @@ One scrolling column, `chrome` background, 13 px text.
 
 - **Machine headers** when a space isn't on this computer: this computer first, then the others by
   name, unless the person moved one up (a hovered header's `↑`, **Move to top**; the order is kept in
-  the sidebar's localStorage as `machines.order`, like the folds; machines it does not name follow
-  in that default order); **space rows** with the space's icon
-  (an image, an emoji on its colour, or its letter), name, repo · branch, `↑n ↓n`, and a `+` that
-  opens `am-new-menu` for that space.
-- **Under the first space of each project** (its folder's git main checkout; worktree spaces keep
-  plain rows): the project's bot tree. The main bot is a raised card bordered in its ink;
-  categories are uppercase headers with a muted subtitle; members nest under their lead inside a
-  solid guide line, the helpers herdr-core reports as a pane's children inside a dashed one.
-  A row is a fold arrow (shown on hover only, no count), the character in a pose for its
-  status, the name in its colour's ink over `role · model` (`Main bot · model · project` for the
-  main bot, `not running · role` for a stopped bot), the agent's Herdr icon and the status mark.
-  A stopped agent that carries the pane label `automagik-herdr.needs-owner=<short text>` shows a
-  **Question** chip there, apart from a blocked pane's **Needs you**; its space shows a dot by its
-  name (and the narrow rail's glyph takes the waiting colour), the tooltip naming the text.
-  A planned bot is dimmed and dashed, asleep, with its note and a `Wave n` pill. A project with
-  no open space (its last space closed, or the CLI listed it) keeps its tree where its space
-  was, else right after the open spaces, under the project's name and a Start button that
-  opens a space on the project and starts the main bot there. Plain agents with no bot still
-  list as they always did.
-- **Collapsed**, the rail shows numbers and status glyphs, and a spaceless project as its main
-  bot's character (a click starts it).
+  the sidebar's localStorage as `machines.order`; machines it does not name follow in that default
+  order). A machine that needs a login says the command, one that was rebuilt offers **Connect**.
+- **Folders** (`sideModel.js`): hold spaces and other folders of one machine. Drag a space or a
+  folder to file, order or nest it. Folded, a folder counts its spaces and shows a mark when one needs
+  you. The order is this sidebar's own: Herdr's space order is never written.
+- **Space rows**: a color mark or icon with the number of agents on its corner, the name, what is
+  unusual about its repo or branch, `↑n ↓n`, and on hover a `+` that opens `am-new-menu` there. The
+  arrow folds its agents.
+- **Under a space**: its project's running bots (under the first of the project's spaces drawn), then
+  its plain agents, pinned ones first, each with its helpers. A bot is an agent row with its name in
+  its ink and its small character; its role and model are in the tooltip. A category gets a heading
+  only when two or more have a bot running. Stopped and planned bots are behind one folded
+  **N stopped bots** row; a click on one opens its menu, where Start is.
+- **Other projects**, last: projects with bots and no open space, each with a **Start** that opens a
+  space on the project and starts the main bot there.
+- A stopped agent that carries the pane label `automagik-herdr.needs-owner=<short text>` shows a
+  **Question** chip, apart from a blocked pane's **Needs you**; its space shows a dot by its name,
+  the tooltip naming the text. An idle agent can be marked unread (its menu, or its hovered mark):
+  it is drawn as done until you leave it and open it again.
+- **Right-click**: a space, a folder, the empty room (`sideMenu.js`: New coding agent…, spaces,
+  folders, worktrees, Color & Icon, and Automagik's own version, which opens the update step), and
+  every agent, bot and helper (`rowMenuView.js`).
+- **Folded to the rail** (the layout's sidebar under 160 px), it draws icons only: machines, folders,
+  spaces, agents and their states, each with its name in a tooltip.
 
 ## How it behaves
 
@@ -97,13 +102,14 @@ One scrolling column, `chrome` background, 13 px text.
   `am.sidebar.theme-selected`; a theme picked later is never overridden.
   A theme file already in `<app home>/themes/` is never overwritten, so later releases never
   update it; a theme file the person deletes is copied back on the next load.
-- **Pressing**: a space selects on click and reorders on drag (inside its machine); an agent or bot
-  row focuses its pane; a bot row's right-click offers Edit, Start and Attach; an agent's offers
-  "Attach as bot…"; the space's tile opens the icon dialog (below). **New bot** and
+- **Pressing**: a space is shown on a click and filed on a drag (inside its machine); an agent or bot
+  row focuses its pane; the space's mark opens the **Color & Icon** dialog (`sideAppearance.js`: a
+  color, a symbol, an emoji, a pasted or chosen picture). **New bot** and
   **Bot settings** live in the footer's Bots tab (`am-footer`), which opens this mod's `create` and `pick` forms; the
-  `pick` list with no bot yet shows one **New bot** line that opens the form. Commands: `am-sidebar.new-bot`, `edit`, `start`, `attach`, `refresh`.
+  `pick` list with no bot yet shows one **New bot** line that opens the form. Commands: `am-sidebar.new-bot`, `edit`, `start`, `attach`, `refresh`, and from the palette `new-folder`, `fold-all`, `unfold-all`, `update`.
 - **Icon dialog** (`spaceIcon.js`, `spaceIconModel.js`, `emoji-data.js`; formerly the separate
-  `space-icon` mod): the space's tile opens this mod again as a 440 × 520 dialog with props
+  `space-icon` mod): the Color & Icon dialog's **Find emoji…** (and its picture button where Herdr has no
+  file picker) opens this mod again as a 440 × 520 dialog with props
   `{spaceIcon: <space id>}`, and `init` hands it to `SpaceIconDialog`, as it does the bot form.
   Three tabs. **Emoji**: a searchable grid of 1,741 emoji (Unicode's names, generated from
   `unicodedata`; 84 per page), a typed or pasted one (`Paste` reads the clipboard through
@@ -115,13 +121,21 @@ One scrolling column, `chrome` background, 13 px text.
   live with the dialog left open; it shows behind an emoji or the letter, an image covers it.
   `Use letter` removes the icon. Search is by Unicode name ("grinning", not "happy"); flags are not
   listed, paste one.
+- **Folders, colors and icons** are kept in Herdr's shared values, the keys herdr-powertools' sidebar
+  uses too: `space.folders`, `space.folders.parents`, `space.folders.styles`, `space.colors`,
+  `space.icons`; imported pictures in `<app home>/data/am-sidebar/icons/`. A space with neither falls
+  back to the older dialog's `am.space.colors` and `am.sidebar.icons`.
+- **Older Herdr**: what Herdr 0.1.13 lacks is read through `sideHost.js` and never imported by name
+  (`test/floor-imports.test.mjs`), so the sidebar still loads there.
 - **Paste** is Herdr's own (`terminal.paste`, `terminal.paste_image`): the sidebar binds no
   clipboard command, and an update moves keys that ran its old ones back to Herdr's.
 - **Names** for terminals that report no status come from `${appHome()}/sidebar-agents.json`.
 
 ## Built from
 
-`main.js` (the column and its presses), `rows.js`, `characters.js` (21 Automagik characters, inks
+`main.js` (the jobs, the forms and what a press does), `side*.js` (what is drawn: `sideView.js` the list,
+`sideModel.js` the folders, `sideBots.js` and `sideAgents.js` what shows under a space, `sideMenu.js`
+the menus, `sideUpdate.js` the update step), `rows.js`, `characters.js` (21 Automagik characters, inks
 and poses as SVG text), `model.js`, `models.js` (agents, their models and the flags that pin one),
 `retired.js` (the retired agents and their replacements, the pack's one list; am-automations and
 am-new-menu carry byte-equal copies),
@@ -133,7 +147,7 @@ labels), `briefing.mjs` + `briefingText.mjs`, `updateCheck.js` + `update.mjs` + 
 `automagik-dark.json`, `spaceIcon.js` + `spaceIconModel.js` + `emoji-data.js` (the icon dialog),
 `argv.js`, `bin/automagik-herdr.mjs` (the
 same rules from a terminal, through `hc`, plus `update`), `layouts/automagik.json` (Herdr's `main`
-layout with the pack in place of `spaces` and `agents`), and `mod.json` (`place: none`, titled
+layout with the pack's sidebar, footer and Back and Forward), and `mod.json` (`place: none`, titled
 "Automagik Sidebar"; the lineage is this file's and NOTICE's, not a `cloned_from`). Tests for every pure module live in the
 repository's `test/`.
 
