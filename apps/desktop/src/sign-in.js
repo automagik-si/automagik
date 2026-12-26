@@ -23,6 +23,8 @@ export const SETTINGS_FILE = 'signin.json'
 export const settingsFileOf = home => join(home, SETTINGS_FILE)
 
 export const DEFAULT_ISSUER = 'https://id.automagik.si/api/auth'
+export const PROTECTED_ALEX_CLIENT = 'automagik-desktop-alex'
+export const INFERENCE_RESOURCE = 'https://llm.automagik.si'
 export const DEFAULT_CLIENT_ID = 'automagik-desktop'
 export const DEFAULT_SIGN_IN_SETTINGS = Object.freeze({
   enabled: true, issuer: DEFAULT_ISSUER, clientId: DEFAULT_CLIENT_ID, problem: null,
@@ -223,10 +225,22 @@ function signatureOk(jwk, alg, signed, signature) {
  * secrets), and a `setTimeout`/`clearTimeout` pair for tests. `signIn()` resolves with the tokens
  * and the verified ID token's claims; it never waits on the app's window.
  */
-export function createSignInFlow({
+export function createSignInFlow(options) {
+  return nativeFlow(options, null, () => true)
+}
+
+// Main process only. The dedicated grant must never share the ordinary
+// account's refresh-token slot or accept a renderer-selected audience.
+export function createProtectedAlexFlow({ subject, isCurrent = () => true, ...options } = {}) {
+  if (!subject || typeof subject !== 'string') throw refusal('subject', 'a signed-in Desktop account is required')
+  return nativeFlow({ ...options, settings: { ...DEFAULT_SIGN_IN_SETTINGS, clientId: PROTECTED_ALEX_CLIENT } }, subject, isCurrent)
+}
+
+function nativeFlow({
   settings, fetch = globalThis.fetch, openExternal, now = Date.now, random = randomBytes,
   timeoutMs = SIGN_IN_TIMEOUT_MS, requestTimeoutMs = REQUEST_TIMEOUT_MS, log = () => {},
-} = {}) {
+} = {}, expectedSubject, isCurrent) {
+  const target = expectedSubject ? { resource: INFERENCE_RESOURCE } : {}
   if (typeof fetch !== 'function') throw new TypeError('createSignInFlow needs fetch')
   if (typeof openExternal !== 'function') throw new TypeError('createSignInFlow needs openExternal')
   const enabled = settings?.enabled === true && !settings.problem && typeof settings.issuer === 'string' && settings.issuer !== '' &&
@@ -274,6 +288,13 @@ export function createSignInFlow({
     for (const field of ['authorization_endpoint', 'token_endpoint', 'jwks_uri']) {
       const problem = endpointProblem(document[field], field, loopbackIssuer)
       if (problem) throw refusal('discovery', problem)
+    }
+    if (expectedSubject) {
+      for (const field of ['authorization_endpoint', 'token_endpoint', 'jwks_uri', 'revocation_endpoint']) {
+        if (endpointProblem(document[field], field, false) || new URL(document[field]).origin !== new URL(issuer).origin) {
+          throw refusal('discovery', 'unexpected Automagik ID endpoint')
+        }
+      }
     }
     requiredArray(document, 'response_types_supported', 'code')
     requiredArray(document, 'grant_types_supported', 'authorization_code')
@@ -386,6 +407,17 @@ export function createSignInFlow({
     }
   }
 
+  async function revoke(token) {
+    if (!token || typeof token !== 'string') throw refusal('invalid_grant', 'no refresh token')
+    await discover()
+    const response = await fetch(metadata.revocation_endpoint, {
+      method: 'POST', redirect: 'error', signal: abortable(),
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ client_id: clientId, token, token_type_hint: 'refresh_token' }).toString(),
+    })
+    if (!response.ok) throw refusal('token', 'revocation was not confirmed')
+  }
+
   async function complete(json, nonce) {
     const tokens = tokensOf(json, nonce)
     // A refresh may answer without an ID token; the sign-in that started the session always
@@ -393,10 +425,16 @@ export function createSignInFlow({
     let claims = null
     if (tokens.idToken !== null) claims = await verifyIdToken(tokens.idToken, nonce)
     else if (nonce !== null) throw refusal('token', 'the sign-in returned no ID token')
+    if (expectedSubject && (!isCurrent() || (claims && claims.sub !== expectedSubject))) {
+      // A late authorization belongs to neither the new account nor the renderer.
+      if (tokens.refreshToken) await revoke(tokens.refreshToken)
+      throw refusal('subject', 'the Alex grant belongs to a different account')
+    }
     return { accessToken: tokens.accessToken, expiresAt: tokens.expiresAt, refreshToken: tokens.refreshToken, claims }
   }
 
   async function signIn() {
+    if (!isCurrent()) throw refusal('subject', 'the Desktop account changed')
     if (!enabled) throw refusal('disabled', 'sign-in is switched off')
     if (stopped) throw refusal('cancelled', 'the sign-in was stopped')
     if (running) throw refusal('busy', 'a sign-in is already running')
@@ -416,10 +454,12 @@ export function createSignInFlow({
         if (run.cancelled) throw refusal('cancelled', 'the sign-in was stopped')
         const url = new URL(metadata.authorization_endpoint)
         url.search = new URLSearchParams({
+          ...target,
+          ...(expectedSubject ? { prompt: 'consent' } : {}),
           response_type: 'code',
           client_id: clientId,
           redirect_uri: callback.url,
-          scope: SCOPE,
+          scope: expectedSubject ? SCOPE + ' llm:inference llm:usage:read' : SCOPE,
           state,
           nonce,
           code_challenge: challenge,
@@ -443,6 +483,7 @@ export function createSignInFlow({
         }
         const code = await callback.answer
         const json = await tokenRequest({
+          ...target,
           grant_type: 'authorization_code',
           client_id: clientId,
           code,
@@ -462,10 +503,11 @@ export function createSignInFlow({
   }
 
   async function refresh(refreshToken) {
+    if (!isCurrent()) throw refusal('subject', 'the Desktop account changed')
     if (!enabled) throw refusal('disabled', 'sign-in is switched off')
     if (typeof refreshToken !== 'string' || refreshToken === '') throw refusal('invalid_grant', 'no refresh token')
     await discover()
-    const json = await tokenRequest({ grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken })
+    const json = await tokenRequest({ ...target, grant_type: 'refresh_token', client_id: clientId, refresh_token: refreshToken })
     return await complete(json, null)
   }
 
@@ -575,6 +617,9 @@ export function createSignInFlow({
     clientId,
     signIn,
     refresh,
+    ...(expectedSubject ? {
+      revoke,
+    } : {}),
     /** Stop this sign-in only (a Sign out, or a page that started another): the flow stays usable. */
     cancel() {
       if (running) running.cancelled = true

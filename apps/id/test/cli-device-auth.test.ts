@@ -15,7 +15,7 @@ const llm = 'https://llm.automagik.si';
 const alex = { client_id: 'alex-cli', redirect_uri: 'http://127.0.0.1:54321/callback' };
 const identity = 'openid profile offline_access';
 const deviceGrant = 'urn:ietf:params:oauth:grant-type:device_code';
-const gatewayClients = [{ clientId: 'alex-cli' }, { clientId: 'omni-device' }];
+const gatewayClients = [{ clientId: 'alex-cli' }, { clientId: 'automagik-desktop-alex' }, { clientId: 'omni-device' }];
 type DeviceCodes = {
   device_code: string; user_code: string; verification_uri: string; verification_uri_complete: string;
   expires_in: number; interval: number;
@@ -118,7 +118,7 @@ test('the seed installs Alex CLI as a reviewed native PKCE client linked to the 
   });
   expect(await db.prepare('SELECT identifier, name, accessTokenTtl, allowedScopes, disabled FROM oauthResource WHERE identifier = ?')
     .bind(llm).first()).toEqual({
-    identifier: llm, name: 'Automagik LLM Gateway', accessTokenTtl: 300, allowedScopes: JSON.stringify(identity.split(' ')), disabled: 0,
+    identifier: llm, name: 'Automagik LLM Gateway', accessTokenTtl: 300, allowedScopes: JSON.stringify([...identity.split(' '), 'llm:inference', 'llm:usage:read']), disabled: 0,
   });
   expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
     .bind(llm).all()).results).toEqual(gatewayClients);
@@ -689,6 +689,7 @@ test('re-seeding keeps an Alex gateway link made under another row id, and still
   expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
     .bind(llm).all()).results).toEqual([
     { id: 'legacy-manual-link-id', clientId: 'alex-cli' },
+    { id: `seed:automagik-desktop-alex:${llm}`, clientId: 'automagik-desktop-alex' },
     { id: `seed:omni-device:${llm}`, clientId: 'omni-device' },
   ]);
   await id.signup();
@@ -714,6 +715,7 @@ test('re-seeding relinks Alex CLI to the gateway when a stray link holds its see
   expect((await db.prepare('SELECT id, clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
     .bind(llm).all()).results).toEqual([
     { id: alexSeedLink, clientId: 'alex-cli' },
+    { id: `seed:automagik-desktop-alex:${llm}`, clientId: 'automagik-desktop-alex' },
     { id: `seed:omni-device:${llm}`, clientId: 'omni-device' },
   ]);
   expect(await brainRows()).toEqual(brainBefore);
@@ -835,5 +837,39 @@ test('the device and signed-in pages answer only at their own address, with the 
     // No page bundle in this runtime; the address is still the Worker's own and secured.
     expect(response.status, path).toBe(501);
     expect(response.headers.get('x-frame-options'), path).toBe('DENY');
+  }
+});
+
+test('protected Alex has separate consent and independently revocable installations', async () => {
+  await id.signup();
+  const client = { ...alex, client_id: 'automagik-desktop-alex' };
+  const request = { ...client, scope: identity + ' llm:inference llm:usage:read', resource: llm, prompt: 'consent' };
+  expect((await id.redirect(await id.authorize(request))).pathname).toBe('/consent');
+  const grant = async () => jsonOK<Tokens>(await id.exchange(await id.code(request), { ...client, resource: llm }));
+  const a = await grant();
+  const b = await grant();
+  const { payload } = await jwtVerify(a.access_token, await id.jwks(), { issuer, audience: llm, typ: 'at+jwt' });
+  expect(payload.client_id).toBe(client.client_id);
+  expect(payload.grant_id).toEqual(expect.any(String));
+  const second = await jwtVerify(b.access_token, await id.jwks(), { issuer, audience: llm });
+  expect(second.payload.grant_id).toEqual(expect.any(String));
+  expect(second.payload.grant_id).not.toBe(payload.grant_id);
+  expect(payload.exp! - payload.iat!).toBe(300);
+  const params = { client_id: client.client_id, resource: llm };
+  const rotated = await jsonOK<Tokens>(await refresh(a.refresh_token!, params));
+  const renewed = await jwtVerify(rotated.access_token, await id.jwks(), { issuer, audience: llm });
+  expect(renewed.payload.grant_id).toBe(payload.grant_id);
+  expect(rotated.refresh_token).not.toBe(a.refresh_token);
+  await jsonOK(await id.request('/api/auth/oauth2/revoke', { session: false,
+    form: { client_id: client.client_id, token: rotated.refresh_token! } }));
+  expect((await refresh(rotated.refresh_token!, params)).status).toBe(400);
+  expect((await refresh(b.refresh_token!, params)).status).toBe(200);
+});
+
+test('the protected Alex scopes are not delegated to existing gateway clients', async () => {
+  for (const client_id of ['alex-cli', 'omni-device']) {
+    for (const scope of ['llm:inference', 'llm:usage:read']) {
+      await oauthError(await deviceCode({ client_id, scope: identity + ' ' + scope }), 400, 'invalid_scope');
+    }
   }
 });

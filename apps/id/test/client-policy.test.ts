@@ -24,7 +24,7 @@ test('the reviewed seed alone selects strict per-grant refresh and revoke', asyn
   const database = await db();
   const lookup = (id: string) => database.prepare('SELECT id, clientId, metadata FROM oauthClient WHERE clientId = ?')
     .bind(id).first<Client>();
-  for (const id of ['brain', 'brain-device', 'brain-cli', 'omni-device']) {
+  for (const id of ['brain', 'brain-device', 'brain-cli', 'omni-device', 'automagik-desktop-alex']) {
     expect(refreshRevocationPolicy((await lookup(id))!)).toBe('strict-per-grant');
   }
   for (const id of ['arca', 'omni', 'llm-gateway', 'realism-bench', 'automagik-desktop', 'automagik-cloud', 'alex-cli',

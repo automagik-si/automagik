@@ -27,7 +27,7 @@ test('seed installs the two local-device resources, both native links, and a clo
   expect(otherLinks.results).toEqual(managedResources.flatMap(({ identifier: resourceId, clientIds }) =>
     clientIds.map(clientId => ({ clientId, resourceId })))
     .sort((a, b) => byText(a.clientId, b.clientId) || byText(a.resourceId, b.resourceId)));
-  expect(otherLinks.results).toHaveLength(4);
+  expect(otherLinks.results).toHaveLength(5);
   for (const { clientIds } of managedResources) {
     for (const clientId of clientIds) expect(localDeviceClientIds, clientId).not.toContain(clientId);
   }

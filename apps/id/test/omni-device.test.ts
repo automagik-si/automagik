@@ -195,14 +195,14 @@ test('Omni device and gateway requests stay within their reviewed grants and res
   }
 });
 
-test('re-seeding removes stray gateway links and leaves Alex and Omni linked', async () => {
+test('re-seeding removes stray gateway links and preserves only reviewed gateway clients', async () => {
   const db = await id.db();
   await db.prepare(`INSERT INTO oauthClientResource (id, clientId, resourceId)
     VALUES ('stray-workit', 'workit-cli', ?1), ('stray-brain', 'brain-cli', ?1)`).bind(llm).run();
   const seed = clientSeedSQL(digest('re-seed')).split(';').filter(sql => sql.trim());
   await db.batch(seed.map(sql => db.prepare(sql)));
   expect((await db.prepare('SELECT clientId FROM oauthClientResource WHERE resourceId = ? ORDER BY clientId')
-    .bind(llm).all()).results).toEqual([{ clientId: 'alex-cli' }, { clientId }]);
+    .bind(llm).all()).results).toEqual([{ clientId: 'alex-cli' }, { clientId: 'automagik-desktop-alex' }, { clientId }]);
   await oauthError(await deviceCode({ client_id: 'workit-cli' }), 400, 'invalid_target');
 });
 
