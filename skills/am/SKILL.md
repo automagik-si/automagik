@@ -90,6 +90,10 @@ A Claude Code Bot's permission mode is its own: `am edit <bot> --permission-mode
 and an empty value restores it). Every start, restart and revive passes it, independent of the
 model. Any other agent has no per-bot permission mode, so a value for one is refused.
 
+`am edit <bot> --remote-control on` starts a Claude Code Bot's seat with Remote Control on,
+named after the Bot, on every start, restart and revive; its workers never take it. `off` (the
+default) or an empty value clears it.
+
 ## Workers
 
 A Bot starts a worker from its own pane. Nothing else can.

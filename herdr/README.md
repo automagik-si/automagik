@@ -722,12 +722,12 @@ am create --name N --agent A [--kind main|member] [--role R] [--code true|false]
        [--cross-member BOT@DIR]...
        [--character C --colour K | --omni] [--model M] [--rank R]
        [--person-features on|off] [--effort E] [--tier fast|standard]
-       [--permission-mode MODE] [--agy-mode auto|accept-edits|plan] [--agy-allow RULE]... [--agy-deny RULE]...
+       [--permission-mode MODE] [--remote-control on|off] [--agy-mode auto|accept-edits|plan] [--agy-allow RULE]... [--agy-deny RULE]...
        [--agy-deny-profile strict|lead] [--agy-drop-deny RULE]...
        [--planned-wave N [--planned-note T]]
        [--worker-agent A] [--worker-model M] [--worker-effort E] [--worker-agy-mode M]
        [--worker-template T]
-am edit <bot> [the create options] [--code true|false] [--unplanned] [--no-model] [--no-category] [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=] [--permission-mode=]
+am edit <bot> [the create options] [--code true|false] [--unplanned] [--no-model] [--no-category] [--no-lead-project] [--no-cross-members] [--rank=] [--effort=] [--tier=] [--permission-mode=] [--remote-control=]
 am rm <bot> [--project DIR] [--machine M] [--reassign-to-main]
        [--stop [--force] [--confirm-helpers [--expect-helpers N]] | --detach]
        [--expect-pane CORE/TERMINAL/CREATED_MS]
@@ -1857,6 +1857,12 @@ on this computer are labelled. The lead's pane is the one the attach ledger ties
   `am edit <bot> --person-features on` (create accepts it too) for a seat a person talks to all
   day; `--person-features off` clears it. A value that isn't a boolean is dropped with a warning
   (and refused by `check`); any other agent ignores it.
+- `remoteControl` is an optional boolean, defaulting to `false`: a Claude Code bot whose record
+  has `true` starts its seat with Claude Code's `--remote-control <bot name>`, so the session can
+  also be reached from claude.ai and the Claude app. Set it with `am edit <bot> --remote-control
+  on` (create accepts it too); `off` or `--remote-control=` clears it. Only Claude Code has it:
+  `on` for another agent is refused, and an agent change clears it. See
+  [Remote Control (Claude Code)](#remote-control-claude-code).
 - `agyMode` is optional: the Antigravity execution mode Start and Restart pass as
   `agy --mode <mode>`. One of `auto` (the default when absent), `accept-edits` or `plan`; any
   other value is refused at launch with one line and never passed to agy. It applies only to
@@ -2060,6 +2066,43 @@ Claude Code 2.1.328's `--help` list. `herdr/test/permission-mode.test.mjs` compa
 an upgrade that adds a mode is seen in the gate instead of silently refusing a valid value. The
 test skips where Claude Code isn't installed, so the manual step stays: re-read `claude --help` and
 update `CLAUDE_PERMISSION_MODES` in `models.js` and this table together.
+
+### Remote Control (Claude Code)
+
+Claude Code's `--remote-control [name]` starts an interactive session that a person can also
+reach from claude.ai and the Claude app. A Claude Code bot with `remoteControl: true` in
+`.herdr/bots.json` starts its seat with `--remote-control <bot name>` on every launch the pack
+builds for the seat: a start, a restart, a revive after a reboot and a linked machine's start.
+Its workers and their Restart --tree helpers never take it (a worker is not the seat), a
+non-worker helper keeps the command a person gave it, a run that already names
+`--remote-control` (a `programs.json` override) is left as it is, and an hc template owns its
+command.
+
+`am create ... --remote-control on` or `am edit <bot> --remote-control on` turns it on;
+`--remote-control off` or `--remote-control=` turns it off, and off is the default, so only `on`
+is stored. `on` for a bot that runs another agent is refused and nothing is saved; an edit that
+moves a bot off Claude Code clears it and says so. A hand-written value that isn't a boolean, or
+`true` on another agent, is dropped with a warning when the file is read (and refused by
+`check`). `am restart <bot>` applies an edit.
+
+A resumed conversation is one Remote Control session. A restart starts the new pane before it
+ends the old one, so for a moment both run it: the new one takes it over and the old one stands
+down ("Remote Control disconnected — another connection took over this session"). An old one
+ended before it stood down ends or archives the session the new one now holds, and the new pane
+says "Remote Control disconnected — this session was ended or archived from another device or app
+(code 4090)". So when the new launch resumes the session with `--remote-control` and the old pane
+runs Remote Control (its command line names it, or its screen says it is active), the restart
+reads the old pane's screen until it says it stood down, and only then ends it. The wait is
+outside every lock and bounded (45s, `AUTOMAGIK_HERDR_RC_HANDOVER_WAIT_MS`); past it the old pane
+is ended anyway and the restart says to run `/remote-control` in the new pane if it lost the
+session. A `--fresh` restart is a new session and waits for nothing.
+
+`am show <bot>` prints `remote ctl on as <name> (<source>)` or `remote ctl off (<source>)`, and
+`show --json` carries `remoteControl`, `remoteControlSource`, `remoteControlName` and
+`pinnedRemoteControl` (what the record holds). The sources follow the permission mode's:
+`detected` (the live pane's command line names `--remote-control`), `live` (the pane is running
+and its command line names none: `remoteControl` is `null`, since the session may still have
+turned it on itself), `roster` (the record, while the bot isn't running) or `default` (off).
 
 ### Codex's launch mode
 

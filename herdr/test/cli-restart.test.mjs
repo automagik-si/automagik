@@ -2271,3 +2271,57 @@ test("restart --save keeps bots.json's tabs (#230)", (t) => {
   assert.equal(JSON.parse(text).bots[0].agent, "codex");
   assert.equal(text, indented(JSON.parse(text), "\t"));
 });
+
+// ---- Remote Control: the old pane hands its session over before it is ended ----
+
+const RC_ACTIVE = "  /remote-control is active · Continue here, on your phone, or at https://claude.ai/code/session_x\n❯ ";
+const RC_RELEASED = `${RC_ACTIVE}\n∷ Remote Control disconnected — another connection took over this session — this device is standing down (code 4090)\n❯ `;
+
+/** restartScene with Genie on Remote Control and its old pane running it (`screen`: t5's). */
+function remoteScene(t, screen, { remote = true } = {}) {
+  const s = restartScene(t, { paneArgv: ["claude", "--remote-control", "Genie", "--resume", SID] });
+  const f = team();
+  if (remote) f.bots[0].remoteControl = true;
+  s.seed(f);
+  const st = s.hcState();
+  st.terminals.find((x) => x.address === "t5").screen = screen;
+  writeFileSync(join(s.root, "hc.json"), JSON.stringify(st));
+  return s;
+}
+
+test("remote control: a restart that resumes the session waits for the old pane to stand down, then ends it", (t) => {
+  const s = remoteScene(t, RC_ACTIVE);
+  // The old pane says it stood down only at its second look after the new pane is up.
+  const before = s.calls().length;
+  const st = s.hcState();
+  writeFileSync(join(s.root, "hc.json"), JSON.stringify({ ...st, onRead: { terminal: "t5", nth: 3, screen: RC_RELEASED } }));
+  const r = s.cli(["restart", "Genie"]);
+  assert.equal(r.code, 0, r.err);
+  assert.doesNotMatch(r.err, /didn't show it handed/);
+  const calls = s.calls().slice(before);
+  const words = plain(agentWords(runCall(calls)));
+  assert.equal(words[words.indexOf("--remote-control") + 1], "Genie", words.join(" "));
+  const ran = at(calls, "run"), killed = at(calls, "kill", "t5");
+  const looks = calls.slice(ran, killed).filter((c) => c[0] === "read" && c[1] === "t5").length;
+  assert.ok(ran >= 0 && ran < killed, JSON.stringify(calls));
+  assert.ok(looks >= 2, `t5 was read until it stood down, before the kill: ${JSON.stringify(calls)}`);
+});
+
+test("remote control: an old pane that never says it stood down is ended after the wait, with the way back", (t) => {
+  const s = remoteScene(t, RC_ACTIVE);
+  const r = s.cli(["restart", "Genie"], { env: { AUTOMAGIK_HERDR_RC_HANDOVER_WAIT_MS: "200" } });
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.err, /t5 didn't show it handed Genie's Remote Control to t100 within 0s, so it is ended anyway\. If t100 says Remote Control disconnected \(code 4090\), run \/remote-control there\./);
+  const calls = s.calls();
+  assert.ok(at(calls, "kill", "t5") > at(calls, "run"), JSON.stringify(calls));
+});
+
+test("remote control: no wait when the new pane doesn't take the session over", (t) => {
+  // A fresh conversation is another Remote Control session, and a bot with it off takes none.
+  for (const [args, remote] of [[["restart", "Genie", "--fresh"], true], [["restart", "Genie"], false]]) {
+    const s = remoteScene(t, RC_ACTIVE, { remote });
+    const r = s.cli(args, { env: { AUTOMAGIK_HERDR_RC_HANDOVER_WAIT_MS: "200" } });
+    assert.equal(r.code, 0, r.err);
+    assert.doesNotMatch(r.err, /didn't show it handed/, args.join(" "));
+  }
+});

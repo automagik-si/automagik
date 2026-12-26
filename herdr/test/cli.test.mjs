@@ -3951,6 +3951,70 @@ test("#1411: effort and tier are a Codex bot's: moving to another agent clears t
   assert.equal(s.bots().bots.length, 1, "nothing written");
 });
 
+// ---- Remote Control on a Claude Code bot's seat ----
+test("remote control: stored, shown, passed on start and restart as the bot's name, turned off, and refused on another agent", (t) => {
+  const s = scene(t);
+  const made = s.cli(["create", "--name", "Orchestrator", "--agent", "claude", "--remote-control", "on", "--json"]);
+  assert.equal(made.code, 0, made.err);
+  assert.equal(s.bots().bots[0].remoteControl, true, "stored on the bot's record");
+  const shown = s.cli(["show", "Orchestrator", "--json"]).json();
+  assert.deepEqual([shown.remoteControl, shown.remoteControlSource, shown.remoteControlName, shown.pinnedRemoteControl],
+    [true, "roster", "Orchestrator", true]);
+  assert.match(s.cli(["show", "Orchestrator"]).out, /remote ctl\s+on as Orchestrator \(roster\)/);
+  const started = s.cli(["start", "Orchestrator", "--json"]);
+  assert.equal(started.code, 0, started.err);
+  const words = plain(agentWords(runCall(s.calls())));
+  assert.equal(words[words.indexOf("--remote-control") + 1], "Orchestrator", words.join(" "));
+  const live = s.cli(["show", "Orchestrator", "--json"]).json();
+  assert.deepEqual([live.remoteControl, live.remoteControlSource, live.remoteControlName], [true, "detected", "Orchestrator"]);
+  // Restart rebuilds it from the record.
+  const restarted = s.cli(["restart", "Orchestrator", "--force", "--json"]);
+  assert.equal(restarted.code, 0, restarted.err);
+  const again = plain(agentWords(s.calls().filter((c) => c[0] === "run").at(-1)));
+  assert.equal(again[again.indexOf("--remote-control") + 1], "Orchestrator", again.join(" "));
+  // Not on or off: refused, nothing saved.
+  const before = readFileSync(s.botsPath, "utf8");
+  const bad = s.cli(["edit", "Orchestrator", "--remote-control", "yes"]);
+  assert.equal(bad.code, 2);
+  assert.match(bad.err, /--remote-control is on or off/);
+  assert.equal(readFileSync(s.botsPath, "utf8"), before, "nothing was saved");
+  // Another agent has none: refused, never dropped.
+  const codex = s.cli(["create", "--name", "Coder", "--agent", "codex", "--remote-control", "on"]);
+  assert.equal(codex.code, 2);
+  assert.match(codex.err, /--remote-control: Remote Control is Claude Code's \(--remote-control\); this bot runs Codex/);
+  assert.equal(s.bots().bots.length, 1, "nothing was written");
+  // Off clears the record, and the next restart starts without it.
+  assert.equal(s.cli(["edit", "Orchestrator", "--remote-control", "off"]).code, 0);
+  assert.equal(s.bots().bots[0].remoteControl, undefined, "off is the default, so it is not stored");
+  assert.equal(s.cli(["restart", "Orchestrator", "--force", "--json"]).code, 0);
+  const back = plain(agentWords(s.calls().filter((c) => c[0] === "run").at(-1)));
+  assert.equal(back.indexOf("--remote-control"), -1, back.join(" "));
+  // On again, then empty clears it the same way.
+  assert.equal(s.cli(["edit", "Orchestrator", "--remote-control", "on"]).code, 0);
+  assert.equal(s.bots().bots[0].remoteControl, true);
+  assert.equal(s.cli(["edit", "Orchestrator", "--remote-control="]).code, 0);
+  assert.equal(s.bots().bots[0].remoteControl, undefined);
+});
+
+test("remote control: moving a bot off Claude Code turns it off and says so", (t) => {
+  const s = scene(t);
+  assert.equal(s.cli(["create", "--name", "Genie", "--agent", "claude", "--remote-control", "on", "--json"]).code, 0);
+  const moved = s.cli(["edit", "Genie", "--agent", "codex"]);
+  assert.equal(moved.code, 0, moved.err);
+  assert.match(moved.err, /Remote Control was turned off/);
+  assert.equal(s.bots().bots[0].remoteControl, undefined);
+  const shown = s.cli(["show", "Genie", "--json"]).json();
+  assert.deepEqual([shown.remoteControl, shown.remoteControlSource, shown.pinnedRemoteControl], [null, null, null]);
+});
+
+test("remote control: show never claims a live pane runs it when its command line names none", (t) => {
+  const s = scene(t, { terminals: [term("t1", { bot: ID.main, argv: ["claude"], cwd: "/x" })] });
+  s.seed(team({ bots: [bot(ID.main, "main", { name: "Orchestrator", remoteControl: true })] }));
+  const info = s.cli(["show", "Orchestrator", "--json"]).json();
+  assert.deepEqual([info.remoteControl, info.remoteControlSource, info.pinnedRemoteControl], [null, "live", true]);
+  assert.match(s.cli(["show", "Orchestrator"]).out, /remote ctl\s+not named by its live command line \(its record turns it on at its next start\)/);
+});
+
 // ---- #1413: a Claude Code bot's own permission mode ----
 test("#1413: a Claude bot's own permission mode is stored, shown, passed on start and restart, cleared, and a value Claude Code doesn't accept is refused", (t) => {
   const s = scene(t);

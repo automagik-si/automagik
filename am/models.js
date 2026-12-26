@@ -1458,6 +1458,90 @@ export function autoModeArgs(agentKey, bot = null, run = []) {
   return [...mode.args];
 }
 
+// ---- Remote Control on a bot's seat (Claude Code) ----
+//
+// Claude Code's `--remote-control [name]` starts an interactive session a person can also reach
+// from claude.ai and the Claude app. A Claude Code bot whose record has `remoteControl: true`
+// starts its seat with it, named after the bot, on every launch the pack builds for the seat
+// (start, restart, revive and a linked machine's start). Its workers never take it: a worker is
+// not the seat (workerLaunchArgv drops the field). Off is the default, and only `true` is stored.
+
+/** Why `value` can't be stored as `agentKey`'s `remoteControl`, or null (absent or fine). One line. */
+export function remoteControlProblem(agentKey, value) {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== "boolean") return `remoteControl ${JSON.stringify(value)} is not a boolean`;
+  if (value && agentKey !== "claude") {
+    const name = agentKey ? (AGENTS[agentKey]?.name ?? agentKey) : "no coding agent";
+    return `Remote Control is Claude Code's (--remote-control); this bot runs ${name}`;
+  }
+  return null;
+}
+
+/**
+ * The Remote Control name a launch's own command line names: the word after --remote-control
+ * (or after `=`), "" for the flag with no name, null when it names none. Words after `--` are
+ * prompt text.
+ */
+export function remoteControlFrom(argv) {
+  const { args } = agentArgv(argv);
+  let found = null;
+  for (let i = 0; i < args.length; i += 1) {
+    const w = args[i];
+    if (w === "--") break;
+    if (w.startsWith("--remote-control=")) found = w.slice("--remote-control=".length);
+    else if (w === "--remote-control") {
+      const next = args[i + 1];
+      found = typeof next === "string" && next && !next.startsWith("-") ? next : "";
+    }
+  }
+  return found;
+}
+
+/**
+ * The words that start `bot`'s Claude Code seat with Remote Control on: `--remote-control` and
+ * the bot's name, [] for another agent, a bot without `remoteControl: true` and a run that
+ * already names its own --remote-control (a programs.json override).
+ */
+export function remoteControlArgs(agentKey, bot = null, run = []) {
+  if (agentKey !== "claude" || bot?.remoteControl !== true) return [];
+  if (runNames(run, ["--remote-control"])) return [];
+  return ["--remote-control", String(bot.name || bot.id || "bot")];
+}
+
+// A resumed Claude session is one Remote Control session. A restart starts the new pane before
+// it ends the old one, so for a moment both run it: the new one takes it over and the old one
+// stands down. An old one ended before it stood down ends or archives the session the new one
+// now holds (Claude Code 2.1.352: "Remote Control disconnected — this session was ended or
+// archived from another device or app (code 4090)"), so the restart waits for the old pane to say
+// it stood down before ending it. These are the status lines Claude Code prints for it.
+const REMOTE_CONTROL_LINE = /\/remote-control is active|Remote Control disconnected/i;
+const REMOTE_CONTROL_RELEASED = /Remote Control disconnected/i;
+
+/**
+ * The last Remote Control status a pane's screen shows: "active", "released" (disconnected:
+ * another connection took it over, or it was ended) or null when the screen shows none.
+ */
+export function remoteControlStatus(text) {
+  const lines = typeof text === "string" ? text.split("\n") : [];
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    if (!REMOTE_CONTROL_LINE.test(lines[i])) continue;
+    return REMOTE_CONTROL_RELEASED.test(lines[i]) ? "released" : "active";
+  }
+  return null;
+}
+
+/**
+ * Whether a restart must wait for the old pane to hand Remote Control over before ending it: a
+ * Claude launch that resumes the old pane's session with --remote-control, while the old pane runs
+ * Remote Control too (one of its command lines, `oldArgvs`, names it, or its screen's last status
+ * says it is active).
+ */
+export function remoteHandoverDue({ agent, mode, argv, oldArgvs = [], oldScreen = null } = {}) {
+  if (agent !== "claude" || mode !== "resume" || remoteControlFrom(argv ?? []) === null) return false;
+  const named = oldArgvs.some((words) => Array.isArray(words) && remoteControlFrom(words) !== null);
+  return named || remoteControlStatus(oldScreen) === "active";
+}
+
 // Claude Code 2.1.327's person-at-the-keyboard features (#1558): a suggested next prompt after
 // every turn, a recap when a person returns, and progress summaries of running subagents. On a
 // bot seat nobody reads them, and each call carries the seat's whole context. The launch turns
@@ -1515,6 +1599,7 @@ export function withPersonFeatures(agentKey, argv, bot = null) {
  * flags this pack adds for that agent's automatic mode. They are added here, so a bot's start,
  * its restart and its workers all take them from the definition, never from an old pane's command.
  * A Claude run also gets the person-feature settings off, unless the bot keeps them (#1558).
+ * A Claude bot with `remoteControl: true` also starts with Remote Control on, named after it.
  * A Codex run loses its own approval and sandbox words first (codexClean, #1125; `where`, the
  * launch's codexWhere when the caller knows it, also stops an --add-dir of the home folder or an
  * app home, by any alias); the mode words go before a `--` in it, so they stay options.
@@ -1522,7 +1607,8 @@ export function withPersonFeatures(agentKey, argv, bot = null) {
 export function launchRun(agentKey, run, bot, where = null) {
   if (agentKey !== "codex") {
     const words = agentKey === "hermes" ? hermesPairRun(run, bot) : run;
-    return [...withPersonFeatures(agentKey, words, bot), ...autoModeArgs(agentKey, bot, run)];
+    return [...withPersonFeatures(agentKey, words, bot), ...autoModeArgs(agentKey, bot, run),
+      ...remoteControlArgs(agentKey, bot, run)];
   }
   const { argv } = codexClean(run, where);
   const cut = argv.indexOf("--");
