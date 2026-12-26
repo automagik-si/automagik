@@ -84,7 +84,7 @@ export const WINDOW_ACTIONS = new Set(['minimize', 'maximize', 'close', 'menu'])
  * reads only those.
  *
  * Given `mode` (update.js updateMode), `waiting` (the lane's decision, lane.js laneDecision) and
- * `appVersion` (this app's), a copy installed from the deb (`notify`: it downloads nothing) whose
+ * `appVersion` (this app's), a deb whose update did not install (`notify`: the person installs it) and whose
  * plugins the lane holds for a newer line than the app's ('app-line') says so where the release
  * of that line is out: the available phase carries `notice: { code: 'app-line', line, app }`,
  * which the Bot team's pill words in the reader's language ("Plugins 3.191 wait for the app 3.191.
@@ -97,7 +97,7 @@ export function updatePresentation(update, { checking = false, failed = false, p
   return { ...legacy, app: legacyPresentation(update, { checking, failed, notice }), plugins: pluginsPresentation({ lane, fetching }) }
 }
 
-// What the deb's sidebar is told of plugins the lane holds for the app's line, or null: the reason,
+// What a `notify` copy's sidebar is told of plugins the lane holds for the app's line, or null: the reason,
 // the lane's line and the app's, never a sentence. Only where installing the release that is out
 // moves the plugins: the lane's line is after the app's (a lane for an older line, from a
 // prerelease or another channel, waits for nothing a package brings), and that release is on the
@@ -134,7 +134,7 @@ export function versionsAnswer({ app, dsh, plugins, mode, latest, reason, appUpd
   const listed = Object.entries(plugins ?? {})
     .map(([name, version]) => ({ name, version: versionText(version) }))
     .filter(plugin => plugin.version !== null)
-  return { app: versionText(app), dsh: versionText(dsh), plugins: listed, updates: mode === 'auto' || mode === 'notify',
+  return { app: versionText(app), dsh: versionText(dsh), plugins: listed, updates: ['auto', 'deb', 'notify'].includes(mode),
     ...(latest === undefined ? {} : { latest: Object.fromEntries(Object.entries(latest ?? {}).map(([name, version]) => [name, versionText(version)]).filter(([, version]) => version !== null)) }),
     ...(reason === undefined ? {} : { reason: reasonText(reason) }),
     ...(appUpdate === undefined ? {} : { appUpdate: { version: versionText(appUpdate?.version), latest: appUpdate?.latest === true } }),

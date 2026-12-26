@@ -2,7 +2,8 @@
 // beside it before a release takes it: electron-updater downloads the file the feed's `path`
 // names and refuses it unless its sha512 is the feed's, so a feed that names another file, or
 // another build of it, leaves every installed app without its update.
-// Usage: node scripts/check-feed.mjs dist/latest.yml
+// Usage: node scripts/check-feed.mjs dist/latest.yml [.AppImage .deb ...]: the endings named after
+// the feed must each be one of its files, so a kind of install cannot lose its update unseen.
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -28,9 +29,10 @@ const unquote = text => text.trim().replace(/^'(.*)'$/, '$1').replace(/^"(.*)"$/
 
 /**
  * The problems with the feed in `dir`: every file it lists must be there with its sha512
- * (base64) and size, and its `path` must be one of them with the same sha512. Empty when none.
+ * (base64) and size, its `path` must be one of them with the same sha512, and each ending in
+ * `required` (`.deb`) must be one of them. Empty when none.
  */
-export function feedProblems(text, dir) {
+export function feedProblems(text, dir, required = []) {
   const feed = parseFeed(text)
   const problems = []
   if (feed.files.length === 0) problems.push('the feed lists no files')
@@ -45,13 +47,16 @@ export function feedProblems(text, dir) {
   const main = feed.files.find(entry => entry.url === feed.path)
   if (!main) problems.push(`the feed's path ${feed.path} is not one of its files`)
   else if (feed.sha512 !== main.sha512) problems.push(`the feed's sha512 is not its path's (${feed.path})`)
+  for (const ending of required) {
+    if (!feed.files.some(entry => entry.url.endsWith(ending))) problems.push(`the feed lists no ${ending}`)
+  }
   return problems
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const feed = process.argv[2]
-  if (!feed) throw new Error('usage: node scripts/check-feed.mjs <latest.yml>')
-  const problems = feedProblems(readFileSync(feed, 'utf8'), dirname(feed))
+  const [feed, ...required] = process.argv.slice(2)
+  if (!feed) throw new Error('usage: node scripts/check-feed.mjs <latest.yml> [.ending ...]')
+  const problems = feedProblems(readFileSync(feed, 'utf8'), dirname(feed), required)
   for (const problem of problems) console.error(`::error ::${feed}: ${problem}`)
   if (problems.length > 0) process.exit(1)
   const { path } = parseFeed(readFileSync(feed, 'utf8'))

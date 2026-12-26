@@ -27,7 +27,12 @@ async function run(deps) {
     log(`force: ${phase}${code ? ` ${code}` : ''}`)
     return state
   }
-  const install = async () => { say('installing'); await deps.installApp() }
+  // Only a deb answers false: its package did not install (a cancelled password prompt, say). The
+  // conversations have not been stopped, so they go on.
+  const install = async () => {
+    say('installing')
+    if (await deps.installApp() === false) return say('failed', 'app-manual')
+  }
   try {
     say('stopping')
     if (deps.appReady()) return await install()
@@ -38,7 +43,7 @@ async function run(deps) {
     ])
     let code
     if (deps.appReady()) return await install()
-    if (deps.appMode() !== 'auto') code = 'app-manual'
+    if (!['auto', 'deb'].includes(deps.appMode())) code = 'app-manual'
     else if (['found', 'ready', 'busy'].includes(answer?.result)) {
       say('downloading')
       let ready = false

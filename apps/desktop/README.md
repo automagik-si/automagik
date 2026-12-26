@@ -82,7 +82,7 @@ On Linux, **Restart to update** reopens Automagik with its launch options (such 
 
 To check yourself, use **Automagik → Check for Updates…** on macOS, or right-click the top bar on Linux.
 
-The .deb version on Linux doesn't replace itself, because your package manager owns it. Instead the top bar says **Automagik X is out**, and **Download** opens the release page.
+The .deb version on Linux downloads the new version in the background too. **Restart to update** asks for your password once, installs the package and reopens Automagik; quitting installs nothing. If you cancel the password or the install fails, Automagik stays open and the notice opens the release page instead.
 
 A build follows its own channel: a stable release only moves to newer stable releases. `OMNI_DESKTOP_UPDATE_CHANNEL=prerelease` follows prereleases too, and `OMNI_DESKTOP_UPDATES=off` turns updates off. Each check is written to `logs/update.log` in the app's data folder.
 

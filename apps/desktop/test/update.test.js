@@ -79,7 +79,7 @@ test('only a packaged build updates itself: on macOS or Windows, or from an AppI
   assert.equal(updatesEnabled({ packaged: true, platform: 'darwin', env: { OMNI_DESKTOP_UPDATES: 'off' } }), false)
   assert.equal(updatesEnabled({ packaged: false, platform: 'darwin', env: {} }), false)
   assert.equal(updatesEnabled({ packaged: true, platform: 'linux', env: { APPIMAGE: '/home/u/Omni.AppImage' } }), true)
-  assert.equal(updatesEnabled({ packaged: true, platform: 'linux', env: {} }), false)
+  assert.equal(updatesEnabled({ packaged: true, platform: 'linux', env: {} }), true)
   assert.equal(updatesEnabled({ packaged: true, platform: 'win32', env: {} }), true)
   assert.equal(updatesEnabled({ packaged: true, platform: 'win32', env: { OMNI_DESKTOP_UPDATES: 'off' } }), false)
   assert.equal(updatesEnabled({ packaged: false, platform: 'win32', env: {} }), false)
@@ -455,8 +455,8 @@ test('a network that changed mid-check is retried within a minute, a few times, 
   assert.equal(later.pop().ms, QUICK_RETRY_MS)
 })
 
-test('a deb build only says a release is out: no feed, no download, and its page to open', async () => {
-  assert.equal(updateMode({ packaged: true, platform: 'linux', env: {} }), 'notify')
+test('a copy on the notice only says a release is out: no feed, no download, and its page to open', async () => {
+  assert.equal(updateMode({ packaged: true, platform: 'linux', env: {} }), 'deb')
   assert.equal(updateMode({ packaged: true, platform: 'linux', env: { APPIMAGE: '/x' } }), 'auto')
   assert.equal(updateMode({ packaged: true, platform: 'darwin', env: {} }), 'auto')
   assert.equal(updateMode({ packaged: true, platform: 'win32', env: {} }), 'auto')

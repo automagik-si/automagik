@@ -12,7 +12,7 @@ const appLineNotice = (...args) => {
   return laneModule.appLineNotice(...args)
 }
 
-// A copy installed from the deb (update.js updateMode 'notify') downloads nothing: it only says a
+// A deb whose update did not install (update.js mode 'notify') downloads nothing: it only says a
 // release is out. Automagik's lane is built against one app line, so while the app stays on an
 // older line its plugins wait too (lane.js laneDecision 'app-line'). The update log and the
 // sidebar both say so, instead of only "3.191.0 is out" every quarter hour.
@@ -155,7 +155,7 @@ test('the notice goes only where installing the release out moves the plugins: a
 test('the app gives the sidebar its update mode and the lane decision', () => {
   const present = main.slice(main.indexOf('const presentUpdate = () =>'), main.indexOf('function publishUpdate()'))
   assert.ok(present.length > 0)
-  assert.match(present, /\bmode: updateMode\(/)
+  assert.match(present, /\bmode: modeNow\(\)/)
   assert.match(present, /\bwaiting: /)
   assert.match(present, /laneDecisions/)
   assert.match(present, /\bappVersion: app\.getVersion\(\)/)

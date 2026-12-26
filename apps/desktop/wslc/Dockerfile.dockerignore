@@ -16,6 +16,7 @@
 !src/privacy.js
 !src/tar.js
 !src/update.js
+!src/deb-install.js
 !src/relaunch-args.js
 !src/deeplink.js
 !src/bot-views.js
