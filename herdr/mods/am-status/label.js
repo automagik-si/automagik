@@ -34,7 +34,9 @@ export function ago(at, now) {
  *   live check or install says checking/updating too, never "couldn't check": that run answers it;
  * - failed, offline, no sidebar answering, or a queued request whose run died before it answered
  *   (the tooltip says the run did not finish): "0.8.0 · couldn't check" (the reason in the tooltip;
- *   click: try again); updates off: the version alone, nothing to click.
+ *   click: try again); updates off: the version alone, nothing to click;
+ * - the last update did not load: "0.8.1 · update failed" while it is still installed, the version
+ *   alone once the one before is back (the tooltip says it, and says it again if it is offered again).
  * `version`: the installed VERSION file (null when unread); `request`: REQUEST_KEY's value.
  */
 export function statusLabel({ state = null, request = null, version = null, now = 0 } = {}) {
@@ -80,7 +82,8 @@ export function statusLabel({ state = null, request = null, version = null, now 
   if (s.kind === "update") {
     const latest = str(s.update?.version) ?? str(s.latest);
     if (latest && latest !== current) {
-      const why = str(s.applyError) ? `Not installed: ${s.applyError}. ` : "";
+      const again = obj(s.notLoaded)?.version === latest ? `${latest} did not load last time. ` : "";
+      const why = `${again}${str(s.applyError) ? `Not installed: ${s.applyError}. ` : ""}`;
       return { parts: [dim(`${current ?? "?"} → ${latest}`), dim(" · "), { text: "update", tone: "accent", click: "update" }],
         tooltip: `${why}Automagik Herdr ${latest} is out${checked}. Click update to install it.` };
     }
@@ -88,6 +91,16 @@ export function statusLabel({ state = null, request = null, version = null, now 
   if (s.kind === "retry") {
     return { parts: [dim(`${current ?? "Automagik Herdr"} · couldn't check`, "check")],
       tooltip: `Couldn't check for updates${checked}: ${str(s.why) ?? "no answer"}. Click to try again.` };
+  }
+  // A release that did not load: still installed when the one before it could not be put back, else gone again.
+  if (s.kind === "restore-failed") {
+    const why = str(s.restoreError)?.replace(/^could not restore:\s*/, "");
+    return { parts: [dim(`${current ?? "Automagik Herdr"} · update failed`, "check")],
+      tooltip: `${str(s.current) ?? current ?? "The new version"} did not load, and the version before it could not be put back${why ? `: ${why}` : ""}. Click to check again.` };
+  }
+  if (s.kind === "restored") {
+    return { parts: [dim(name, "check")],
+      tooltip: `${str(obj(s.restore)?.failedVersion) ?? "The update"} did not load, so ${current ?? "the version before it"} was put back. Click to check again.` };
   }
   if (s.kind === "installed" && str(s.from)) {
     return { parts: [dim(name, "check")], tooltip: `Updated from ${s.from}; Herdr reloaded its mods. If anything still looks old, quit and reopen Herdr. Click to check again.` };

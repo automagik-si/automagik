@@ -120,10 +120,11 @@ export function announce(check, get, set, notify) {
 
 /** The last check or install, and `busy` while one runs: `{ kind, current, latest, update, why,
  *  at, request, queued, applyError, from, auto, autoFailed, autoHeld, landed, announced, check, restore,
- *  restoreError, busy: { what, since, id, request?, to?, from?, auto? } | null }`. `queued`: the
+ *  restoreError, notLoaded, busy: { what, since, id, request?, to?, from?, auto? } | null }`. `queued`: the
  *  request that arrived while that run held the lock (`{ id, what, at }`), answered by its result when
- *  it finishes. auto: the setting as the last check read it (`{ on, skip, managed, why, at? }`); the
- *  rest: autoPlan and landing below. */
+ *  it finishes. auto: the setting as the last check read it (`{ on, skip, managed, why, at? }`);
+ *  notLoaded: a version that did not load here, kept across checks (checkPatch); the rest: autoPlan
+ *  and landing below. */
 export const STATE_KEY = "am.update.state";
 /** What am-status asks for: `{ id, what: "check" | "apply", at }`. */
 export const REQUEST_KEY = "am.update.request";
@@ -169,14 +170,33 @@ export function finish(get, set, id, patch) {
   set(STATE_KEY, { ...state, ...patch, busy: busy && busy.id !== id ? busy : null });
 }
 
+/**
+ * The version that did not load here, as `state` says it: `{ version, current, why }` (`current`: the
+ * version then installed, the same one when the version before could not be put back), or null.
+ */
+export function notLoadedOf(state) {
+  const s = objectOr(state, {});
+  const text = (v) => (typeof v === "string" && v !== "" ? v : null);
+  if (s.kind === "installed") return null;
+  const n = s.kind === "restore-failed" ? { version: s.current, current: s.current, why: s.restoreError }
+    : s.kind === "restored" ? { version: s.restore?.failedVersion, current: s.current } : objectOr(s.notLoaded, {});
+  return text(n.version) && text(n.current) ? { version: n.version, current: n.current, why: text(n.why) } : null;
+}
+
 /** A check's answer as STATE_KEY fields: readCheck's kind (and update or why), plus the installed
- *  and latest versions update.mjs reported, when it did. */
-export function checkPatch(result, now) {
+ *  and latest versions update.mjs reported, when it did. A version that did not load (`state`, the
+ *  state before) stays known as `notLoaded` until another one is installed or, once it was put back,
+ *  offered; while it is still installed, finding nothing newer is "restore-failed", never "current". */
+export function checkPatch(result, now, state = null) {
   const check = readCheck(result);
   const answer = answerOf(result?.stdout) ?? {};
   const version = (v) => (typeof v === "string" && v !== "" ? v : null);
-  return { kind: check.kind, update: check.update ?? null, why: check.why ?? null, current: version(answer.current),
-    latest: version(answer.latest), at: now, applyError: null, ...(autoOf(answer.auto) ? { auto: autoOf(answer.auto) } : {}) };
+  const current = version(answer.current), failed = notLoadedOf(state), here = failed?.version === failed?.current;
+  const stands = failed && (current ?? failed.current) === failed.current && (here || (check.update?.version ?? failed.version) === failed.version);
+  return { kind: check.kind, update: check.update ?? null, why: check.why ?? null, current,
+    latest: version(answer.latest), at: now, applyError: null, ...(autoOf(answer.auto) ? { auto: autoOf(answer.auto) } : {}),
+    ...(failed || state?.notLoaded ? { notLoaded: stands ? failed : null } : {}),
+    ...(stands && here && check.kind === "current" ? { kind: "restore-failed", current: failed.current, restoreError: failed.why } : {}) };
 }
 
 /** update.mjs's autoStatus answer, checked, or null (an older update.mjs gives none). */
@@ -212,13 +232,14 @@ export const heldFrom = (text, version) => heldRecordFrom(text, version)?.held ?
  * release.js RESTORE_FILE's note for `version`: `{ restore }` after a bad pack was put back,
  * `{ error }` when it could not be, or null when the note is not this build's or is too old (a
  * Herdr restarted long after the restore says nothing). The restored build reads it at load, since
- * the build that asked for the update is usually reloaded away before its answer arrives.
+ * the build that asked for the update is usually reloaded away before its answer arrives. `after`:
+ * only a note written later than this (the state's last answer), when given.
  */
-export function restoreFrom(text, version, now) {
+export function restoreFrom(text, version, now, after = null) {
   let file = null;
   try { file = JSON.parse(text); } catch { return null; }
   if (!file || typeof file !== "object" || file.version !== version || typeof file.at !== "number") return null;
-  if (now - file.at >= LANDING_MS || file.at - now > 5_000) return null;
+  if (now - file.at >= LANDING_MS || file.at - now > 5_000 || (typeof after === "number" && file.at <= after)) return null;
   if (typeof file.error === "string" && file.error !== "") return { error: file.error };
   if (typeof file.failedVersion !== "string" || file.failedVersion === "") return null;
   const failed = Array.isArray(file.failed) ? file.failed.filter((m) => typeof m === "string" && m !== "") : [];
@@ -246,6 +267,18 @@ export function checkFrom(text, version, now) {
 }
 
 /**
+ * How an install that swapped the pack ended, as STATE_KEY fields: "restored" (`restore`), "restore-failed"
+ * (`restoreError`), else "installed". applyPatch writes it from update.mjs's answer, and the build
+ * Herdr reloaded before that answer came (updater.js arrive) from the note update.mjs left.
+ */
+export function installResult({ from, current, restore = null, restoreError = null, check = null, restartBots = false, heldMods = [], warnings = [] }, now) {
+  const fields = { from: from ?? null, current, latest: current, update: null, why: null, applyError: null, at: now, check: check ?? null };
+  if (restore) return { kind: "restored", ...fields, restore };
+  if (restoreError !== null) return { kind: "restore-failed", ...fields, restoreError };
+  return { kind: "installed", ...fields, restartBots, heldMods, warnings };
+}
+
+/**
  * An install's answer (`node update.mjs apply`) as STATE_KEY fields over the `state` before it:
  * `{ kind: "installed", from, current, latest }` when a release went in; `{ kind: "restored" }`
  * when herdr-app check found a mod that does not load and update.mjs put the kept set back (the
@@ -257,31 +290,26 @@ export function applyPatch(result, state, now) {
   const answer = answerOf(result?.stdout);
   const version = answer?.installed?.version;
   const restored = answer?.installed?.restored;
+  const ended = { from: answer?.current ?? state?.current, check: answer?.installed?.check };
   if (typeof version === "string" && restored && typeof restored.version === "string") {
-    return { kind: "restored", from: answer.current ?? state.current ?? null, current: restored.version,
-      latest: restored.version, update: null, why: null, applyError: null, at: now,
-      restore: { ...restored, failedVersion: restored.failedVersion ?? version }, check: answer.installed.check ?? null };
+    return installResult({ ...ended, current: restored.version, restore: { ...restored, failedVersion: restored.failedVersion ?? version } }, now);
   }
   if (typeof version === "string" && typeof answer?.installed?.restoreError === "string") {
-    return { kind: "restore-failed", from: answer.current ?? state.current ?? null, current: version, latest: version,
-      update: null, why: null, applyError: null, at: now, restoreError: answer.installed.restoreError,
-      check: answer.installed.check ?? null };
+    return installResult({ ...ended, current: version, restoreError: answer.installed.restoreError }, now);
   }
   if (result?.code === 0 && typeof version === "string") {
-    return { kind: "installed", from: answer.current ?? state.current ?? null, current: version, latest: version, update: null,
-      why: null, applyError: null, at: now, restartBots: Array.isArray(answer.notice) && answer.notice.length > 0,
-      heldMods: heldOf(answer.installed.held), check: answer.installed.check ?? null,
-      warnings: warningsOf(answer.installed.notes) };
+    return installResult({ ...ended, current: version, restartBots: Array.isArray(answer.notice) && answer.notice.length > 0,
+      heldMods: heldOf(answer.installed.held), warnings: warningsOf(answer.installed.notes) }, now);
   }
   // An install on its own that update.mjs held back (the setting, a rollback's skip, another run):
   // nothing happened and nothing is wrong; the check's answer stands.
   if (result?.code === 0 && typeof answer?.held === "string") return { autoHeld: answer.held, at: now };
   if (result?.code === 0 && answer?.refused) {
     // The latest moved on after the confirm: offer the new one, nothing installed.
-    return { ...checkPatch(result, now), refused: answer.refused,
+    return { ...checkPatch(result, now, state), refused: answer.refused,
       applyError: `${answer.refused.latest} is out now, not ${answer.refused.expected}: confirm again` };
   }
-  if (result?.code === 0 && answer && !answer.error && answer.installed === null) return checkPatch(result, now);
+  if (result?.code === 0 && answer && !answer.error && answer.installed === null) return checkPatch(result, now, state);
   const why = typeof answer?.error === "string" ? answer.error : result ? `exit ${result.code}` : "node not found";
   return { applyError: why, at: now };
 }

@@ -79,6 +79,33 @@ export function withColor(colors, id, value) {
   return { ...(colors ?? {}), [id]: String(value).trim() };
 }
 
+// The older sidebar's colours map, and the values of it already taken into COLORS_KEY.
+export const OLD_COLORS_KEY = "am.space.colors";
+export const TAKEN_COLORS_KEY = "am.sidebar.colors-taken";
+
+/**
+ * The older sidebar's colours (`old`) taken into the ones drawn (`now`): all of them on the first run
+ * (`taken` unset), later only one that changed since it was taken, so a colour chosen here stays and
+ * one chosen after going back a version comes over. That sidebar also gives every space it draws a
+ * palette colour of its own: one for a space it had none for never replaces the colour here. Damaged
+ * values are left out. `{ colors, taken, changed }`: the two maps, and whether either is to be saved.
+ */
+export function takeOldColors(now, old, taken) {
+  const map = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const colors = Object.fromEntries(Object.entries(map(now)).filter(([, c]) => typeof c === "string" && c !== ""));
+  const first = taken === null || taken === undefined, damaged = !first && map(taken) !== taken;
+  const seen = { ...map(taken) };
+  let changed = first || damaged || Object.keys(colors).length !== Object.keys(map(now)).length;
+  for (const [id, c] of Object.entries(map(old))) {
+    if (typeof c !== "string" || colorError(c) || (seen[id] === c && colors[id])) continue;
+    const newer = id in seen ? typeof seen[id] === "string" : !damaged && !COLORS.includes(c);
+    if (first || newer || !colors[id]) colors[id] = c;
+    seen[id] = c;
+    changed = true;
+  }
+  return { colors, taken: seen, changed };
+}
+
 // The kept image a change leaves behind, to delete: only one of ours, under space-icons/.
 function leftover(old, next) {
   const ours = typeof old?.file === "string" && old.file.startsWith("space-icons/") && !old.file.split("/").includes("..");

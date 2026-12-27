@@ -33,7 +33,7 @@ import * as model from "./sideModel.js";
 import * as names from "./sideNames.js";
 import * as opening from "./sideOpen.js";
 import { KEY as UNREAD, marks, settled } from "./sideUnread.js";
-import { KEY as OLD_ICONS } from "./spaceIconModel.js";
+import { COLORS_KEY, KEY as OLD_ICONS, OLD_COLORS_KEY, TAKEN_COLORS_KEY, takeOldColors } from "./spaceIconModel.js";
 
 /** The advisory text of the last accepted update, shared across sidebar copies until dismissed. */
 export const UPDATE_ADVISORIES = "am.sidebar.update-advisories";
@@ -202,19 +202,19 @@ export class SideView {
 
   // Every space has a color: its own, the one the pack's older sidebar gave it, else the least used.
   colorsOf(spaces) {
-    const had = shared("space.colors") ?? {}, old = shared("am.space.colors") ?? {};
-    const missing = spaces.filter((w) => !had[w.id] && w.name !== "~");
-    if (!missing.length) return had;
-    const next = { ...had };
+    const { colors: next, taken, changed } = takeOldColors(shared(COLORS_KEY), shared(OLD_COLORS_KEY), shared(TAKEN_COLORS_KEY));
+    const missing = spaces.filter((w) => !next[w.id] && w.name !== "~");
+    if (!missing.length && !changed) return next;
     const uses = new Map(PALETTE.map(([key]) => [key, 0]));
     const count = (c) => { if (uses.has(c)) uses.set(c, uses.get(c) + 1); };
     Object.values(next).forEach(count);
     for (const w of missing) {
-      const c = old[w.id] ?? PALETTE.reduce((best, [key]) => (uses.get(key) < uses.get(best) ? key : best), DEFAULT_COLOR);
+      const c = PALETTE.reduce((best, [key]) => (uses.get(key) < uses.get(best) ? key : best), DEFAULT_COLOR);
       next[w.id] = c;
       count(c);
     }
-    setShared("space.colors", next);
+    setShared(COLORS_KEY, next);
+    if (changed) setShared(TAKEN_COLORS_KEY, taken);
     return next;
   }
 

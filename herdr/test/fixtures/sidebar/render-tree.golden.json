@@ -1,6 +1,6 @@
 {
  "recorded owner fixture": {
-  "sha256": "da0ec949dd80ee7f7b641c3d147e84e86094893361f1fc162e13feec5be98961",
+  "sha256": "33e223b4025181e558efa1528874b7d7a8cc1cd0d52a594808dcb4724f31f896",
   "ids": [
    "spaces-head",
    "folder-new",
@@ -305,7 +305,7 @@
   ]
  },
  "recorded owner fixture, a bot's helper focused": {
-  "sha256": "39c849891aa648a7b561a8d3691970411b3aebdfa3be87fa29d2786b5168fafb",
+  "sha256": "e418cc585cd7d35be96ac036a59f13a2f972fa36f079e6d2d9d61e8d70654ab1",
   "ids": [
    "spaces-head",
    "folder-new",
@@ -610,7 +610,7 @@
   ]
  },
  "synthetic n=1, a sub-agent focused": {
-  "sha256": "5f85f759286f58810c959fcbdea206528994c4c1dece355b2006539588fbc7f7",
+  "sha256": "896e18b4d3945c96ed0f0f5e55657a67a6c5995ab21c420c358e935387260563",
   "ids": [
    "spaces-head",
    "folder-new",
@@ -722,7 +722,7 @@
   ]
  },
  "synthetic n=4, a bot's helper focused": {
-  "sha256": "9886aac78f0d24f444127fd304eb1479db88071a21e93a406f837f93363e4e4b",
+  "sha256": "1c79a7facb063b047273ef27c266a7f21aae1fd96c02dcddde24751bf98a10f8",
   "ids": [
    "spaces-head",
    "folder-new",
@@ -1058,7 +1058,7 @@
   ]
  },
  "synthetic n=4, a member bot focused": {
-  "sha256": "656522a4b7be9a51fbd4e4db9e941d54ae85a11a91669694cea0f01f7142b3ba",
+  "sha256": "6d6871018dd8d538bb5596e99643b155952ffe85d19957ae2063e7013c95b756",
   "ids": [
    "spaces-head",
    "folder-new",
@@ -1394,7 +1394,7 @@
   ]
  },
  "synthetic n=6, an agent focused": {
-  "sha256": "b0c5a25dccbbab6a0daef0cc104d4f56aff56cad7c0646f0a1db0fc613b84ec6",
+  "sha256": "d877507e062b3e27a828b95ba3bf43072bc98a3d53b0c5c62f081be4bd2e5d4d",
   "ids": [
    "spaces-head",
    "folder-new",

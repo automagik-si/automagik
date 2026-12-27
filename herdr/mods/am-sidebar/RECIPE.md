@@ -123,8 +123,10 @@ One scrolling column, `chrome` background, 13 px text.
   listed, paste one.
 - **Folders, colors and icons** are kept in Herdr's shared values, the keys herdr-powertools' sidebar
   uses too: `space.folders`, `space.folders.parents`, `space.folders.styles`, `space.colors`,
-  `space.icons`; imported pictures in `<app home>/data/am-sidebar/icons/`. A space with neither falls
-  back to the older dialog's `am.space.colors` and `am.sidebar.icons`.
+  `space.icons`; imported pictures in `<app home>/data/am-sidebar/icons/`. A space with no icon falls
+  back to the older dialog's `am.sidebar.icons`. The older sidebar's `am.space.colors` is only read:
+  its colors win on the first run, and later only where one changed there since
+  (`am.sidebar.colors-taken` remembers the ones already taken).
 - **Older Herdr**: what Herdr 0.1.13 lacks is read through `sideHost.js` and never imported by name
   (`test/floor-imports.test.mjs`), so the sidebar still loads there.
 - **Paste** is Herdr's own (`terminal.paste`, `terminal.paste_image`): the sidebar binds no
