@@ -8,12 +8,14 @@
 
 import { AUTO_FILE, CHECK_FILE, HELD_FILE, RESTORE_FILE, formatAuto, mergeAuto } from "./release.js";
 import {
-  FIRST_CHECK_MS, LANDING_WAIT_MS, REQUEST_KEY, RELOAD_GRACE_MS, RETRY_MS, SHOWN_KEY, STATE_KEY, announce, applyNotice, applyPatch, heldRecordFrom,
+  FIRST_CHECK_MS, LANDING_MS, LANDING_WAIT_MS, REQUEST_KEY, RELOAD_GRACE_MS, RETRY_MS, SHOWN_KEY, STATE_KEY, announce, applyNotice, applyPatch, heldRecordFrom,
   applyRefusal, autoFailedNotice, autoFailure, autoPlan, busyOf, checkFrom, checkPatch, claim, coolingDown, finish, heldFrom, heldNotice, installResult, landedNotice,
   landing, landingAnswer, nextCheckIn, noReloadNotice, requestAnswer, requestDue, restoreFrom, restoredNotice, restoreFailedNotice, runCheck,
   seenRequest, shownFrom, stateFrom,
 } from "./updateCheck.js";
 
+/** How often a loaded build looks for a note update.mjs writes after the reload, for LANDING_MS. */
+const WATCH_MS = 10_000;
 const landingIdOf = (state) => state.busy?.id ?? state.landed?.id;
 
 export class Updater {
@@ -34,6 +36,7 @@ export class Updater {
     this.checkFile = `${appHome}/automagik-herdr/${CHECK_FILE}`;
     this.version = `${appHome}/mods/am-sidebar/VERSION`;
     this.node = null;
+    this.loaded = now();
     // A request saved before this load that something already has (an answer, or the run in
     // flight) is its own; one still waiting is answered here, not dropped as someone else's.
     this.seen = seenRequest(get(REQUEST_KEY), get(STATE_KEY));
@@ -49,8 +52,15 @@ export class Updater {
   /** At load: the first check after FIRST_CHECK_MS, and the notice for an install that just landed. */
   start() {
     this.after(FIRST_CHECK_MS, () => this.check());
-    this.spawn(() => this.arrive());
+    this.spawn(async () => { await this.arrive(); await this.watch(); });
   }
+
+  // The VERSION on disk, or null, and what a note of update.mjs (`read`) says of it, whatever its age.
+  async installed() { try { return (await this.readText(this.version))?.trim() || null; } catch { return null; } }
+  async noteOf(installed, file = this.restoreFile, read = restoreFrom) {
+    try { return installed && read(await this.readText(file), installed); } catch { return null; }
+  }
+  async disk() { const installed = await this.installed(); return { installed, note: await this.noteOf(installed) }; }
 
   // One look through `node update.mjs check`, one notice per new version, then the next look
   // scheduled by what it found (`scheduled`; a look the status bar asked for schedules nothing).
@@ -64,22 +74,26 @@ export class Updater {
       return;
     }
     this.spawn(async () => {
-      let patch = { kind: "retry", why: "the check did not run", at: this.now() };
+      let patch = { kind: "retry", why: "the check did not run", at: this.now() }, again = null;
       try {
         const sleep = (ms) => new Promise((done) => this.after(ms, done));
         const { node, result } = await runCheck(this.exec, this.script, this.node, { mods: this.mods, sleep });
         if (node) this.node = node;
-        patch = checkPatch(result, this.now(), this.state());
+        const disk = await this.disk();
+        patch = checkPatch(result, this.now(), disk);
+        // The version on disk offered again: its install record could not be written. Not an offer to
+        // show, but it still goes in on its own as before, unless it did not load.
+        if (!patch.update && !disk.note?.restoreError) again = checkPatch(result, this.now()).update;
       } catch {}
       // The switch flipped while this check ran: its answer is older than the switch.
       const before = this.state();
       if (patch.auto && typeof before.auto?.at === "number" && before.auto.at >= started) patch.auto = before.auto;
       try { finish(this.get, this.set, id, { ...patch, ...requestAnswer(before, request), autoHeld: null }); } catch {}
-      const plan = autoPlan(this.state(), this.now());
+      const plan = autoPlan({ ...this.state(), ...(again ? { kind: "update", update: again } : {}) }, this.now());
       if (plan?.apply && this.apply(null, plan.apply, { auto: true })) {
         // Announced by the install's own notice; SHOWN_KEY keeps a later check quiet about it.
         this.set(SHOWN_KEY, plan.apply);
-      } else if (plan?.hold) {
+      } else if (plan?.hold && patch.update) {
         this.patch({ autoHeld: plan.hold });
         const note = shownFrom(this.get(SHOWN_KEY)) === patch.update.version ? null : heldNotice(plan, patch.update);
         if (note) { this.set(SHOWN_KEY, patch.update.version); try { this.notify(note); } catch {} }
@@ -107,13 +121,14 @@ export class Updater {
         const { node, result } = await runCheck(this.exec, this.script, this.node,
           { mods: this.mods, command: "apply", extra: ["--expect", to, ...(auto ? ["--auto"] : []), "--landing-id", id] });
         if (node) this.node = node;
-        patch = applyPatch(result, before, this.now());
+        patch = applyPatch(result, before, this.now(), await this.disk());
       } catch (e) { patch = { applyError: String(e?.message ?? e), at: this.now() }; }
       if (patch.kind === "restored" || patch.kind === "restore-failed") {
         // The bad release did not load and update.mjs put the kept set back (or could not). One
         // notice, from this build if it is still here; `announced` keeps the reloaded build quiet.
         const before = this.state();
-        this.recordRestore(id, patch, requestAnswer(before, request));
+        try { finish(this.get, this.set, id, { ...patch, ...requestAnswer(before, request), autoFailed: null, landed: null, autoHeld: null, announced: patch.current }); } catch {}
+        try { this.set(SHOWN_KEY, patch.kind === "restored" ? patch.restore?.failedVersion ?? patch.current : patch.current); } catch {}
         // The restored build may have read update.mjs's note and said it already.
         if (before.announced !== patch.current) {
           const note = patch.kind === "restored" ? restoredNotice(patch.restore) : restoreFailedNotice(patch.restoreError, patch.current);
@@ -152,12 +167,6 @@ export class Updater {
     return true;
   }
 
-  // A release that did not load, put back (or not): its result, and its version not said as new again.
-  recordRestore(id, patch, answer) {
-    try { finish(this.get, this.set, id, { ...patch, ...answer, autoFailed: null, landed: null, autoHeld: null, announced: patch.current }); } catch {}
-    try { this.set(SHOWN_KEY, patch.restore?.failedVersion ?? patch.current); } catch {}
-  }
-
   unreloaded(id, version, held = [], check = null, warnings = []) {
     const { announced, landed, busy } = this.state();
     if (announced === version) return;
@@ -181,36 +190,58 @@ export class Updater {
     return { held, warnings: [...new Set([...(step.warnings ?? []), ...notes])] };
   }
 
+  // What `note` (restoreFrom's or checkFrom's) says about the installed `version`, recorded as the install
+  // itself would have. `id`: the claim it ends; without one the last answer keeps its time. A note
+  // recorded before, or an offer of another version made since, stands.
+  record(id, note, version, more) {
+    const state = this.state(), offer = state.kind === "update" ? state.update?.version : null;
+    const stands = state.noted === note.at || (offer && offer !== version && offer !== note.restore?.failedVersion);
+    finish(this.get, this.set, id, { ...(stands ? {} : { ...installResult({ from: state.current, current: version, ...note }, this.now()),
+      ...(id ? {} : { at: state.at ?? null }) }), noted: note.at, ...more });
+  }
+
+  // For as long as an install can take after a load: a note arrive() did not get to (written after
+  // the reload, too old for a notice, or about a version announced before) is recorded, silently.
+  async watch(waited = 0) {
+    const installed = await this.installed(), before = this.state();
+    // arrive() ends the install it waits for.
+    const note = before.busy?.what === "apply" && landing(before, installed, this.now()) ? null
+      : await this.noteOf(installed) ?? await this.noteOf(installed, this.checkFile, checkFrom);
+    const state = this.state(), busy = state.busy;
+    // An install newer than this load or this note is another one.
+    if (note && note.at !== state.noted && !(busy?.what === "apply" && busy.since >= Math.min(this.loaded, note.at))) {
+      const { id, answer } = landingAnswer(busy, state, note.restore?.failedVersion ?? installed);
+      this.record(id, note, installed, answer);
+    }
+    if (waited < LANDING_MS) this.after(WATCH_MS, () => this.spawn(() => this.watch(waited + WATCH_MS)));
+  }
+
   // At load: when this build is the release an install just put in, say so once. The old build
   // records whether bots need a restart; wait for that up to LANDING_WAIT_MS, then announce anyway
   // (the old build may have stopped with the reload) and free its claim.
   async arrive(waited = 0) {
     const started = landingIdOf(this.state());
-    let version = null;
-    try { version = (await this.readText(this.version))?.trim() || null; } catch { return; }
+    const version = await this.installed();
     const state = this.state();
-    if (typeof version !== "string") return;
-    // Announced before (the version an earlier update put in): only a restore back to it is still to
-    // be recorded, and nothing is said again.
-    const said = state.announced === version;
+    if (typeof version !== "string" || state.announced === version) return;
 
     if (landingIdOf(state) !== started) return;
     const landingState = () => {
       const current = this.state();
-      return (said ? current.at === state.at : current.announced !== version) && landingIdOf(current) === started ? current : null;
+      return current.announced !== version && landingIdOf(current) === started ? current : null;
     };
     // The update's own build is usually reloaded away before its answer arrives: update.mjs leaves
     // this note for the restored build, which says the one notice instead (and never repeats it).
     let note = null;
-    try { note = restoreFrom(await this.readText(this.restoreFile), version, this.now(), said ? state.at : null); } catch {}
+    try { note = restoreFrom(await this.readText(this.restoreFile), version, this.now()); } catch {}
     const afterRestore = landingState();
-    if (!afterRestore || (said && !note)) return;
+    if (!afterRestore) return;
     if (note) {
       // Free the apply claim for this landing and answer its latest click.
       const { id, answer } = landingAnswer(state.busy, this.state(), note.restore?.failedVersion ?? version);
-      this.recordRestore(id, installResult({ from: state.current, current: version, restore: note.restore, restoreError: note.error }, this.now()), answer);
-      if (said) return;
-      try { this.notify(note.error ? restoreFailedNotice(note.error, version) : restoredNotice(note.restore)); } catch {}
+      this.record(id, note, version, { announced: version, ...answer });
+      try { this.set(SHOWN_KEY, note.restoreError ? version : note.restore.failedVersion); } catch {}
+      try { this.notify(note.restoreError ? restoreFailedNotice(note.restoreError, version) : restoredNotice(note.restore)); } catch {}
       this.presentAdvisories(note.restore?.notes);
       return;
     }
@@ -233,11 +264,10 @@ export class Updater {
       if (unchecked && step) step.warnings = record.warnings;
       if (unchecked) {
         const { id, answer } = landingAnswer(state.busy, this.state(), version);
-        const { held } = record, check = { failed: [], checked: false, unavailable: unchecked.unavailable };
-        finish(this.get, this.set, id, { ...installResult({ from: unchecked.from, current: version, check, heldMods: held, warnings: step?.warnings }, this.now()),
-          announced: version, ...answer });
+        const { held } = record;
+        this.record(id, { ...unchecked, heldMods: held, warnings: step?.warnings }, version, { announced: version, ...answer });
         try { this.set(SHOWN_KEY, version); } catch {}
-        try { this.notify(landedNotice(version, unchecked.from, false, held, check, step?.warnings)); } catch {}
+        try { this.notify(landedNotice(version, unchecked.from, false, held, unchecked.check, step?.warnings)); } catch {}
         this.presentAdvisories(step?.warnings);
         return;
       }

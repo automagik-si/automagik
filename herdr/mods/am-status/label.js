@@ -82,7 +82,7 @@ export function statusLabel({ state = null, request = null, version = null, now 
   if (s.kind === "update") {
     const latest = str(s.update?.version) ?? str(s.latest);
     if (latest && latest !== current) {
-      const again = obj(s.notLoaded)?.version === latest ? `${latest} did not load last time. ` : "";
+      const again = s.update?.notLoaded ? `${latest} did not load last time. ` : "";
       const why = `${again}${str(s.applyError) ? `Not installed: ${s.applyError}. ` : ""}`;
       return { parts: [dim(`${current ?? "?"} → ${latest}`), dim(" · "), { text: "update", tone: "accent", click: "update" }],
         tooltip: `${why}Automagik Herdr ${latest} is out${checked}. Click update to install it.` };
@@ -106,7 +106,7 @@ export function statusLabel({ state = null, request = null, version = null, now 
     return { parts: [dim(name, "check")], tooltip: `Updated from ${s.from}; Herdr reloaded its mods. If anything still looks old, quit and reopen Herdr. Click to check again.` };
   }
   if (s.kind === "current" || s.kind === "update" || s.kind === "installed") {
-    return { parts: [dim(name, "check")], tooltip: `Up to date${checked}. Click to check now.` };
+    return { parts: [dim(name, "check")], tooltip: running ? "Installed; its mods are still being checked." : `Up to date${checked}. Click to check now.` };
   }
   return { parts: [dim(name, "check")], tooltip: "Not checked yet. Click to check now." };
 }

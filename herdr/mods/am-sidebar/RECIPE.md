@@ -125,8 +125,10 @@ One scrolling column, `chrome` background, 13 px text.
   uses too: `space.folders`, `space.folders.parents`, `space.folders.styles`, `space.colors`,
   `space.icons`; imported pictures in `<app home>/data/am-sidebar/icons/`. A space with no icon falls
   back to the older dialog's `am.sidebar.icons`. The older sidebar's `am.space.colors` is only read:
-  its colors win on the first run, and later only where one changed there since
-  (`am.sidebar.colors-taken` remembers the ones already taken).
+  its colors win on the first run, and later where one is new or changed there
+  (`am.sidebar.colors-taken` remembers, per space, the color last seen there and the one given here).
+  After going back a version, a palette swatch picked there does not replace a color chosen in this
+  sidebar, because the older one hands out the same swatches by itself; a hex or `transparent` does.
 - **Older Herdr**: what Herdr 0.1.13 lacks is read through `sideHost.js` and never imported by name
   (`test/floor-imports.test.mjs`), so the sidebar still loads there.
 - **Paste** is Herdr's own (`terminal.paste`, `terminal.paste_image`): the sidebar binds no
@@ -183,7 +185,7 @@ Herdr API: `spaces`, `machines`, `panes`, `agents`, `terminals`, `focused`, `run
   after it is copied to `<app home>/layouts/`).
 - **State**: shared `am.sidebar.icons` (space id → `{kind: "emoji", char}` or
   `{kind: "image", file}`; an older bare path reads as an image), `am.sidebar.projects`, `am.sidebar.update-shown`,
-  `am.sidebar.theme-selected`, `am.space.colors` (space id → palette name, hex or `transparent`), `am.sidebar.collapsed`, `bots.defined` (whether this
+  `am.sidebar.theme-selected`, `space.colors` (space id → palette name, hex or `transparent`), `am.sidebar.collapsed`, `bots.defined` (whether this
   computer or an answering linked machine has a bot, for the footer's Bots popup); before the rename they had their old names
   (`migrate.js` SHARED_RENAMES lists each), copied to `am.*` once on load and left in place for one
   release (`migrate.js` SHARED_RENAMES). Outside the mod folder,

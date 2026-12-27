@@ -114,9 +114,10 @@ const SKIPPED = Symbol("agy read skipped");
 const PETS = "am-sidebar-pets";
 // The last bot discovery (bots.js discoverySnapshot), in the mod's localStorage: drawn at
 // startup until the first discovery answers.
-/** The sidebar's shared keys from before the rename: the old names migrate.js SHARED_RENAMES maps to these. */
+/** The sidebar's shared keys from before the rename: the old names migrate.js SHARED_RENAMES maps to these.
+ *  Not "am.space.colors": the sidebar keeps "space.colors" itself again and only reads that one. */
 const SHARED_NEW = ["am.sidebar.icons", "am.sidebar.projects", "am.sidebar.update-shown", "am.sidebar.theme-selected",
-  "am.space.colors", "am.sidebar.collapsed"];
+  "am.sidebar.collapsed"];
 const SHARED_OLD = Object.keys(SHARED_RENAMES).filter((old) => SHARED_NEW.includes(SHARED_RENAMES[old]));
 // This mod opened as one of its own popups or dialogs (props.side).
 const SIDES = { menu: Menu, name: Naming, appearance: Appearance };

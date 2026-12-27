@@ -44,7 +44,7 @@ export function updateView({ state = null, request = null, version = null, now =
   if (s.kind === "off") return { ...say(name, "Update checks are off on this computer."), auto: null };
   const latest = s.kind === "update" ? str(obj(s.update).version) ?? str(s.latest) : null;
   if (latest && latest !== current) {
-    const again = obj(s.notLoaded).version === latest ? `${latest} did not load last time. ` : "";
+    const again = obj(s.update).notLoaded ? `${latest} did not load last time. ` : "";
     return s.applyError
       ? say("Automagik update failed", `${again}${latest} was not installed: ${s.applyError}`, { what: "apply", label: "Try again", to: latest })
       : say(`Automagik ${latest} is ready`, `${again}You have ${current ?? "an unknown version"}. It is kept, so you can go back.`,

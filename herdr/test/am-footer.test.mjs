@@ -431,11 +431,11 @@ test("compact: the dot and the sidebar's menu row read one state the same way", 
   }
   // After a check too: a release that did not load stays failed while it is installed, and one put back may be offered again.
   const { checkPatch } = await import("../mods/am-sidebar/updateCheck.js");
-  const after = (state, latest) => checkPatch({ code: 0, stdout: JSON.stringify({ current: state.current, latest,
-    update: latest === state.current ? null : { version: latest, page: "https://example.invalid/r" } }) }, 1, state);
-  const broken = after({ kind: "restore-failed", current: "3.2.0", restoreError: "EACCES" }, "3.2.0");
+  const after = (installed, latest, note) => checkPatch({ code: 0, stdout: JSON.stringify({ current: installed, latest,
+    update: latest === installed ? null : { version: latest, page: "https://example.invalid/r" } }) }, 1, { installed, note });
+  const broken = after("3.2.0", "3.2.0", { restoreError: "EACCES", at: 1 });
   assert.deepEqual([updateMark(broken), automagikRow(broken).label], ["failed", "Automagik update failed"]);
-  const back = after({ kind: "restored", current: "3.1.0", restore: { failedVersion: "3.2.0" } }, "3.2.0");
+  const back = after("3.1.0", "3.2.0", { restore: { failedVersion: "3.2.0" }, at: 1 });
   assert.deepEqual([updateMark(back), automagikRow(back).label], ["update", "Update Automagik to 3.2.0"]);
 });
 

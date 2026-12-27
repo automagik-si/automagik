@@ -21,7 +21,7 @@
 // every running bot and its helpers show without opening a fold, one stopped bot is behind
 // "1 stopped bot", and two agents that are a bot's helpers (t220, t221) are drawn under it only.
 // The agent order drops helpers with no pane, which agent.next can't show.
-// Re-recorded for the older sidebar's colors (takeOldColors): the first render also writes the empty
+// Re-recorded for the older sidebar's colors (takeOldColors): the first render also writes the
 // shared "am.sidebar.colors-taken"; without that key and its one write, every case's --full output
 // equals 1102e49f's.
 import { test } from "node:test";

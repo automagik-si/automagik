@@ -120,11 +120,11 @@ export function announce(check, get, set, notify) {
 
 /** The last check or install, and `busy` while one runs: `{ kind, current, latest, update, why,
  *  at, request, queued, applyError, from, auto, autoFailed, autoHeld, landed, announced, check, restore,
- *  restoreError, notLoaded, busy: { what, since, id, request?, to?, from?, auto? } | null }`. `queued`: the
+ *  restoreError, noted, busy: { what, since, id, request?, to?, from?, auto? } | null }`. `queued`: the
  *  request that arrived while that run held the lock (`{ id, what, at }`), answered by its result when
  *  it finishes. auto: the setting as the last check read it (`{ on, skip, managed, why, at? }`);
- *  notLoaded: a version that did not load here, kept across checks (checkPatch); the rest: autoPlan
- *  and landing below. */
+ *  noted: when the note this answer comes from was written (updater.js record); the rest: autoPlan and
+ *  landing below. */
 export const STATE_KEY = "am.update.state";
 /** What am-status asks for: `{ id, what: "check" | "apply", at }`. */
 export const REQUEST_KEY = "am.update.request";
@@ -170,33 +170,22 @@ export function finish(get, set, id, patch) {
   set(STATE_KEY, { ...state, ...patch, busy: busy && busy.id !== id ? busy : null });
 }
 
-/**
- * The version that did not load here, as `state` says it: `{ version, current, why }` (`current`: the
- * version then installed, the same one when the version before could not be put back), or null.
- */
-export function notLoadedOf(state) {
-  const s = objectOr(state, {});
-  const text = (v) => (typeof v === "string" && v !== "" ? v : null);
-  if (s.kind === "installed") return null;
-  const n = s.kind === "restore-failed" ? { version: s.current, current: s.current, why: s.restoreError }
-    : s.kind === "restored" ? { version: s.restore?.failedVersion, current: s.current } : objectOr(s.notLoaded, {});
-  return text(n.version) && text(n.current) ? { version: n.version, current: n.current, why: text(n.why) } : null;
-}
-
 /** A check's answer as STATE_KEY fields: readCheck's kind (and update or why), plus the installed
- *  and latest versions update.mjs reported, when it did. A version that did not load (`state`, the
- *  state before) stays known as `notLoaded` until another one is installed or, once it was put back,
- *  offered; while it is still installed, finding nothing newer is "restore-failed", never "current". */
-export function checkPatch(result, now, state = null) {
+ *  and latest versions. `installed`: the VERSION on disk, which the install record update.mjs reports
+ *  can lag behind; `note`: restoreFrom's note about it. An offer of the version on disk is none, one
+ *  of the version last put back says so (`update.notLoaded`), and nothing newer over a version that
+ *  did not load is "restore-failed", never "current". */
+export function checkPatch(result, now, { installed = null, note = null } = {}) {
   const check = readCheck(result);
   const answer = answerOf(result?.stdout) ?? {};
   const version = (v) => (typeof v === "string" && v !== "" ? v : null);
-  const current = version(answer.current), failed = notLoadedOf(state), here = failed?.version === failed?.current;
-  const stands = failed && (current ?? failed.current) === failed.current && (here || (check.update?.version ?? failed.version) === failed.version);
-  return { kind: check.kind, update: check.update ?? null, why: check.why ?? null, current,
+  const offer = check.update && check.update.version !== installed ? check.update : null;
+  const update = offer && offer.version === note?.restore?.failedVersion ? { ...offer, notLoaded: true } : offer;
+  const kind = check.kind === "update" && !offer ? "current" : check.kind;
+  return { kind, update, why: check.why ?? null, current: installed ?? version(answer.current),
     latest: version(answer.latest), at: now, applyError: null, ...(autoOf(answer.auto) ? { auto: autoOf(answer.auto) } : {}),
-    ...(failed || state?.notLoaded ? { notLoaded: stands ? failed : null } : {}),
-    ...(stands && here && check.kind === "current" ? { kind: "restore-failed", current: failed.current, restoreError: failed.why } : {}) };
+    ...(note ? { noted: note.at } : {}),
+    ...(kind === "current" && note?.restoreError ? { kind: "restore-failed", restoreError: note.restoreError } : {}) };
 }
 
 /** update.mjs's autoStatus answer, checked, or null (an older update.mjs gives none). */
@@ -229,47 +218,47 @@ export function heldRecordFrom(text, version) {
 export const heldFrom = (text, version) => heldRecordFrom(text, version)?.held ?? [];
 
 /**
- * release.js RESTORE_FILE's note for `version`: `{ restore }` after a bad pack was put back,
- * `{ error }` when it could not be, or null when the note is not this build's or is too old (a
- * Herdr restarted long after the restore says nothing). The restored build reads it at load, since
- * the build that asked for the update is usually reloaded away before its answer arrives. `after`:
- * only a note written later than this (the state's last answer), when given.
+ * release.js RESTORE_FILE's note for `version`: `{ restore, at }` after a bad pack was put back,
+ * `{ restoreError, at }` when it could not be, or null when the note is not about this version. The
+ * restored build reads it at load, since the build that asked for the update is usually reloaded
+ * away before its answer arrives. It holds until the next update clears it; `now`, given for a
+ * notice, leaves out one that is too old (a Herdr restarted long after the restore says nothing).
  */
-export function restoreFrom(text, version, now, after = null) {
+export function restoreFrom(text, version, now = null) {
   let file = null;
   try { file = JSON.parse(text); } catch { return null; }
   if (!file || typeof file !== "object" || file.version !== version || typeof file.at !== "number") return null;
-  if (now - file.at >= LANDING_MS || file.at - now > 5_000 || (typeof after === "number" && file.at <= after)) return null;
-  if (typeof file.error === "string" && file.error !== "") return { error: file.error };
+  if (now !== null && (now - file.at >= LANDING_MS || file.at - now > 5_000)) return null;
+  if (typeof file.error === "string" && file.error !== "") return { restoreError: file.error, at: file.at };
   if (typeof file.failedVersion !== "string" || file.failedVersion === "") return null;
   const failed = Array.isArray(file.failed) ? file.failed.filter((m) => typeof m === "string" && m !== "") : [];
   const mod = typeof file.mod === "string" && file.mod !== "" ? file.mod : failed[0] ?? null;
   const unavailable = typeof file.unavailable === "string" && file.unavailable !== "" ? file.unavailable : null;
   const warnings = warningsOf(file.warnings);
   const notes = warningsOf(file.notes);
-  return { restore: { version, failedVersion: file.failedVersion, mod,
+  return { at: file.at, restore: { version, failedVersion: file.failedVersion, mod,
     failed: failed.length > 0 ? failed : (mod ? [mod] : []), checked: true, ...(file.prevRemoved === true ? { prevRemoved: true } : {}),
     ...(warnings.length > 0 ? { warnings } : {}), ...(notes.length > 0 ? { notes } : {}), ...(unavailable ? { unavailable } : {}) } };
 }
 
 /**
- * release.js CHECK_FILE's note for `version`: `{ from, unavailable }` when herdr-app could not
+ * release.js CHECK_FILE's note for `version`: `{ from, check, at }` (`now` as in restoreFrom) when herdr-app could not
  * judge the update just installed (it was kept), else null: another release's note, a stale one,
  * or none. The new build reads it at load, since the build that ran the update is usually gone.
  */
-export function checkFrom(text, version, now) {
+export function checkFrom(text, version, now = null) {
   let file = null;
   try { file = JSON.parse(text); } catch { return null; }
   if (!file || typeof file !== "object" || file.version !== version || typeof file.at !== "number") return null;
-  if (now - file.at >= LANDING_MS || file.at - now > 5_000) return null;
+  if (now !== null && (now - file.at >= LANDING_MS || file.at - now > 5_000)) return null;
   if (typeof file.unavailable !== "string" || file.unavailable === "") return null;
-  return { from: typeof file.from === "string" && file.from !== "" ? file.from : null, unavailable: file.unavailable };
+  return { from: typeof file.from === "string" && file.from !== "" ? file.from : null, check: { failed: [], checked: false, unavailable: file.unavailable }, at: file.at };
 }
 
 /**
  * How an install that swapped the pack ended, as STATE_KEY fields: "restored" (`restore`), "restore-failed"
  * (`restoreError`), else "installed". applyPatch writes it from update.mjs's answer, and the build
- * Herdr reloaded before that answer came (updater.js arrive) from the note update.mjs left.
+ * Herdr reloaded before that answer came (updater.js record) from the note update.mjs left.
  */
 export function installResult({ from, current, restore = null, restoreError = null, check = null, restartBots = false, heldMods = [], warnings = [] }, now) {
   const fields = { from: from ?? null, current, latest: current, update: null, why: null, applyError: null, at: now, check: check ?? null };
@@ -286,7 +275,7 @@ export function installResult({ from, current, restore = null, restoreError = nu
  * the check's own answer when there was nothing to install; else the state as it was with
  * `applyError` (why it failed), so the bar still offers the update.
  */
-export function applyPatch(result, state, now) {
+export function applyPatch(result, state, now, disk = {}) {
   const answer = answerOf(result?.stdout);
   const version = answer?.installed?.version;
   const restored = answer?.installed?.restored;
@@ -306,10 +295,10 @@ export function applyPatch(result, state, now) {
   if (result?.code === 0 && typeof answer?.held === "string") return { autoHeld: answer.held, at: now };
   if (result?.code === 0 && answer?.refused) {
     // The latest moved on after the confirm: offer the new one, nothing installed.
-    return { ...checkPatch(result, now, state), refused: answer.refused,
+    return { ...checkPatch(result, now, disk), refused: answer.refused,
       applyError: `${answer.refused.latest} is out now, not ${answer.refused.expected}: confirm again` };
   }
-  if (result?.code === 0 && answer && !answer.error && answer.installed === null) return checkPatch(result, now, state);
+  if (result?.code === 0 && answer && !answer.error && answer.installed === null) return checkPatch(result, now, disk);
   const why = typeof answer?.error === "string" ? answer.error : result ? `exit ${result.code}` : "node not found";
   return { applyError: why, at: now };
 }

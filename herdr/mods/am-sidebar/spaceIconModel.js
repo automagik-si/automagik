@@ -79,31 +79,32 @@ export function withColor(colors, id, value) {
   return { ...(colors ?? {}), [id]: String(value).trim() };
 }
 
-// The older sidebar's colours map, and the values of it already taken into COLORS_KEY.
+// The older sidebar's colours map, only read here, and what this one remembers of each space:
+// `own`, the colour it gave the space itself or last took over, and `old`, the older one's last seen.
 export const OLD_COLORS_KEY = "am.space.colors";
 export const TAKEN_COLORS_KEY = "am.sidebar.colors-taken";
 
 /**
- * The older sidebar's colours (`old`) taken into the ones drawn (`now`): all of them on the first run
- * (`taken` unset), later only one that changed since it was taken, so a colour chosen here stays and
- * one chosen after going back a version comes over. That sidebar also gives every space it draws a
- * palette colour of its own: one for a space it had none for never replaces the colour here. Damaged
- * values are left out. `{ colors, taken, changed }`: the two maps, and whether either is to be saved.
+ * The older sidebar's colours (`old`) taken into the ones drawn (`now`): all on the first run (`taken`
+ * unset), later one that is new or changed since last seen. Over a colour chosen here (not the `own`
+ * one) only a hex or "transparent" goes: the older sidebar hands out palette colours by itself. With
+ * nothing usable remembered for a space, its colour here counts as chosen and the older one as seen.
+ * `{ colors, taken }`: the two maps as they are now, without damaged values.
  */
 export function takeOldColors(now, old, taken) {
   const map = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const valid = (c) => typeof c === "string" && !colorError(c);
   const colors = Object.fromEntries(Object.entries(map(now)).filter(([, c]) => typeof c === "string" && c !== ""));
-  const first = taken === null || taken === undefined, damaged = !first && map(taken) !== taken;
-  const seen = { ...map(taken) };
-  let changed = first || damaged || Object.keys(colors).length !== Object.keys(map(now)).length;
-  for (const [id, c] of Object.entries(map(old))) {
-    if (typeof c !== "string" || colorError(c) || (seen[id] === c && colors[id])) continue;
-    const newer = id in seen ? typeof seen[id] === "string" : !damaged && !COLORS.includes(c);
-    if (first || newer || !colors[id]) colors[id] = c;
-    seen[id] = c;
-    changed = true;
+  const first = taken === null || taken === undefined, next = {};
+  for (const id of new Set([...Object.keys(map(taken)), ...Object.keys(colors), ...Object.keys(map(old))])) {
+    const { own, old: last } = map(map(taken)[id]), c = valid(map(old)[id]) ? map(old)[id] : null;
+    const known = [own, last].every((v) => v === null || valid(v));
+    const moved = first || (known && c !== last), chosen = !first && own !== colors[id];
+    const take = c && (!colors[id] || (moved && (!chosen || !COLORS.includes(c))));
+    if (take) colors[id] = c;
+    next[id] = { own: take || first ? colors[id] ?? null : known ? own : null, old: c ?? (known ? last : null) };
   }
-  return { colors, taken: seen, changed };
+  return { colors, taken: next };
 }
 
 // The kept image a change leaves behind, to delete: only one of ours, under space-icons/.
