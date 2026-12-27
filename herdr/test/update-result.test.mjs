@@ -11,6 +11,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { keys, pointerBytes, signatureOf } from "./pointer.mjs";
 import "./sidebar-tree.mjs";
 
 const stubs = { herdr: "./footer-herdr.mjs", "gpui-base": "./gpui-stub.mjs", "gpui-kit": "./gpui-stub.mjs" };
@@ -19,7 +20,7 @@ registerHooks({ resolve: (s, c, next) => (stubs[s] && c.parentURL?.includes("/mo
 const { Updater } = await import("../mods/am-sidebar/updater.js");
 const { LANDING_WAIT_MS, REQUEST_KEY, STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
 const { CHECK_FILE, HELD_FILE, RESTORE_FILE } = await import("../mods/am-sidebar/release.js");
-const { applyUpdate, repairInstall } = await import("../mods/am-sidebar/update.mjs");
+const { applyUpdate, checkForUpdate, repairInstall } = await import("../mods/am-sidebar/update.mjs");
 const { updateView } = await import("../mods/am-sidebar/sideUpdate.js");
 const { automagikRow } = await import("../mods/am-sidebar/paneActions.js");
 const { updateMark } = await import("../mods/am-footer/main.js");
@@ -34,7 +35,8 @@ const OFFLINE = { code: 1, stdout: '{"error":"offline"}\n', stderr: "" };
 const file = (name) => `${HOME}/automagik-herdr/${name}`;
 
 /** A Herdr at OLD that a check just offered BAD. `record`: the install record's version when it is
- *  not VERSION's; `offline`: the next check fails; `gate`: a promise the next check waits for. */
+ *  not VERSION's; `offline`: the next check fails; `gate`: a promise the next check waits for;
+ *  `answer`: what every check says, instead of the one made up from these. */
 function herdr(more = {}) {
   const h = { shared: new Map(), files: new Map(), notes: [], timers: [], now: NOW, checks: 0, latest: BAD, record: null, applies: [] };
   h.shared.set(STATE_KEY, { kind: "update", current: OLD, latest: BAD, update: release(BAD), at: NOW - 60_000, busy: null, ...more });
@@ -48,6 +50,7 @@ function herdr(more = {}) {
     h.checks += 1;
     if (h.gate) await h.gate;
     if (h.offline) { h.offline = false; return OFFLINE; }
+    if (h.answer) return reply(h.answer);
     const current = h.record ?? h.version();
     return reply({ current, latest: h.latest, update: h.latest === current ? null : release(h.latest), disabled: false, ...(h.auto ? { auto: h.auto } : {}) });
   };
@@ -347,8 +350,9 @@ test("while an install is being checked, the bar never says up to date", async (
 const UPDATE = fileURLToPath(new URL("../mods/am-sidebar/update.mjs", import.meta.url));
 const MODS = ["am-sidebar", "am-tabs"], FAILED = { version: BAD, error: WHY };
 /** A real app home with BAD installed and `note` on disk, BAD's tarball, and a stand-in herdr-app
- *  that passes every folder that is there unless `bad` (a shell line) says otherwise. */
-async function realHome(t, { note = FAILED, bad = "" } = {}) {
+ *  that passes every folder that is there unless `bad` (a shell line) says otherwise. `own`: mods of the
+ *  person's there before the pack, which its install leaves alone. */
+async function realHome(t, { note = FAILED, bad = "", own = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), "repair-home-")), bin = join(root, "bin"), tree = join(root, "tree"), mods = join(root, "home", "mods");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   for (const dir of [bin, mods, ...MODS.map((m) => join(tree, m))]) mkdirSync(dir, { recursive: true });
@@ -358,6 +362,7 @@ async function realHome(t, { note = FAILED, bad = "" } = {}) {
   writeFileSync(join(tree, "am-sidebar", "update.mjs"), "// the pack's updater\n");
   const tgzPath = join(root, `automagik-herdr-pack-${BAD}.tgz`), herdrApp = join(bin, "herdr-app");
   execFileSync("tar", ["czf", tgzPath, "-C", tree, ...MODS], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  for (const m of own) { mkdirSync(join(mods, m)); writeFileSync(join(mods, m, "main.js"), "// my own\n"); }
   await applyUpdate({ tgzPath, version: BAD, modsDir: mods });
   writeFileSync(herdrApp, `#!/bin/sh\n${bad}\n[ -d "$2" ]\n`);
   chmodSync(herdrApp, 0o755);
@@ -366,14 +371,16 @@ async function realHome(t, { note = FAILED, bad = "" } = {}) {
   if (note) write(RESTORE_FILE, note);
   write(CHECK_FILE, LANDED.unchecked.note);
   const read = (name) => (existsSync(state(name)) ? readFileSync(state(name), "utf8") : null);
-  return { mods, bin, tgzPath, herdrApp, read, repair: (more = {}) => repairInstall({ tgzPath, version: BAD, modsDir: mods, herdrApp, ...more }),
+  /** install.sh's other path, as it runs it: BAD put in with --setup. */
+  const setup = (...flags) => spawnSync(process.execPath, [UPDATE, "install", "--from", tgzPath, "--version", BAD, "--mods", mods, "--setup", ...flags],
+    { encoding: "utf8", env: { ...process.env, HOME: root, PATH: `${bin}:/usr/bin:/bin` } });
+  return { mods, bin, tgzPath, herdrApp, state, read, setup, repair: (more = {}) => repairInstall({ tgzPath, version: BAD, modsDir: mods, herdrApp, ...more }),
     off: (m) => { const dir = join(root, "home", "mods-disabled"); mkdirSync(dir, { recursive: true }); renameSync(join(mods, m), join(dir, m)); },
-    /** install.sh's other path: BAD put in again on a home whose pack was uninstalled. */
+    /** BAD put in again on a home whose pack was uninstalled. */
     install: () => {
       for (const m of MODS) rmSync(join(mods, m), { recursive: true });
       rmSync(state("installed-by-install.sh"));
-      return spawnSync(process.execPath, [UPDATE, "install", "--from", tgzPath, "--version", BAD, "--mods", mods, "--setup"],
-        { encoding: "utf8", env: { ...process.env, HOME: root, PATH: `${bin}:/usr/bin:/bin` } });
+      return setup();
     } };
 }
 /** A sidebar that said BAD failed, once the state folder's note is what the real home now holds. */
@@ -383,6 +390,18 @@ async function sidebarOver(r) {
   const note = r.read(RESTORE_FILE);
   if (note) h.files.set(file(RESTORE_FILE), note);
   await h.reload();
+  return h;
+}
+/** A sidebar that knows of no failure, after its first check: update.mjs's own answer about the real home. */
+async function checkedOver(r) {
+  const h = herdr({ kind: "current", current: BAD, update: null }), pointer = pointerBytes(BAD);
+  h.put(readFileSync(join(r.mods, "am-sidebar", "VERSION"), "utf8").trim());
+  const note = r.read(RESTORE_FILE);
+  if (note) h.files.set(file(RESTORE_FILE), note);
+  h.answer = await checkForUpdate({ modsDir: r.mods, env: {}, keys, fetch: async (url) => new Response(String(url).endsWith(".sig") ? signatureOf(pointer) : pointer) });
+  assert.deepEqual([h.answer.current, h.answer.latest, h.answer.update], [BAD, BAD, null]);
+  await h.reload();
+  await h.nextCheck();
   return h;
 }
 function current(h, when) {
@@ -422,9 +441,30 @@ test("the same version installed again after an uninstall retires its failure to
   assert.equal(good.read(RESTORE_FILE), null);
   assert.ok(good.read(CHECK_FILE));
   const bad = await realHome(t, { bad: 'case "$2" in */am-tabs) exit 1;; esac' });
+  const was = bad.read(RESTORE_FILE);
   assert.equal(bad.install().status, 3);
-  broken(await sidebarOver(bad), "a mod still fails");
+  assert.equal(bad.read(RESTORE_FILE), was);
+  broken(await checkedOver(bad), "a mod still fails");
 });
+
+// The mods to check come from the ownership record. When it could not be written it still lists the
+// install before this one: am-tabs, the person's own then and the pack's now, is not among them.
+for (const [name, unwritable, status, checks] of [
+  ["could not be written: only a part of the pack was checked", true, 4, ["passed: am-sidebar"]],
+  ["was written: every mod was checked, and one fails", false, 3, ["passed: am-sidebar", "FAILED: am-tabs"]],
+]) {
+  test(`an install over the same version leaves the note when its record ${name}`, async (t) => {
+    const r = await realHome(t, { own: ["am-tabs"], bad: 'case "$2" in */am-tabs) exit 1;; esac' }), was = r.read(RESTORE_FILE);
+    assert.match(r.read("installed-by-install.sh"), /^mods=am-sidebar$/m);
+    if (unwritable) mkdirSync(r.state("installed-by-install.sh.tmp")); // the record's write fails on it
+    const ran = r.setup("--adopt"), { installed } = JSON.parse(ran.stdout);
+    assert.deepEqual([ran.status, installed.recorded, installed.mods], [status, !unwritable, MODS]);
+    assert.equal(readFileSync(join(r.mods, "am-tabs", "main.js"), "utf8"), "// am-tabs\n", "the pack's is in place");
+    assert.deepEqual([...ran.stderr.matchAll(/check ((?:passed|FAILED): [a-z-]+)/g)].map((m) => m[1]), checks);
+    assert.equal(r.read(RESTORE_FILE), was);
+    broken(await checkedOver(r), "after a real check");
+  });
+}
 
 const STAYS = {
   "herdr-app is not there": { repair: (r) => r.repair({ herdrApp: join(r.bin, "nothing") }) },

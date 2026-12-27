@@ -164,6 +164,7 @@ function clearNotes(modsDir, names = [RESTORE_FILE, CHECK_FILE]) {
  * After install.sh put `version` in, or checked it, again: the note that it did not load goes once
  * every mod `herdr-app check` had to load passed (`checks`: checkMods' answer). A mod switched off is
  * not loaded and has no folder in mods/, so toCheck leaves it out and it does not count as unchecked.
+ * Not after an install whose record was not written: `checks` then went by the list before it.
  */
 function retireFailure(modsDir, version, { failed, checked }) {
   if (!checked || failed.length) return;
@@ -2048,7 +2049,7 @@ async function main(argv) {
     installed.migration = migrateRefs({ modsDir, log, warnings: installed.warnings, heldLayout: installed.layout === "held" });
     heldAfterMigration(modsDir, installed, log);
     installed.hooks = moveHooks({ modsDir, log, warnings: installed.warnings, window: host.window, crossed: crossed(), warnLedgers: false });
-    retireFailure(modsDir, opts.version, checks);
+    if (installed.recorded) retireFailure(modsDir, opts.version, checks);
     notice(installed.hooks?.hooks);
     done();
     if (failed.length && !process.exitCode) process.exitCode = 3;
