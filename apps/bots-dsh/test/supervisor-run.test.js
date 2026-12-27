@@ -1129,6 +1129,9 @@ test('recovery restores a revision-1 team lost before the trial roster RPC', asy
 test('a trial whose lane dependency changes rolls back even when its page answers', async t => {
   const f = fixture(t, { mode: 'trial-lane-dependency-edit' })
   fakeTransport(f)
+  // Both windows need room: a slow first one fails as 'plugins' before the page is asked, and the
+  // page itself is asked in the second.
+  f.healthTimeout = 3500
   f.env.SUPERVISOR_RECORD_HEALTH = '1'
   f.env.SUPERVISOR_EXPECT_ROLLBACK = '1'
   const running = driver(t, f)
