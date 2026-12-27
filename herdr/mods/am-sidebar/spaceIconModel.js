@@ -87,7 +87,8 @@ export const TAKEN_COLORS_KEY = "am.sidebar.colors-taken";
 /**
  * The older sidebar's colours (`old`) taken into the ones drawn (`now`): all on the first run (`taken`
  * unset), later one that is new or changed since last seen. Over a colour chosen here (not the `own`
- * one) only a hex or "transparent" goes: the older sidebar hands out palette colours by itself. With
+ * one, or any hex or "transparent", which no sidebar hands out) only a hex or "transparent" goes: the
+ * older sidebar hands out palette colours by itself. With
  * nothing usable remembered for a space, its colour here counts as chosen and the older one as seen.
  * `{ colors, taken }`: the two maps as they are now, without damaged values.
  */
@@ -99,7 +100,7 @@ export function takeOldColors(now, old, taken) {
   for (const id of new Set([...Object.keys(map(taken)), ...Object.keys(colors), ...Object.keys(map(old))])) {
     const { own, old: last } = map(map(taken)[id]), c = valid(map(old)[id]) ? map(old)[id] : null;
     const known = [own, last].every((v) => v === null || valid(v));
-    const moved = first || (known && c !== last), chosen = !first && own !== colors[id];
+    const moved = first || (known && c !== last), chosen = !first && (own !== colors[id] || !COLORS.includes(colors[id]));
     const take = c && (!colors[id] || (moved && (!chosen || !COLORS.includes(c))));
     if (take) colors[id] = c;
     next[id] = { own: take || first ? colors[id] ?? null : known ? own : null, old: c ?? (known ? last : null) };

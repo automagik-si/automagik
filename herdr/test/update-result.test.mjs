@@ -5,7 +5,12 @@
 // fake clock, files and update.mjs. Under sidebar-tree.mjs's stubs.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import "./sidebar-tree.mjs";
 
 const stubs = { herdr: "./footer-herdr.mjs", "gpui-base": "./gpui-stub.mjs", "gpui-kit": "./gpui-stub.mjs" };
@@ -14,6 +19,7 @@ registerHooks({ resolve: (s, c, next) => (stubs[s] && c.parentURL?.includes("/mo
 const { Updater } = await import("../mods/am-sidebar/updater.js");
 const { LANDING_WAIT_MS, REQUEST_KEY, STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
 const { CHECK_FILE, HELD_FILE, RESTORE_FILE } = await import("../mods/am-sidebar/release.js");
+const { applyUpdate, repairInstall } = await import("../mods/am-sidebar/update.mjs");
 const { updateView } = await import("../mods/am-sidebar/sideUpdate.js");
 const { automagikRow } = await import("../mods/am-sidebar/paneActions.js");
 const { updateMark } = await import("../mods/am-footer/main.js");
@@ -337,3 +343,104 @@ test("while an install is being checked, the bar never says up to date", async (
   assert.doesNotMatch(said(h).tip, /Up to date/);
   assert.equal(said(h).step.title, "Updating Automagik…");
 });
+
+const UPDATE = fileURLToPath(new URL("../mods/am-sidebar/update.mjs", import.meta.url));
+const MODS = ["am-sidebar", "am-tabs"], FAILED = { version: BAD, error: WHY };
+/** A real app home with BAD installed and `note` on disk, BAD's tarball, and a stand-in herdr-app
+ *  that passes every folder that is there unless `bad` (a shell line) says otherwise. */
+async function realHome(t, { note = FAILED, bad = "" } = {}) {
+  const root = mkdtempSync(join(tmpdir(), "repair-home-")), bin = join(root, "bin"), tree = join(root, "tree"), mods = join(root, "home", "mods");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const dir of [bin, mods, ...MODS.map((m) => join(tree, m))]) mkdirSync(dir, { recursive: true });
+  for (const m of MODS) { writeFileSync(join(tree, m, "main.js"), `// ${m}\n`); writeFileSync(join(tree, m, "mod.json"), '{ "place": "none" }\n'); }
+  writeFileSync(join(tree, "am-sidebar", "VERSION"), `${BAD}\n`);
+  writeFileSync(join(tree, "am-sidebar", "release.js"), `export const PACK_MODS = ${JSON.stringify(MODS)};\n`);
+  writeFileSync(join(tree, "am-sidebar", "update.mjs"), "// the pack's updater\n");
+  const tgzPath = join(root, `automagik-herdr-pack-${BAD}.tgz`), herdrApp = join(bin, "herdr-app");
+  execFileSync("tar", ["czf", tgzPath, "-C", tree, ...MODS], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  await applyUpdate({ tgzPath, version: BAD, modsDir: mods });
+  writeFileSync(herdrApp, `#!/bin/sh\n${bad}\n[ -d "$2" ]\n`);
+  chmodSync(herdrApp, 0o755);
+  const state = (name) => join(root, "home", "automagik-herdr", name);
+  const write = (name, body) => writeFileSync(state(name), JSON.stringify({ ...body, at: NOW - 60_000 }));
+  if (note) write(RESTORE_FILE, note);
+  write(CHECK_FILE, LANDED.unchecked.note);
+  const read = (name) => (existsSync(state(name)) ? readFileSync(state(name), "utf8") : null);
+  return { mods, bin, tgzPath, herdrApp, read, repair: (more = {}) => repairInstall({ tgzPath, version: BAD, modsDir: mods, herdrApp, ...more }),
+    off: (m) => { const dir = join(root, "home", "mods-disabled"); mkdirSync(dir, { recursive: true }); renameSync(join(mods, m), join(dir, m)); },
+    /** install.sh's other path: BAD put in again on a home whose pack was uninstalled. */
+    install: () => {
+      for (const m of MODS) rmSync(join(mods, m), { recursive: true });
+      rmSync(state("installed-by-install.sh"));
+      return spawnSync(process.execPath, [UPDATE, "install", "--from", tgzPath, "--version", BAD, "--mods", mods, "--setup"],
+        { encoding: "utf8", env: { ...process.env, HOME: root, PATH: `${bin}:/usr/bin:/bin` } });
+    } };
+}
+/** A sidebar that said BAD failed, once the state folder's note is what the real home now holds. */
+async function sidebarOver(r) {
+  const h = herdr({ current: BAD, latest: BAD, update: null, kind: "restore-failed", restoreError: WHY, noted: NOW - 60_000 });
+  h.put(BAD);
+  const note = r.read(RESTORE_FILE);
+  if (note) h.files.set(file(RESTORE_FILE), note);
+  await h.reload();
+  return h;
+}
+function current(h, when) {
+  const { step, dot, row, tip } = said(h);
+  assert.deepEqual([step.detail, dot, row], ["Up to date.", null, `Automagik ${BAD}`], when);
+  assert.match(tip, /^Up to date/, when);
+}
+
+test("a repair of the installed version that every mod passes retires its failure, for every reader", async (t) => {
+  const r = await realHome(t);
+  const { checked, checkFailed } = await r.repair();
+  assert.deepEqual([checked, checkFailed, r.read(RESTORE_FILE)], [true, [], null]);
+  assert.ok(r.read(CHECK_FILE), "the unchecked note is not the repair's");
+  await holds(await sidebarOver(r), (h, when) => { if (when !== "after another reload") current(h, when); });
+});
+
+test("a mod switched off is not one the repair has to check", async (t) => {
+  const r = await realHome(t);
+  r.off("am-tabs");
+  await r.repair();
+  assert.equal(r.read(RESTORE_FILE), null);
+});
+
+test("a repair with no note, or one it cannot read, goes through as before", async (t) => {
+  const r = await realHome(t, { note: null }), path = join(r.mods, "..", "automagik-herdr", RESTORE_FILE);
+  assert.deepEqual((await r.repair()).checkFailed, []);
+  for (const body of ["{ cut", "null"]) {
+    writeFileSync(path, body);
+    assert.deepEqual((await r.repair()).checkFailed, []);
+    assert.equal(r.read(RESTORE_FILE), body);
+  }
+});
+
+test("the same version installed again after an uninstall retires its failure too, once every mod passes", async (t) => {
+  const good = await realHome(t);
+  assert.equal(good.install().status, 0);
+  assert.equal(good.read(RESTORE_FILE), null);
+  assert.ok(good.read(CHECK_FILE));
+  const bad = await realHome(t, { bad: 'case "$2" in */am-tabs) exit 1;; esac' });
+  assert.equal(bad.install().status, 3);
+  broken(await sidebarOver(bad), "a mod still fails");
+});
+
+const STAYS = {
+  "herdr-app is not there": { repair: (r) => r.repair({ herdrApp: join(r.bin, "nothing") }) },
+  "a check could not run": { bad: 'case "$2" in */am-tabs) exit 127;; esac' },
+  "one mod fails": { bad: 'case "$2" in */am-tabs) exit 1;; esac' },
+  "nothing was checked": { repair: (r) => { for (const m of MODS) r.off(m); return r.repair(); } },
+  "the repair threw": { repair: (r) => { writeFileSync(join(r.mods, "..", "keys.json"), "{ invalid"); return assert.rejects(r.repair(), /keys\.json is unreadable/); } },
+  "the note is about another release": { note: { version: NEXT, error: WHY } },
+  "the note is about a version put back": { note: { ...LANDED.restored.note, version: BAD, failedVersion: NEXT } },
+};
+for (const [name, { note = FAILED, bad, repair = (r) => r.repair() }] of Object.entries(STAYS)) {
+  test(`a repair leaves the note when ${name}`, async (t) => {
+    const r = await realHome(t, { note, bad });
+    const was = r.read(RESTORE_FILE);
+    await repair(r);
+    assert.equal(r.read(RESTORE_FILE), was);
+    if (note === FAILED) await holds(await sidebarOver(r), broken);
+  });
+}

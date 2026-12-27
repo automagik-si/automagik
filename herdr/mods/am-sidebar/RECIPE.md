@@ -128,7 +128,8 @@ One scrolling column, `chrome` background, 13 px text.
   its colors win on the first run, and later where one is new or changed there
   (`am.sidebar.colors-taken` remembers, per space, the color last seen there and the one given here).
   After going back a version, a palette swatch picked there does not replace a color chosen in this
-  sidebar, because the older one hands out the same swatches by itself; a hex or `transparent` does.
+  sidebar, nor any hex or `transparent`, because the older one hands out the same swatches by itself;
+  a hex or `transparent` picked there does.
 - **Older Herdr**: what Herdr 0.1.13 lacks is read through `sideHost.js` and never imported by name
   (`test/floor-imports.test.mjs`), so the sidebar still loads there.
 - **Paste** is Herdr's own (`terminal.paste`, `terminal.paste_image`): the sidebar binds no

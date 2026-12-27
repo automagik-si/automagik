@@ -155,6 +155,50 @@ test("a color the older sidebar hands out again after a space was away never rep
   assert.equal(h.load().s1, "#0055aa");
 });
 
+// A hex or transparent here is always a person's choice, whatever is remembered as this sidebar's own.
+const HISTORIES = {
+  "a v0.2 home whose older key lacks the space": (color) => {
+    const h = home({ [NOW]: { s1: color }, [OLD]: { s2: "ansi4" } });
+    h.load();
+    return h;
+  },
+  "a v0.2 home, the space away and back": (color) => {
+    const h = home({ [NOW]: { s1: color } });
+    h.load();
+    h.back();
+    h.back(["s2"]);
+    return h;
+  },
+  "a second trip back, the space away": (color) => {
+    const h = home();
+    h.load();
+    h.choose("s1", color);
+    h.load();
+    h.back();
+    h.load();
+    h.back(["s2"]);
+    return h;
+  },
+};
+for (const [name, history] of Object.entries(HISTORIES)) {
+  test(`a swatch the older sidebar hands out never replaces a hex or transparent: ${name}`, () => {
+    for (const color of ["#0055aa", "transparent"]) {
+      const h = history(color);
+      assert.ok(PALETTE.includes(h.back().s1), "handed out");
+      assert.equal(h.load().s1, color);
+      for (const picked of ["#abcdef", "transparent", "#123456"].filter((c) => c !== color)) {
+        h.back();
+        h.older("s1", picked);
+        assert.equal(h.load().s1, picked, "one picked there still wins");
+      }
+    }
+  });
+}
+
+test("on the first run a palette color of the older sidebar wins over a hex here", () => {
+  assert.equal(home({ [NOW]: { s1: "#0055aa" }, [OLD]: { s1: "ansi4" } }).load().s1, "ansi4");
+});
+
 test("a damaged stored value is passed over, never thrown on, and never costs a chosen color", () => {
   for (const damaged of ["x", 5, true, [], [1], { s1: 5, s2: null }, { s1: { a: 1 }, s2: "not a color" }]) {
     const said = JSON.stringify(damaged);
