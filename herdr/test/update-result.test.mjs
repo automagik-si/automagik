@@ -20,7 +20,7 @@ registerHooks({ resolve: (s, c, next) => (stubs[s] && c.parentURL?.includes("/mo
 const { Updater } = await import("../mods/am-sidebar/updater.js");
 const { LANDING_WAIT_MS, REQUEST_KEY, STATE_KEY } = await import("../mods/am-sidebar/updateCheck.js");
 const { CHECK_FILE, HELD_FILE, RESTORE_FILE } = await import("../mods/am-sidebar/release.js");
-const { applyUpdate, checkForUpdate, repairInstall } = await import("../mods/am-sidebar/update.mjs");
+const { applyUpdate, checkForUpdate, installUpdate, repairInstall } = await import("../mods/am-sidebar/update.mjs");
 const { updateView } = await import("../mods/am-sidebar/sideUpdate.js");
 const { automagikRow } = await import("../mods/am-sidebar/paneActions.js");
 const { updateMark } = await import("../mods/am-footer/main.js");
@@ -348,7 +348,7 @@ test("while an install is being checked, the bar never says up to date", async (
 });
 
 const UPDATE = fileURLToPath(new URL("../mods/am-sidebar/update.mjs", import.meta.url));
-const MODS = ["am-sidebar", "am-tabs"], FAILED = { version: BAD, error: WHY };
+const MODS = ["am-sidebar", "am-tabs"], FAILED = { version: BAD, error: WHY }, RECORD = "installed-by-install.sh";
 /** A real app home with BAD installed and `note` on disk, BAD's tarball, and a stand-in herdr-app
  *  that passes every folder that is there unless `bad` (a shell line) says otherwise. `own`: mods of the
  *  person's there before the pack, which its install leaves alone. */
@@ -371,15 +371,20 @@ async function realHome(t, { note = FAILED, bad = "", own = [] } = {}) {
   if (note) write(RESTORE_FILE, note);
   write(CHECK_FILE, LANDED.unchecked.note);
   const read = (name) => (existsSync(state(name)) ? readFileSync(state(name), "utf8") : null);
-  /** install.sh's other path, as it runs it: BAD put in with --setup. */
-  const setup = (...flags) => spawnSync(process.execPath, [UPDATE, "install", "--from", tgzPath, "--version", BAD, "--mods", mods, "--setup", ...flags],
+  const run = (command, ...flags) => spawnSync(process.execPath, [UPDATE, command, "--from", tgzPath, "--version", BAD, "--mods", mods, ...flags],
     { encoding: "utf8", env: { ...process.env, HOME: root, PATH: `${bin}:/usr/bin:/bin` } });
-  return { mods, bin, tgzPath, herdrApp, state, read, setup, repair: (more = {}) => repairInstall({ tgzPath, version: BAD, modsDir: mods, herdrApp, ...more }),
+  /** install.sh's other path, as it runs it: BAD put in with --setup. */
+  const setup = (...flags) => run("install", "--setup", ...flags);
+  /** The ownership record with `key` set to `value`. */
+  const record = (key, value) => writeFileSync(state(RECORD), read(RECORD).replace(new RegExp(`^${key}=.*$`, "m"), `${key}=${value}`));
+  /** install.sh once more, without --adopt: it repairs the version its record names, and installs any other. */
+  const again = () => (/^version=3\.2\.0$/m.test(read(RECORD)) ? run("repair") : setup());
+  return { mods, bin, tgzPath, herdrApp, state, read, setup, record, again, repair: (more = {}) => repairInstall({ tgzPath, version: BAD, modsDir: mods, herdrApp, ...more }),
     off: (m) => { const dir = join(root, "home", "mods-disabled"); mkdirSync(dir, { recursive: true }); renameSync(join(mods, m), join(dir, m)); },
     /** BAD put in again on a home whose pack was uninstalled. */
     install: () => {
       for (const m of MODS) rmSync(join(mods, m), { recursive: true });
-      rmSync(state("installed-by-install.sh"));
+      rmSync(state(RECORD));
       return setup();
     } };
 }
@@ -392,12 +397,13 @@ async function sidebarOver(r) {
   await h.reload();
   return h;
 }
-/** A sidebar that knows of no failure, after its first check: update.mjs's own answer about the real home. */
+/** Herdr opened a minute after the note, its sidebar knowing of no failure, and its first check: update.mjs's
+ *  own answer about the real home. */
 async function checkedOver(r) {
   const h = herdr({ kind: "current", current: BAD, update: null }), pointer = pointerBytes(BAD);
   h.put(readFileSync(join(r.mods, "am-sidebar", "VERSION"), "utf8").trim());
   const note = r.read(RESTORE_FILE);
-  if (note) h.files.set(file(RESTORE_FILE), note);
+  if (note) { h.files.set(file(RESTORE_FILE), note); h.now = JSON.parse(note).at + 60_000; }
   h.answer = await checkForUpdate({ modsDir: r.mods, env: {}, keys, fetch: async (url) => new Response(String(url).endsWith(".sig") ? signatureOf(pointer) : pointer) });
   assert.deepEqual([h.answer.current, h.answer.latest, h.answer.update], [BAD, BAD, null]);
   await h.reload();
@@ -454,19 +460,86 @@ for (const [name, unwritable, status, checks] of [
   ["was written: every mod was checked, and one fails", false, 3, ["passed: am-sidebar", "FAILED: am-tabs"]],
 ]) {
   test(`an install over the same version leaves the note when its record ${name}`, async (t) => {
-    const r = await realHome(t, { own: ["am-tabs"], bad: 'case "$2" in */am-tabs) exit 1;; esac' }), was = r.read(RESTORE_FILE);
-    assert.match(r.read("installed-by-install.sh"), /^mods=am-sidebar$/m);
-    if (unwritable) mkdirSync(r.state("installed-by-install.sh.tmp")); // the record's write fails on it
+    const r = await realHome(t, { own: ["am-tabs"], bad: TABS_FAIL }), was = r.read(RESTORE_FILE);
+    assert.match(r.read(RECORD), /^mods=am-sidebar$/m);
+    if (unwritable) mkdirSync(r.state(`${RECORD}.tmp`)); // the record's write fails on it
     const ran = r.setup("--adopt"), { installed } = JSON.parse(ran.stdout);
     assert.deepEqual([ran.status, installed.recorded, installed.mods], [status, !unwritable, MODS]);
     assert.equal(readFileSync(join(r.mods, "am-tabs", "main.js"), "utf8"), "// am-tabs\n", "the pack's is in place");
-    assert.deepEqual([...ran.stderr.matchAll(/check ((?:passed|FAILED): [a-z-]+)/g)].map((m) => m[1]), checks);
+    assert.deepEqual(checksOf(ran), checks);
     assert.equal(r.read(RESTORE_FILE), was);
     broken(await checkedOver(r), "after a real check");
   });
 }
 
+const TABS_FAIL = 'case "$2" in */am-tabs) exit 1;; esac';
+const checksOf = (ran) => [...ran.stderr.matchAll(/check ((?:passed|FAILED): [a-z-]+)/g)].map((m) => m[1]);
+/** The installer's last run checked am-sidebar alone and passed, with a failing am-tabs in place: the note
+ *  is as it was, and opening Herdr only now still warns, then shows the failure. */
+async function stays(r, ran, was) {
+  assert.deepEqual([ran.status, checksOf(ran), r.read(RESTORE_FILE)], [0, ["passed: am-sidebar"], was]);
+  const h = await checkedOver(r), { step, dot, row, bar } = said(h);
+  assert.deepEqual(h.notes, ["Automagik Herdr could not restore the previous version"]);
+  assert.match(step.detail, /^3\.2\.0 did not load, and the version before it could not be put back/);
+  assert.deepEqual([dot, row, bar], ["failed", "Automagik update failed", "3.2.0 · update failed"]);
+}
+
+for (const version of [BAD, OLD]) {
+  test(`a run after an install whose record could not be written leaves the note: the record names ${version}`, async (t) => {
+    const r = await realHome(t, { own: ["am-tabs"], bad: TABS_FAIL }), was = r.read(RESTORE_FILE);
+    r.record("version", version);
+    mkdirSync(r.state(`${RECORD}.tmp`));
+    assert.equal(r.setup("--adopt").status, 4);
+    rmSync(r.state(`${RECORD}.tmp`), { recursive: true });
+    await stays(r, r.again(), was);
+  });
+
+  test(`a record put back from a backup, without one of the mods in place, leaves the note: it names ${version}`, async (t) => {
+    const r = await realHome(t, { bad: TABS_FAIL }), was = r.read(RESTORE_FILE);
+    r.record("version", version);
+    r.record("mods", "am-sidebar");
+    await stays(r, r.again(), was);
+  });
+
+  test(`a mod of the person's own under a pack mod's name is not checked and leaves the note: the record names ${version}`, async (t) => {
+    const r = await realHome(t, { own: ["am-tabs"], bad: TABS_FAIL }), was = r.read(RESTORE_FILE);
+    r.record("version", version);
+    await stays(r, r.again(), was);
+    assert.equal(readFileSync(join(r.mods, "am-tabs", "main.js"), "utf8"), "// my own\n");
+  });
+}
+
+test("a mod new in the release, missing from the record its update could not write, leaves the note", async (t) => {
+  const r = await realHome(t, { note: null, bad: TABS_FAIL }), body = readFileSync(r.tgzPath), pointer = pointerBytes(BAD, { body });
+  r.record("version", OLD);
+  r.record("mods", "am-sidebar");
+  for (const m of MODS) rmSync(join(r.mods, m), { recursive: true }); // no version before it to put back
+  mkdirSync(r.state(`${RECORD}.tmp`));
+  const { installed } = await installUpdate({ modsDir: r.mods, keys, env: {}, herdrApp: r.herdrApp, projectDir: r.bin, hcRun: () => { throw new Error("no hc"); },
+    fetch: async (url) => new Response(String(url).endsWith(".sig") ? signatureOf(pointer) : String(url).endsWith(".tgz") ? body : pointer) });
+  assert.deepEqual([installed.recorded, installed.check.failed], [false, ["am-tabs"]]);
+  const was = r.read(RESTORE_FILE);
+  assert.equal(JSON.parse(was).error, "could not restore: no previous version kept");
+  rmSync(r.state(`${RECORD}.tmp`), { recursive: true });
+  await stays(r, r.again(), was);
+});
+
+test("an install that checked every mod in place retires the failure, its record written or not", async (t) => {
+  const r = await realHome(t);
+  mkdirSync(r.state(`${RECORD}.tmp`));
+  const ran = r.setup();
+  assert.deepEqual([ran.status, checksOf(ran), r.read(RESTORE_FILE)], [4, ["passed: am-sidebar", "passed: am-tabs"], null]);
+});
+
 const STAYS = {
+  "a mod is switched on while the others are checked": { bad: 'case "$2" in */am-sidebar) mv "$2/../../mods-disabled/am-tabs" "$2/../am-tabs";; esac',
+    repair: (r) => { r.off("am-tabs"); return r.repair(); } },
+  "none of the release's mods is in place": { repair: async (r) => {
+    mkdirSync(join(r.mods, "am-older")); // the record's, from a release before: it is checked, and passes
+    r.record("mods", [...MODS, "am-older"].join(","));
+    for (const m of MODS) r.off(m);
+    assert.equal((await r.repair()).checked, true);
+  } },
   "herdr-app is not there": { repair: (r) => r.repair({ herdrApp: join(r.bin, "nothing") }) },
   "a check could not run": { bad: 'case "$2" in */am-tabs) exit 127;; esac' },
   "one mod fails": { bad: 'case "$2" in */am-tabs) exit 1;; esac' },

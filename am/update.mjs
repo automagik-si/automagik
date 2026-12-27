@@ -63,7 +63,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
-  AUTO_FILE, CATALOG_URL, CHECK_FILE, HELD_FILE, OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_CATALOG_URLS, PACK_KEYS, PACK_KEYS_FILE, PACK_LAYOUT, PACK_NAME, POCKET_LINK, POINTER_SIG_URL,
+  AUTO_FILE, CATALOG_URL, CHECK_FILE, HELD_FILE, OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_CATALOG_URLS, PACK_KEYS, PACK_KEYS_FILE, PACK_LAYOUT, PACK_MODS, PACK_NAME, POCKET_LINK, POINTER_SIG_URL,
   POINTER_URL, RESTORE_FILE, TIMEOUT_MS, V020_LAYOUT_SHA256, autoHold, formatAuto, formatMarker, heldLayoutLine, heldModLine, layoutNeeds, mergeAuto, packOfPointer, parseAuto, parseMarker, parseSums,
   pickUpdate, updatesOff,
 } from "./release.js";
@@ -158,19 +158,6 @@ function clearNotes(modsDir, names = [RESTORE_FILE, CHECK_FILE]) {
   for (const name of names) {
     try { rmSync(join(stateDirOf(modsDir), name), { force: true }); } catch {}
   }
-}
-
-/**
- * After install.sh put `version` in, or checked it, again: the note that it did not load goes once
- * every mod `herdr-app check` had to load passed (`checks`: checkMods' answer). A mod switched off is
- * not loaded and has no folder in mods/, so toCheck leaves it out and it does not count as unchecked.
- * Not after an install whose record was not written: `checks` then went by the list before it.
- */
-function retireFailure(modsDir, version, { failed, checked }) {
-  if (!checked || failed.length) return;
-  let note = null;
-  try { note = JSON.parse(readFileSync(join(stateDirOf(modsDir), RESTORE_FILE), "utf8")); } catch { return; }
-  if (note?.error && note.version === version) clearNotes(modsDir, [RESTORE_FILE]);
 }
 
 /**
@@ -1344,9 +1331,9 @@ export function mergePackKeys(appHome, log = () => {}) {
  * install.sh's part after the folders land: free keys only (after native initialization),
  * the mod manager's catalog.json, the layout (added when absent; replaced only when byte-identical
  * to v0.2.x's or to the last pack's, D8; otherwise kept with a note; `onHeld`: placeLayout's) and
- * `herdr-app check` on every installed mod (`onChecked`: its whole answer). Returns the mods whose check failed.
+ * `herdr-app check` on every installed mod (checkPack). Returns the mods whose check failed.
  */
-export function setupHome({ modsDir, tgzDir, record, log = () => {}, herdrApp = "herdr-app", onHeld, onChecked = () => {} }) {
+export function setupHome({ modsDir, tgzDir, record, log = () => {}, herdrApp = "herdr-app", onHeld, version }) {
   const appHome = dirname(resolve(modsDir));
   mergePackKeys(appHome, log);
   // The mod manager's catalog: it reads data/am-mods/catalog.json, then the one in its data folder
@@ -1375,9 +1362,7 @@ export function setupHome({ modsDir, tgzDir, record, log = () => {}, herdrApp = 
   }
 
   placeLayout({ modsDir, tgzDir, record, log, onHeld });
-  const checks = checkMods({ modsDir, mods: toCheck(modsDir, record.mods), log, herdrApp });
-  onChecked(checks);
-  return checks.failed;
+  return checkPack({ modsDir, record, version, log, herdrApp }).failed;
 }
 
 /**
@@ -1497,6 +1482,22 @@ export function checkMods({ modsDir, mods, log = () => {}, herdrApp = "herdr-app
     }
   }
   return { failed, checked: haveHerdr && mods.length > 0, unavailable };
+}
+
+/**
+ * install.sh's check of the record's mods. The note that `version` did not load goes only when every mod
+ * of this release in mods/, whoever owns it, was checked and loads. The release's own updater runs here,
+ * so PACK_MODS is its list; a mod switched off is not in mods/.
+ */
+function checkPack({ modsDir, record, version, log, herdrApp }) {
+  const mods = toCheck(modsDir, record.mods), checks = checkMods({ modsDir, mods, log, herdrApp });
+  const here = PACK_MODS.filter((m) => exists(join(modsDir, m)));
+  if (!checks.checked || checks.failed.length || !here.length || !here.every((m) => mods.includes(m))) return checks;
+  try {
+    const note = JSON.parse(readFileSync(join(stateDirOf(modsDir), RESTORE_FILE), "utf8"));
+    if (note.error && note.version === version) clearNotes(modsDir, [RESTORE_FILE]);
+  } catch {}
+  return checks;
 }
 
 /**
@@ -1910,7 +1911,7 @@ export async function repairInstall({ tgzPath, version, modsDir = defaultModsDir
     const layout = placeLayout({ modsDir, tgzDir, record, log, onHeld: ({ missing, off }) => { layoutHeld = { missing, off }; } });
     const keysAdded = mergePackKeys(dirname(resolve(modsDir)), log);
     // A mod switched off (in mods-disabled/, not mods/) has no folder here to check.
-    const { failed: checkFailed, checked } = checkMods({ modsDir, mods: toCheck(modsDir, record.mods), log, herdrApp });
+    const { failed: checkFailed, checked } = checkPack({ modsDir, record, version, log, herdrApp });
     const warnings = repaired?.warnings ?? [];
     // The person's layouts too, as on an install: one edited since (or kept) that still places
     // Herdr's workspace-status gets am-status (#387); a second run finds nothing to do.
@@ -1918,7 +1919,6 @@ export async function repairInstall({ tgzPath, version, modsDir = defaultModsDir
     const changed = Boolean(repaired) || layout === "added" || layout === "replaced" || Boolean(migration?.journal) || keysAdded > 0;
     // The hooks too, so a rerun moves those of a project opened (or listed) since the install.
     const hooks = moveHooks({ modsDir, log, warnings, window, warnLedgers: !repaired });
-    retireFailure(modsDir, version, { failed: checkFailed, checked });
     return { version, repaired: found.repair, layout, ...(layoutHeld ? { layoutHeld } : {}), checkFailed, checked, changed, migration, hooks, warnings };
   } finally {
     rmSync(tgzDir, { recursive: true, force: true });
@@ -2043,13 +2043,11 @@ async function main(argv) {
   const tgzDir = mkdtempSync(join(tmpdir(), "automagik-herdr-layout-"));
   try {
     await run("tar", ["-xzf", resolve(opts.from), "-C", tgzDir, PACK_LAYOUT]).catch(() => {});
-    let checks = null;
-    const failed = setupHome({ modsDir, tgzDir, record: readMarker(modsDir), log, onHeld: (h) => heldLayout(modsDir, installed, h, log), onChecked: (c) => { checks = c; } });
+    const failed = setupHome({ modsDir, tgzDir, record: readMarker(modsDir), log, onHeld: (h) => heldLayout(modsDir, installed, h, log), version: opts.version });
     // After setupHome: the pack's own layout is placed first, so only the person's are migrated.
     installed.migration = migrateRefs({ modsDir, log, warnings: installed.warnings, heldLayout: installed.layout === "held" });
     heldAfterMigration(modsDir, installed, log);
     installed.hooks = moveHooks({ modsDir, log, warnings: installed.warnings, window: host.window, crossed: crossed(), warnLedgers: false });
-    if (installed.recorded) retireFailure(modsDir, opts.version, checks);
     notice(installed.hooks?.hooks);
     done();
     if (failed.length && !process.exitCode) process.exitCode = 3;
