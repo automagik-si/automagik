@@ -15,6 +15,13 @@ const profile = join(home, 'profiles/web')
 const record = value => fs.appendFileSync(join(root, 'events.jsonl'), JSON.stringify(value) + '\n')
 const read = path => JSON.parse(fs.readFileSync(path))
 const write = (path, value) => fs.writeFileSync(path, JSON.stringify(value, null, 2) + '\n')
+// The supervisor copies the live package.json while a trial child starts. Replace it in one step, so
+// that the copy never meets an empty, half-written or shrinking file.
+const replaceManifest = (path, value) => {
+  const next = path + '.next'
+  write(next, value)
+  fs.renameSync(next, path)
+}
 
 if (action === 'plugin') {
   assert.deepEqual(args.slice(0, 2), ['--profile', 'web'])
@@ -128,19 +135,19 @@ if (action === 'plugin') {
     const path = join(profile, 'package.json')
     const manifest = read(path)
     manifest.dsh.profile.bundles.push('reconciled')
-    write(path, manifest)
+    replaceManifest(path, manifest)
   }
   if (candidate && mode === 'trial-dependency-edit') {
     const path = join(profile, 'package.json')
     const manifest = read(path)
     manifest.dependencies['custom-plugin'] = '^2.0.0'
-    write(path, manifest)
+    replaceManifest(path, manifest)
   }
   if (candidate && mode === 'trial-lane-dependency-edit') {
     const path = join(profile, 'package.json')
     const manifest = read(path)
     manifest.dependencies['@automagik/bots-dsh'] = '^3.160.3'
-    write(path, manifest)
+    replaceManifest(path, manifest)
   }
   if (candidate && mode === 'trial-compatibility-edit') write(join(profile, 'compatibility.json'), { version: 1, changed: true })
   if (['trial-exit', 'rollback-unhealthy', 'rollback-read-only', 'trial-empty-team-exit'].includes(mode) && candidate) {

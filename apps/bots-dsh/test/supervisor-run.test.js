@@ -1028,8 +1028,8 @@ test('recovery refuses to start a trial with an unrelated dependency edit', asyn
   const first = driver(t, f)
   await until(() => announced(first), 'initial child did not start')
   request(f)
-  // The candidate's fake DSH rewrites the manifest in place (truncate, then write), so a poll can
-  // read it half written: that read is not yet the edit. The read after the child exits stays strict.
+  // A manifest that does not parse yet is not the edit, so the poll goes on. The read after the
+  // child exits stays strict.
   await until(() => fs.existsSync(join(f.store, 'state.json')) && stateOf(f).phase === 'health'
     && whole(manifest)?.dependencies['custom-plugin'] === '^2.0.0', 'trial did not change the manifest during health')
   first.child.kill('SIGTERM')
@@ -1129,8 +1129,9 @@ test('recovery restores a revision-1 team lost before the trial roster RPC', asy
 test('a trial whose lane dependency changes rolls back even when its page answers', async t => {
   const f = fixture(t, { mode: 'trial-lane-dependency-edit' })
   fakeTransport(f)
-  // Both windows need room: a slow first one fails as 'plugins' before the page is asked, and the
-  // page itself is asked in the second.
+  // On a slow machine 500 ms can end in the plugins step, before the page is asked, or in the
+  // second window, where it is asked. The fixture's one-step manifest edit covers the other way to
+  // miss the page: a profile read in the middle of that edit.
   f.healthTimeout = 3500
   f.env.SUPERVISOR_RECORD_HEALTH = '1'
   f.env.SUPERVISOR_EXPECT_ROLLBACK = '1'
