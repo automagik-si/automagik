@@ -1639,6 +1639,63 @@ test('dispose waits for a pending save and prevents later writes', async (t) => 
   }
 })
 
+// A team in the activated format takes the strict write path, whose checks run again before the rename.
+const stopBehindSave = async (t, queue) => {
+  const { rt, home, statePath, dispose } = runtime(t, rosterBytes(2).toString(), installProtected)
+  await rt.load()
+  if (queue.activated) {
+    await rt.commitStateActivation([activationIds.registry], addRegistry, {
+      afterWrite: data => { rt.botOf('a').roles = data.bots.a.roles },
+    })
+  }
+  const entered = Promise.withResolvers()
+  const gate = Promise.withResolvers()
+  let held = false
+  const restore = patch('writeFile', original => async (file, ...rest) => {
+    if (!held && String(file).startsWith(`${statePath}.`) && String(file).endsWith('.tmp')) {
+      held = true
+      entered.resolve()
+      await gate.promise
+    }
+    return original(file, ...rest)
+  })
+  try {
+    rt.state.prefs.marker = 'in progress'
+    const first = rt.save()
+    await entered.promise
+    const second = queue.next(rt)
+    // An activation reads the team first: give it the turns it needs to queue its write.
+    for (let turn = 0; turn < 20; turn += 1) await setImmediate()
+    const disposing = dispose()
+    assert.equal(fs.existsSync(join(home, 'state.lock')), true)
+    gate.resolve()
+    const results = await Promise.allSettled([first, second])
+    await disposing
+    assert.equal(fs.existsSync(join(home, 'state.lock')), false)
+    return { results, saved: decoded(statePath) }
+  } finally {
+    gate.resolve()
+    restore()
+  }
+}
+
+test('dispose lets the saves of an activated team land, the one in progress and the one behind it', async (t) => {
+  const { results, saved } = await stopBehindSave(t, { activated: true, next: rt => {
+    rt.state.prefs.second = 'queued'
+    return rt.save()
+  } })
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'fulfilled'])
+  assert.deepEqual([saved.prefs.marker, saved.prefs.second], ['in progress', 'queued'])
+})
+
+test('dispose does not let a queued activation change the format of the team file', async (t) => {
+  const { results, saved } = await stopBehindSave(t, { activated: false, next: rt => rt.commitStateActivation(
+    [activationIds.registry], addRegistry, { afterWrite: assert.fail }) })
+  assert.deepEqual(results.map(result => result.status), ['fulfilled', 'rejected'])
+  assert.equal(saved.prefs.marker, 'in progress')
+  assert.equal(Object.values(saved).some(value => Array.isArray(value) && value.includes(activationIds.registry)), false)
+})
+
 for (const copy of [false, true]) {
   test(`an outside edit under the held lock survives a ${copy ? 'permission-copy' : 'normal'} save`, async (t) => {
     const { rt, home, statePath } = runtime(t)

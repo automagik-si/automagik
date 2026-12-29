@@ -1647,7 +1647,9 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
             if (adopting === undefined) void adoptAfterReclaim().catch(() => {})
             else if (adoptionRead) adoptionSuperseded = true
           }
-          if (!owned || changed || lockEpoch !== epoch || (strict && stopped) || (flush && !sameGeneration(generation))) {
+          // A save already queued when the host stops still lands: dispose waits for it and holds the lock.
+          // A format change does not.
+          if (!owned || changed || lockEpoch !== epoch || (requested.length > 0 && stopped) || (flush && !sameGeneration(generation))) {
             const error = new Error(changed ? 'ds-bot: the Bot team file changed under this host\'s lock' : 'ds-bot lost the state lock to another dsh')
             error.code = 'ELOCKLOST'
             rt.dropAllGrants?.()
