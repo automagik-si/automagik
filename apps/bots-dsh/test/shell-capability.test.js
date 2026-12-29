@@ -2,7 +2,8 @@
 // a Bot can reach a shell through is a row here: its own chat, a group Session, a worker
 // it starts, a task, a renamed or aliased command tool, and a skill. The capability is
 // stored as `shell: false` (absent means a shell), so an existing Bot keeps what it had.
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -112,22 +113,10 @@ function bench({ storedTeam, providers } = {}) {
   }
   const allDefinitions = () => new Map([...definitions, ...scopedDefinitions])
   const globalNames = () => new Set([...definitions.keys()].filter(name => !scoped.has(name)))
-  const knownNames = () => new Set([...allDefinitions().keys()])
-  // `schemas()` is the visible surface: a restriction hides what it denies.
-  ctx.tools.schemas = (agent) => {
+  ctx.tools.getAll = agent => {
     const hidden = agent === undefined ? new Set() : hiddenNames(agent)
-    return [...allDefinitions()].filter(([name]) => !hidden.has(name))
-      .map(([name, definition]) => ({ name, parameters: definition.parameters }))
-  }
-  // `view().visible` is the surface (own-scope tools included); `restrictableNames` is what
-  // `restrict()` accepts, and `knownNames` also holds a capability mounted on the agent.
-  ctx.tools.view = (agent) => {
-    const hidden = agent === undefined ? new Set() : hiddenNames(agent)
-    return {
-      visible: new Map([...allDefinitions()].filter(([name]) => !hidden.has(name))),
-      restrictableNames: globalNames(),
-      knownNames: knownNames(),
-    }
+    return [...allDefinitions()].filter(([name]) => !hidden.has(name) && (agent || globalNames().has(name)))
+      .map(([, definition]) => definition)
   }
   ctx.tools.get = (name, agent) => (agent === undefined ? allDefinitions().get(name)
     : hiddenNames(agent).has(name) ? undefined : allDefinitions().get(name))
@@ -352,7 +341,7 @@ test('a shell-less Bot cannot reach a shell by delegating to a subagent', async 
   // Delegation itself stays; the child is bound to the parent's fence by its header lineage.
   await allowed(guard(), 'subagent', { id: bot.id }, { prompt: 'inspect the folder' })
   const childId = 'child-run-1'
-  sessions.set(childId, Session.create(childId, [], {
+  sessions.set(childId, createSession(childId, [], {
     version: SESSION_FORMAT_VERSION, id: childId, createdAt: Date.now(), cwd: '/tmp',
     parentSession: bot.id, origin: 'subagent', isSeeded: false,
   }))
@@ -693,7 +682,7 @@ test('a stored shell-off Bot on a coding CLI is held until its shell is on or a 
   // same Session, never a fresh one. The host's services are inert stand-ins: a live Agent
   // for `pinned`, a saved log for `docked`, and a route lookup that only records.
   const native = { provider: 'deepseek', model: 'deepseek-v4-flash' }
-  const pinnedSession = Session.create('pinned-chat')
+  const pinnedSession = createSession('pinned-chat')
   pinnedSession.append('model/selection', { provider: 'acp-fake', model: 'm1' })
   const pinnedEarlier = pinnedSession.snapshotEvents()
   const maintenance = []

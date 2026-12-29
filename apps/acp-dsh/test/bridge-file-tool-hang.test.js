@@ -13,7 +13,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { install as installDiagnostics } from '../../bots-dsh/src/host/diagnostics.js'
 import { Backchannel, FILE_TOOL_TIMEOUT_MS, FILE_TOOLS, WAITING_ON } from '../src/host/backchannel.js'
 
@@ -36,12 +36,12 @@ async function host(t, { onCall, fileToolTimeoutMs, omniTeam } = {}) {
   const notes = []
   const team = omniTeam ?? { noteFailure: entry => notes.push(entry) }
   const backchannel = new Backchannel({
-    ctx: { get: name => name === 'tools' ? { definitions: () => TOOLS } : name === 'omniTeam' ? team : undefined },
+    ctx: { get: name => name === 'tools' ? { getAll: () => TOOLS } : name === 'omniTeam' ? team : undefined },
     ...(fileToolTimeoutMs === undefined ? {} : { fileToolTimeoutMs }),
   })
   t.after(() => backchannel.dispose())
   await backchannel.listen()
-  const session = Session.create(`hang-${Math.random().toString(36).slice(2)}`)
+  const session = createSession(`hang-${Math.random().toString(36).slice(2)}`)
   const record = backchannel.mint({ sessionId: session.id, agent: { session }, onCall })
   record.announced = true
   return { backchannel, record, notes }

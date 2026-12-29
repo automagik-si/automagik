@@ -10,6 +10,8 @@
 //
 // Plan (plano-cli-bots-automagik-v3, E0/E1): cases 1, 2, 5 and 10 hold since A-1. Case 9 is
 // written down here and flips with E3 (A-4).
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { join } from 'node:path'
@@ -17,7 +19,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
 import { apply, inject } from '../index.js'
 import { AcpAdapter } from '../src/host/adapter.js'
@@ -99,6 +101,8 @@ async function bench({ perNode = 100, routed = ['api', 'big'], acp = true, messa
   const meter = meterOf(perNode)
   ctx.provide('tokenMeter', meter)
   ctx.provide('sessions', { flush: async () => {} })
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(LlmRuntime)
   const api = new ApiAdapter({ big: 1_000_000, small: 100_000 })
   ctx.llm.registerAdapter(['api', 'plain'], api)
@@ -118,20 +122,26 @@ async function bench({ perNode = 100, routed = ['api', 'big'], acp = true, messa
   }
   let session
   if (events === undefined) {
-    session = new Session('s1')
+    session = createSession('s1')
     session.append('request/header', header(...routed))
     for (let i = 0; i < messages; i++) {
       session.append('user/message', createUserMessage({ content: [{ type: 'text', text: words(`message ${i}`, 20) }], source: { kind: 'user' } }), { surfaceOp: 'append' })
     }
   } else {
     // A reopened conversation: the log as it was saved, read back into a new Session.
-    session = Session.create('s1', events)
+    session = createSession('s1', events)
   }
   // The agent's own scope takes the adapter's mirror tool at agent/created; no step runs here.
-  const agent = { id: 's1', session, options: {}, requestHeaderLogged: events === undefined, loopCtx: { llm: ctx.llm }, ctx: { tools: { register: () => () => {} } } }
+  const agent = { id: 's1', session, options: {}, requestHeaderLogged: events === undefined, loopCtx: { llm: ctx.llm }, ctx: { tools: { include: () => () => {} } } }
   agent.dispatch = agentEvents(ctx, agent)
   const proto = await loop()
-  const prepare = (provider, model) => proto.prepareRequest.call(agent, 1, 1, { provider, model }, new AbortController().signal)
+  const prepare = async (provider, model) => {
+    const signal = new AbortController().signal
+    const modelSelection = { provider, model }
+    await agent.dispatch.waterfall('agent/pre-step', { turn: 1, step: 1, messages: [], signal, modelSelection },
+      () => ({ kind: 'enter', messages: [] }))
+    return proto.prepareRequest.call(agent, 1, 1, modelSelection, signal)
+  }
   // The raw engine: cordis hands out a fresh tracing proxy per get().
   const engine = () => raw(ctx.get('compaction'))
   return { ctx, api, meter, session, agent, prepare, engine, compaction, plugin }
@@ -233,7 +243,7 @@ test('a recreated compaction engine is adopted on the next request, without a ne
   assert.equal(Object.hasOwn(after, PRESSURE_METHOD), false)
   const { config } = await b.prepare('acp-fake', 'default')
   assert.equal(config.provider, 'acp-fake')
-  assert.equal(Object.hasOwn(after, PRESSURE_METHOD), true, 'adopted on agent/request')
+  assert.equal(Object.hasOwn(after, PRESSURE_METHOD), true, 'adopted on agent/pre-step')
 })
 
 test('disposing the plugin unwinds its wrapper from the real engine, and the switch fails as before', async () => {
@@ -250,12 +260,12 @@ test('disposing the plugin unwinds its wrapper from the real engine, and the swi
 
 // The method this plugin wraps is private to compaction-basic. If an upgrade renames it,
 // changes its arguments, or stops calling it through `this` for a switch, this fails first.
-test('guard: compaction-basic still prices a switch through this.compactPressure(agent, header, signal, true)', () => {
+test('guard: compaction-basic still prices a switch through this.compactPressure(agent, switched, signal, true)', () => {
   const proto = BasicCompactionEngine.prototype
   assert.equal(typeof proto[PRESSURE_METHOD], 'function')
   assert.equal(proto[PRESSURE_METHOD].length, 4)
-  assert.match(proto._registerAutomaticCompaction.toString(), /this\.compactPressure\(agent, header, signal, true\)/)
-  assert.match(proto._registerAutomaticCompaction.toString(), /"agent\/request"[\s\S]*prepend: true/)
+  assert.match(proto._registerAutomaticCompaction.toString(), /this\.compactPressure\(agent, switched, signal, true\)/)
+  assert.match(proto._registerAutomaticCompaction.toString(), /"agent\/pre-step"[\s\S]*switchedHeader/)
   assert.match(proto.compactIfNeeded.toString(), /this\.compactPressure\(agent, header, signal, false\)/)
   assert.match(proto[PRESSURE_METHOD].toString(), /const target = header\.config/)
 })

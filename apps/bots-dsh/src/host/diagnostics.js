@@ -34,6 +34,8 @@ export function cleanText(text, { redact = value => value, home = homedir() } = 
     const doubled = home.replace(/\\/g, '\\\\')
     if (doubled !== home) out = out.replace(new RegExp(quote(doubled), 'g'), '~')
   }
+  // A sandbox or launcher may supply a different HOME from the source tree.
+  out = out.replace(/\/(?:home|Users)\/[^/\s]+(?=\/)/g, '~')
   return out.length > TEXT_MAX ? `${out.slice(0, TEXT_MAX)}…` : out
 }
 

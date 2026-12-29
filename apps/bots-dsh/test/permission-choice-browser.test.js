@@ -1,3 +1,4 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The explained permission choice in a real browser: the card in a Bot's chat at the app's
 // 720 px minimum window, the Details panel at its 320 px width and covering that 720 px window, and the Settings picker, in the
 // light and the dark theme, with the three levels of the common install and with Auto review
@@ -5,7 +6,7 @@
 // is in the danger ink, and only a press saves. React is the pinned DSH's; the host is a fake.
 // PERMISSION_CHOICE_SHOTS=<folder> saves screenshots there.
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -17,10 +18,7 @@ const browserPage = sharedBrowserPage()
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
 const assets = join(harness, 'dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seedFactory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seedFactory, 'pinned DSH supplies the React seed factory')
-const seeds = await build({ stdin: { contents: `${frontend.slice(0, seedFactory.index + seedFactory[0].length)}; window.nativeSeeds = ${seedFactory[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seeds = await build({ stdin: { contents: `window.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const app = await build({
   entryPoints: [join(plugin, 'test/fixtures/permission-choice-browser-app.js')], bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
   external: ['react', 'react-dom', '@deepseek-ai/dsh-client-ui-primitives'], loader: { '.css': 'text' },

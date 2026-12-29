@@ -10,6 +10,7 @@ import { index, nodes } from "./gpui-stub.mjs";
 import { load, setSnapshot, sidebar, state } from "./sidebar-tree.mjs";
 import { parseBots } from "../mods/am-sidebar/model.js";
 import { liveOf } from "../mods/am-sidebar/rows.js";
+import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 
 const Spaces = await load();
 const BOT = "b-reviewbotx";
@@ -42,6 +43,8 @@ function draw({ address = "t12", machine = null, ledger = null, label = BOT, cre
   setSnapshot(snapshot);
   const view = sidebar(Spaces, snapshot);
   view.ledger = ledger;
+  // A bot with no pane is behind the project's folded "stopped bots" row: opened here.
+  view.open.set(stoppedFold({ key: PROJECT, machine }), true);
   index(view.render(context));
   const tree = view.trees.find((t) => t.key === PROJECT && t.machine === machine);
   const bot = tree.main;
@@ -53,11 +56,12 @@ function draw({ address = "t12", machine = null, ledger = null, label = BOT, cre
     card.click?.(null, context);
     return state.runs;
   }
-  // The menu the card's right-click opens: the attachment its Detach and Start items follow.
+  // The menu the card's right-click opens (rowMenuView.js; the bot's own details are its `bot`):
+  // the attachment its Detach and Start items follow.
   function menu() {
     state.opened = [];
     (card.calls ?? []).find((c) => c[0] === "on_mouse_down" && c[1] === "right")?.[2]();
-    return state.opened.at(-1)?.props ?? null;
+    return state.opened.at(-1)?.props.bot ?? null;
   }
   return {
     status: bot.status,

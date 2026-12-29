@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 import { AcpAdapter } from '../../src/host/adapter.js'
 import { Backchannel } from '../../src/host/backchannel.js'
 import { writeReceipt } from '../../scripts/acp-receipts.mjs'
@@ -34,10 +34,10 @@ export const simulatedFlush = async () => true
 export function fixture({ dir, env = {}, route = { methods: ['resume', 'load'] }, account = () => 'account-a', startMs, store, flush = simulatedFlush, home = () => ({ AUTOMAGIK_BOT_CLI_HOME: join(dir, 'cli-home'), AUTOMAGIK_BOT_CLI_GENERATION: 'g1', AUTOMAGIK_BOT_CLI_VERSION: '' }), connector = () => ({ version: '1.0.0', key: `${FAKE} fake-cli 1.0.0` }) }) {
   const trace = join(dir, 'fake.ndjson')
   const state = join(dir, 'native-state.json')
-  const session = Session.create('s1', undefined, { version: 4, id: 's1', createdAt: 0, isSeeded: false, cwd: dir })
+  const session = createSession('s1', undefined, { version: 4, id: 's1', createdAt: 0, isSeeded: false, cwd: dir })
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const tools = { names: ['bash', 'write'] }
   const counts = { approvals: 0, executed: 0 }
   const ctx = {
@@ -46,7 +46,7 @@ export function fixture({ dir, env = {}, route = { methods: ['resume', 'load'] }
       if (key === 'tools') {
         const definitions = () => tools.names.map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
         return {
-          definitions, executable: n => definitions().find(d => d.name === n),
+          getAll: definitions, get: n => definitions().find(d => d.name === n),
           execute: async ({ calls }) => {
             counts.executed += 1
             return { results: calls.map(call => ({ id: call.id, result: { content: [{ type: 'text', text: `ran ${call.name}` }] } })) }

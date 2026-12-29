@@ -46,8 +46,11 @@ export function pinRange(manifest, version) {
 /** The runtime manifest pinned to `version`, or null when it already is. */
 export function pinRuntime(manifest, version) {
   if (!VERSION.test(String(version ?? ''))) throw new Error(`not a dsh version: '${version}'`)
-  if (manifest.dependencies?.['@deepseek-ai/dsh'] === version) return null
-  return { ...manifest, dependencies: { ...manifest.dependencies, '@deepseek-ai/dsh': version } }
+  const dependencies = { ...manifest.dependencies }
+  const keys = ['@deepseek-ai/dsh', ...Object.keys(dependencies).filter(key => key === '@deepseek-ai/dsh-agent-loop-testkit')]
+  if (keys.every(key => dependencies[key] === version)) return null
+  for (const key of keys) dependencies[key] = version
+  return { ...manifest, dependencies }
 }
 
 /** Retarget patch version guards without changing their exact-byte applicability guards.
@@ -67,7 +70,7 @@ export function pinPatchVersions(patches, version) {
 // one: they are built and tested here but Unfold's own release ships them (Refs marketplace/unfold),
 // so their harness pins are not moved with the desktop's until that release carries them.
 export const HARNESSLESS = Object.freeze(['vault-bitwarden-dsh', 'vault-bitwarden-secrets-dsh', 'vault-onepassword-dsh'])
-export const PLUGINS = Object.freeze(['bots-dsh', 'welcome-dsh', 'acp-dsh', 'alex-dsh', 'locale-pt-br-dsh', 'vault-dsh', ...HARNESSLESS])
+export const PLUGINS = Object.freeze(['bots-dsh', 'welcome-dsh', 'acp-dsh', 'alex-dsh', 'locale-pt-br-dsh', 'multiuser-dsh', 'vault-dsh', ...HARNESSLESS])
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const all = process.argv[2] === '--all'

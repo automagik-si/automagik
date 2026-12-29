@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AGENTS } from '../src/host/agents.js'
 import { AgentRun } from '../src/host/acp.js'
 import { apply, SERVICE } from '../index.js'
@@ -877,10 +877,10 @@ rl.on('line', async line => {
 `)
 
   const runBridgeCase = async (skillToolsOnly) => {
-    const session = Session.create('claude-mcp-' + (skillToolsOnly ? 'restricted' : 'dsh'))
+    const session = createSession('claude-mcp-' + (skillToolsOnly ? 'restricted' : 'dsh'))
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 0 })
-    const agent = { session, ctx: { tools: { register: () => () => {} } } }
+    const agent = { session, ctx: { tools: { include: () => () => {} } } }
     const executed = []
     const ctx = {
       agents: { get: id => (id === session.id ? agent : undefined), turnBoundaryOf: () => ({ lastTurn: 1 }) },
@@ -888,7 +888,7 @@ rl.on('line', async line => {
       get: name => {
         if (name === 'tools') {
           return {
-            definitions: () => [
+            getAll: () => [
               { name: 'bash', description: 'Run shell', parameters: { type: 'object', properties: { command: { type: 'string' } } } },
               { name: 'extra_tool', description: 'Extra', parameters: { type: 'object', properties: {} } },
             ],

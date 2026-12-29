@@ -1,3 +1,4 @@
+import { Session } from '@deepseek-ai/dsh-session-store'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import fsp from 'node:fs/promises'
@@ -5,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { cleanText, install as installDiagnostics, reportMarkdown } from '../src/host/diagnostics.js'
 import { BLOCKING_CODES, failureLine, install as installTurns, installAhead, turnFailure } from '../src/host/turns.js'
 import { errorCode } from '../src/host/channel.js'
@@ -329,7 +330,7 @@ test('a failure only the user can fix blocks its Bot with the facts, never the m
 
 test('terminal failures record their own request provider across retries and model changes', async () => {
   const { rt, emit, requestError } = turnsHost()
-  const session = new Session('b')
+  const session = createSession('b')
   const append = (type, data) => emit(session.id, type, data, session)
   const start = turn => {
     append('turn/start', { turn })

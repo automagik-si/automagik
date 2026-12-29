@@ -6,6 +6,7 @@ import { HELD_LINES, NATIVE_TOOLS_CHANGED_TEXT } from '../src/shared/held.js'
 import { DICTIONARY, hostText, hostTemplateOf, installLocale, language, t } from '../src/client/i18n.js'
 import { ACCESS_MESSAGES } from '../src/host/models.js'
 import { toTraditional } from '../src/client/locales/zh-tw.js'
+import { OFFICIAL_CONNECTOR_APPS, OFFICIAL_CONNECTORS } from '../src/host/connectors/official.js'
 
 function fakeLocale(active) {
   const dicts = new Map()
@@ -30,6 +31,24 @@ test('every literal the client translates has a Chinese entry', () => {
     }
   }
   assert.deepEqual(missing, [])
+})
+
+test('official connector lines have their own Chinese, Portuguese and other-language text', () => {
+  const pt = JSON.parse(readFileSync(new URL('../../locale-pt-br-dsh/src/client/locales/pt-BR/omni-ui.json', import.meta.url), 'utf8'))
+  const lines = [
+    ...[...OFFICIAL_CONNECTORS, ...OFFICIAL_CONNECTOR_APPS].map(entry => entry.about),
+    'Workspace & Office', 'Connect once with Workit',
+    'Connecting Workit once turns on Gmail, Google Drive, Docs, Sheets, Slides and Calendar, Microsoft 365 Outlook mail and calendar, and live Word (.docx) editing.',
+  ]
+  for (const about of lines) {
+    assert.ok(DICTIONARY.zh[about]?.trim() && DICTIONARY.zh[about] !== about, about)
+    assert.ok(pt[about]?.trim() && pt[about] !== about, about)
+    for (const name of ['de', 'es', 'fr', 'ja', 'ko']) {
+      const text = readFileSync(new URL(`../src/client/locales/${name}.js`, import.meta.url), 'utf8')
+      assert.ok(text.includes(`'${about}':`) || text.includes(`"${about}":`), `${name}: ${about}`)
+    }
+  }
+  assert.equal(pt['Google Workspace, Microsoft 365, and live DOCX editing'], 'Google Workspace, Microsoft 365 e edição de DOCX ao vivo')
 })
 
 test('task model refusals use the specific retry templates in Chinese and Portuguese', () => {

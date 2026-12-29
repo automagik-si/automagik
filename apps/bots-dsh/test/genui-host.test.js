@@ -57,7 +57,7 @@ async function bench(t) {
     await group.plugin({ name: 'genui-services', apply: ctx => {
       const services = {
         llm: { listProviders: () => [], listModels: async () => [], resolveModelInfo: async () => ({}) },
-        tools: { register: () => () => {}, guard: () => () => {}, schemas: () => [] },
+        tools: { register: () => () => {}, guard: () => () => {}, getAll: () => [] },
         systemPrompt: { context: () => () => {}, section: () => () => {} },
         sessionController: {
           resolveAgent: async id => ({ agent: { id, session: { id }, followup() {} } }),

@@ -1,3 +1,4 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -9,7 +10,7 @@ import { agentEvents } from '@deepseek-ai/dsh-agent'
 import LlmRuntime, {
   createAssistantMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { apply, inject } from '../index.js'
 import { TOOL_NAME } from '../src/host/tool.js'
@@ -71,13 +72,14 @@ test('#2130: the real pre-step clock lets both mirrors finish in one ACP prompt'
   })
 
   const ctx = new Context()
-  const session = Session.create('time-context-e2e', undefined, {
+  const session = createSession('time-context-e2e', undefined, {
     version: 4, id: 'time-context-e2e', createdAt: 0, isSeeded: false, cwd: dir,
   })
   const tools = new Map()
   const agent = {
     id: session.id, session, model: { current: () => MODEL }, options: { provider: MODEL.provider }, status: 'running',
-    ctx: { tools: { register: definition => {
+    ctx: { tools: { include: registry => {
+      const [definition] = registry.getAll()
       tools.set(definition.name, definition)
       return () => tools.delete(definition.name)
     } } },
@@ -87,6 +89,7 @@ test('#2130: the real pre-step clock lets both mirrors finish in one ACP prompt'
   ctx.provide('approval', { effectivePolicy: () => 'never' })
   ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'danger-full-access' }) })
   const llm = ctx.plugin(LlmRuntime)
+  await ctx.plugin(MemorySessionDataService)
   const projections = ctx.plugin(SessionProjectionRegistry)
   await llm
   await projections
@@ -123,7 +126,7 @@ test('#2130: the real pre-step clock lets both mirrors finish in one ACP prompt'
       assert.equal(previousResult.toolCallId, mirrorIds[step - 2])
       assert.equal(sample.source.kind, 'time-context')
       assert.equal(sample.source.form, 'snapshot')
-      assert.match(textIn(sample.content), new RegExp(`^Time sampled while preparing turn 1, step ${step}:`))
+      assert.match(textIn(sample.content), new RegExp(`^<system-reminder>\nTime sampled while preparing turn 1, step ${step}:`))
     }
     return stream(options)
   }
@@ -202,12 +205,12 @@ test('#2130: the real pre-step clock lets both mirrors finish in one ACP prompt'
   })
   assert.deepEqual(observed, [
     'turn 1 start',
-    'Time sampled while preparing turn 1, step 1',
+    '<system-reminder>\nTime sampled while preparing turn 1, step 1',
     `turn 1 step 1 result ${mirrorIds[0]}`,
-    'Time sampled while preparing turn 1, step 2',
+    '<system-reminder>\nTime sampled while preparing turn 1, step 2',
     'turn 1 step 2: It printed hello 1.',
     `turn 1 step 2 result ${mirrorIds[1]}`,
-    'Time sampled while preparing turn 1, step 3',
+    '<system-reminder>\nTime sampled while preparing turn 1, step 3',
     'turn 1 step 3: It printed hello 2.',
     'turn 1 completed',
   ])

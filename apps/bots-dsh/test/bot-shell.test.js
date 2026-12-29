@@ -1,3 +1,5 @@
+import { enterSession } from './session-fixture.mjs'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import childProcess from 'node:child_process'
 import fs from 'node:fs'
@@ -15,7 +17,6 @@ import { botRunnerReady } from '../src/host/bot-runner.js'
 import { BOT_SHELL } from '../src/host/bot-shell.js'
 import { inspect } from '../src/host/runner-client.js'
 import { sessionScope, scopeWith } from '../src/host/member-wall/principals.js'
-import { isTrustedToolRegistration, registerTrustedTool } from '../src/host/tool-registrations.js'
 import { BOT, OTHER, exit, fakeRunner, frames, linuxRunner, output, setEnv, start } from './runner-fixture.mjs'
 
 const OWNER = 'shell-owner'
@@ -99,6 +100,13 @@ function spawnSentinel(t) {
 
 function refused(result, message = /no Bot runner/) {
   assert.equal(result.isError, true)
+  // DSH 0.3 rejects a hidden definition before policy can supply the runner error.
+  assert.ok(result.error.info, JSON.stringify(result))
+  if (result.error.info.code === 'UNKNOWN_TOOL') {
+    assert.equal(message.source, 'no Bot runner')
+    assert.match(result.error.message, /^unknown tool "/)
+    return
+  }
   assert.equal(result.error.info.code, CODE)
   assert.match(result.error.message, message)
 }
@@ -160,10 +168,10 @@ test('ready stays restricted before approval, including both bash registrations 
   const denied = ['user_terminal_write', 'browser_open', 'cua', 'mcp__x__y', 'office_render', 'unknown']
   const execute = t.mock.fn(async () => assert.fail('denied tool executed'))
   for (const name of denied) root.tools.register(sentinelTool(name, execute))
-  assert.ok(root.tools.executable('bash', owner))
+  assert.ok(root.tools.get('bash', owner))
   refused(await invoke(bot, { command: 'fixture', description: 'Denied Bash fixture' }, 'bash'))
   for (const name of ['terminal_send', ...denied]) {
-    assert.equal(root.tools.executable(name, owner)?.name, name)
+    assert.equal(root.tools.get(name, owner)?.name, name)
     refused(await invoke(bot, { sessionId: 'open' }, name))
   }
   await bashPlugin.dispose()
@@ -226,7 +234,8 @@ test('a ready runner refuses run_code through the PTC executor', linuxRunner, as
     ptcRuntime: { language: 'typescript', programFormat: 'function-body', retainsState: false, resolve, run },
   })
   assert.equal(botRunnerReady(), true)
-  assert.equal(root.tools.selectExecutor(bot).describe([]).schemas[0].name, 'run_code')
+  assert.equal(root.tools.get('run_code', bot), undefined)
+  assert.equal(root.tools.get('run_code')?.name, 'run_code')
   refused(await invoke(bot, { code: 'return 1', description: 'PTC fixture program' }, 'run_code'))
   assert.equal(resolve.mock.callCount(), 0)
   assert.equal(run.mock.callCount(), 0)
@@ -243,9 +252,8 @@ test('an agentless Bot call cannot reach a denied classifier on an attested regi
     output: { schema: { type: 'string' }, render: () => [] },
     isConcurrencySafe: classify, execute,
   })
-  registerTrustedTool(root.tools, tool)
+  root.tools.register(tool)
   assert.equal(root.tools.get(tool.name), tool)
-  assert.ok(isTrustedToolRegistration(root.tools.view().registrations.get(tool.name)))
   refused(await sessionScope.run(scopeWith(CHAT), () => invoke(undefined, {}, tool.name)))
   assert.equal(classify.mock.callCount(), 0)
   assert.equal(execute.mock.callCount(), 0)
@@ -340,12 +348,12 @@ for (const [label, depth, missingHeader = false] of [
     let downgrade
     const runner = await fakeRunner(t, { beforeVerdict: () => downgrade() })
     const { root, rt, bot, home, invoke, sessions, record } = await world(t)
-    const target = depth === 0 ? bot.session : root.sessions.create('shell-parent', { meta: { cwd: home } })
+    const target = depth === 0 ? bot.session : enterSession(root.sessions, 'shell-parent', { meta: { cwd: home } })
     let outer = target
     let intermediate
     for (let step = 1; step <= depth; step += 1) {
       const id = step === depth ? OUTER : `shell-ancestor-${step}`
-      outer = root.sessions.create(id, { meta: { cwd: home, origin: 'subagent', parentSession: outer.id } })
+      outer = enterSession(root.sessions, id, { meta: { cwd: home, origin: 'subagent', parentSession: outer.id } })
       if (step === 1 && missingHeader) intermediate = outer
     }
     if (depth > 0) {
@@ -392,15 +400,17 @@ test('a ready runner does not attest a same-name replacement or its activation',
   root.on('tools/execute', execute, { prepend: true })
   const swap = root.on('tools/pre-execute', (_exec, next) => {
     rt.removeTeamTool(BOT_SHELL)
-    bot.ctx.tools.register(definition, { when: activate })
+    bot.ctx.tools.register(new Proxy(definition, { get(target, key) {
+      if (key === 'description') activate()
+      return target[key]
+    } }))
     return next()
   }, { prepend: true })
   refused(await invoke(bot))
   swap()
   assert.equal(root.tools.get(BOT_SHELL, bot), undefined)
-  const toolSet = await root.tools.resolve({ agent: bot, signal: new AbortController().signal })
-  assert.equal(toolSet.view(bot).has(BOT_SHELL), false)
-  toolSet.dispose()
+  const toolStep = ToolStep.capture(root.tools, bot)
+  assert.equal(toolStep.declarations.some(tool => tool.name === BOT_SHELL), false)
   refused(await invoke(bot))
   assert.equal(activate.mock.callCount(), 0)
   assert.equal(execute.mock.callCount(), 0)

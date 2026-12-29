@@ -1,9 +1,9 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The explained permission choice: the select in Details, the card in a Bot's chat and the lines
 // under the segmented picker, rendered with the React DSH ships in jsdom. The options are the
 // host catalog's, in its order: three in the common install, four while Auto review is offered.
 // Only a press by the person saves a level, through actions.updateBot.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -16,10 +16,7 @@ const harness = process.env.DSH_HARNESS
 const require = createRequire(join(harness, 'package.json'))
 const { JSDOM } = require('jsdom')
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the declared native harness supplies its React seed factory')
-const seedsBuild = await build({ stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seedsBuild = await build({ stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const seedDom = new JSDOM('<!doctype html><html><body></body></html>')
 const seedContext = { window: seedDom.window, document: seedDom.window.document, navigator: seedDom.window.navigator, MutationObserver: seedDom.window.MutationObserver, fetch: async () => { throw new Error('seed bootstrap must not fetch') }, console, setTimeout, clearTimeout, performance, TextEncoder, TextDecoder }
 runInNewContext(seedsBuild.outputFiles[0].text, seedContext)

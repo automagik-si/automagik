@@ -1,4 +1,4 @@
-import { createHash, generateKeyPairSync, sign } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomBytes, sign } from 'node:crypto';
 
 const hash = (value: string | Uint8Array) => createHash('sha256').update(value).digest();
 const b64 = (value: Uint8Array) => Buffer.from(value).toString('base64url');
@@ -21,9 +21,14 @@ function cbor(value: unknown): Buffer {
 
 export class SoftwareAuthenticator {
   private keys = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
-  readonly id = hash(this.keys.publicKey.export({ type: 'spki', format: 'der' }));
+  /** The credential ID: a hash of the public key, or `idBytes` random bytes for a long one. */
+  readonly id: Buffer;
   private counter = 0;
   private userHandle = '';
+
+  constructor(idBytes?: number) {
+    this.id = idBytes === undefined ? hash(this.keys.publicKey.export({ type: 'spki', format: 'der' })) : randomBytes(idBytes);
+  }
 
   register(options: { challenge: string; rp: { id: string }; user: { id: string } }, origin: string, userVerified = true) {
     this.userHandle = options.user.id;
@@ -34,7 +39,7 @@ export class SoftwareAuthenticator {
     ]));
     const authData = Buffer.concat([
       hash(options.rp.id), Buffer.from([userVerified ? 0x45 : 0x41]), Buffer.alloc(4), // UP, optional UV, attested credential
-      Buffer.alloc(16), Buffer.from([0, this.id.length]), this.id, publicKey,
+      Buffer.alloc(16), Buffer.from([this.id.length >> 8, this.id.length & 255]), this.id, publicKey,
     ]);
     return {
       id: b64(this.id), rawId: b64(this.id), type: 'public-key',

@@ -14,7 +14,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AgentRun, KILL_AFTER_MS, REQUEST_MS, START_MS, isStopped, isUnanswered, waited } from '../src/host/acp.js'
 import { AcpAdapter, CANCEL_WAIT_MS, unansweredText } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
@@ -74,17 +74,18 @@ function fixture(t, { deaf, toolsOn, spec: extra = {}, cancelWaitMs, realClock =
   const dir = mkdtempSync(join(tmpdir(), 'acp-dsh-unanswered-'))
   const trace = join(dir, 'trace.ndjson')
   const env = { FAKE_ACP_TRACE: trace, ...(deaf === undefined ? {} : { FAKE_ACP_DEAF_TO: deaf }) }
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   const tools = new Map()
   const warnings = []
   const definitions = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
-  const agent = { session, ctx: { tools: { register: (definition) => { tools.set(definition.name, definition); return () => {} } } } }
+  const agent = { session, ctx: { tools: { include: registry => {
+      const [definition] = registry.getAll(); tools.set(definition.name, definition); return () => {} } } } }
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: (key) => {
-      if (key === 'tools') return { definitions: () => definitions, executable: name => definitions.find(definition => definition.name === name), execute: async () => ({ results: [] }) }
+      if (key === 'tools') return { getAll: () => definitions, get: name => definitions.find(definition => definition.name === name), execute: async () => ({ results: [] }) }
       if (key === 'approval') return { effectivePolicy: () => 'ask', request: async () => 'allowed-once' }
       if (key === 'sandboxPolicy') return { resolve: () => ({ mode: 'workspace-write' }) }
       if (key === 'agentPresets') return { presetForSession: () => 'standard' }

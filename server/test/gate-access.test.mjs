@@ -303,7 +303,7 @@ test('all-or-none fixed settings validate domain-only values and name missing se
     assert.throws(() => accessConfig({ ...ENV, AUTOMAGIK_GATE_ACCESS_TEAM_DOMAIN: domain }), AccessConfigurationError)
   }
   const missing = { AUTOMAGIK_GATE_ACCESS_TEAM_DOMAIN: ENV.AUTOMAGIK_GATE_ACCESS_TEAM_DOMAIN }
-  assert.throws(() => execFileSync(process.execPath, ['server/gate-entrypoint.mjs'], { env: { ...missing, PATH: process.env.PATH }, stdio: 'pipe' }), error => {
+  assert.throws(() => execFileSync(process.execPath, [join(import.meta.dirname, '../gate-entrypoint.mjs')], { env: { ...missing, PATH: process.env.PATH }, stdio: 'pipe' }), error => {
     assert.equal(error.status, 1)
     assert.ok(error.stderr.toString().includes('AUTOMAGIK_GATE_ACCESS_AUD'))
     assert.ok(error.stderr.toString().includes('AUTOMAGIK_GATE_ACCESS_EMAILS'))
@@ -327,7 +327,7 @@ https.get = denied; https.request = denied; globalThis.fetch = denied;
   const bootstrapPort = await listen(bootstrapReservation)
   await new Promise(resolve => reservation.close(resolve))
   await new Promise(resolve => bootstrapReservation.close(resolve))
-  const child = spawn(process.execPath, ['--import', pathToFileURL(guard).href, 'server/gate-entrypoint.mjs'], {
+  const child = spawn(process.execPath, ['--import', pathToFileURL(guard).href, join(import.meta.dirname, '../gate-entrypoint.mjs')], {
     env: { PATH: process.env.PATH, TMPDIR: tmpdir(), AUTOMAGIK_GATE_ENABLED: '1', AUTOMAGIK_GATE_ORIGIN: ORIGIN, AUTOMAGIK_GATE_PORT: String(port), AUTOMAGIK_GATE_BOOTSTRAP_PORT: String(bootstrapPort), AUTOMAGIK_GATE_HOME: join(f.dir, 'entry-home') },
     stdio: ['ignore', 'pipe', 'pipe'],
   })

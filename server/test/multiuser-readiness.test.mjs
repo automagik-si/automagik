@@ -755,8 +755,8 @@ test('caller key mount reopens replaced descriptors and checks each new publicat
   assert.equal(closes, 4, 'one original descriptor and three reopens are closed')
 })
 
-test('rc.2 composes the shipped adapter with profile and DSH home patches and inherited telemetry',
-  { skip: !fs.existsSync(installAnchor) && 'rc.2 DSH test harness is absent' }, async t => {
+test('0.3 composes the shipped adapter with profile and DSH home patches and inherited telemetry',
+  { skip: !fs.existsSync(installAnchor) && '0.3 DSH test harness is absent' }, async t => {
     const f = setup(t)
     const manifest = JSON.parse(fs.readFileSync(new URL('../profile/package.json', import.meta.url)))
     // Use the real DSH bundles and a minimal Bots bundle for its entry and config.
@@ -777,7 +777,7 @@ test('rc.2 composes the shipped adapter with profile and DSH home patches and in
     const appBoot = { ...boot, readProfilePatches(bin, context, loaded) {
       assert.equal(context.cwd, f.cwd)
       assert.equal(context.telemetryDisabledEnv, '1')
-      assert.deepEqual(context.overlays, [])
+      assert.deepEqual(context.overlayPaths, [])
       return boot.readProfilePatches(bin, context, loaded)
     } }
     const report = () => f.report({ installAnchor, appBoot })
@@ -834,7 +834,7 @@ test('rc.2 composes the shipped adapter with profile and DSH home patches and in
     write(homePatch, rollback)
     const directory = boot.loadProfileDirectory('dsh', f.profile, installAnchor)
     const patches = boot.readProfilePatches('dsh', {
-      dir: f.profile, home: f.dshHome, patchPath: patch, overlays: [],
+      dir: f.profile, home: f.dshHome, patchPath: patch, overlayPaths: [],
     }, directory)
     const composed = boot.composeEntries([patches])
     assert.equal(composed.find(row => row.id === 'fs-sandbox').disabled, false)

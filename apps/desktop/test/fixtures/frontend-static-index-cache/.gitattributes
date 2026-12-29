@@ -1,2 +1,0 @@
-# The fixture is the exact bytes the carried patch names by sha256; never normalize its EOL.
-index.js -text

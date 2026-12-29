@@ -23,8 +23,10 @@ export const digest = (value: string) => createHash('sha256').update(value).dige
 export const verifier = randomBytes(48).toString('base64url');
 export type WorkerResponse = Awaited<ReturnType<Miniflare['dispatchFetch']>>;
 
-export function p1aWorker({ provisionCli = false, bindings = () => ({}) }: {
+export function p1aWorker({ provisionCli = false, bindings = () => ({}), outbound }: {
   provisionCli?: boolean; bindings?: () => Record<string, string>;
+  /** Answers the Worker's other outbound requests (a CIMD document); undefined still throws. */
+  outbound?: (request: Request) => Promise<Response | undefined> | Response | undefined;
 } = {}) {
   let root: string;
   let ticket: Admissions;
@@ -49,6 +51,8 @@ export function p1aWorker({ provisionCli = false, bindings = () => ({}) }: {
       },
       outboundService: async request => {
         if (request.method === 'GET' && request.url === issuer + '/jwks') return runtime.dispatchFetch(request.url);
+        const answer = outbound ? await outbound(request as unknown as Request) : undefined;
+        if (answer) return answer as never;
         throw new Error('Unexpected outbound HTTP request');
       },
     });
@@ -113,11 +117,13 @@ export function p1aWorker({ provisionCli = false, bindings = () => ({}) }: {
   async function request(path: string, options: {
     json?: Record<string, unknown>; form?: Record<string, string> | URLSearchParams;
     headers?: Record<string, string>; runtime?: Miniflare; session?: boolean;
+    /** A raw body sent as given; the caller names its content type in `headers`. */
+    body?: string; method?: string;
   } = {}) {
     const { form, json } = options;
-    const body = form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : undefined;
+    const body = form ? new URLSearchParams(form).toString() : json ? JSON.stringify(json) : options.body;
     const response = await (options.runtime ?? runtimes[0]).dispatchFetch(origin + path, {
-      method: body === undefined ? 'GET' : 'POST', redirect: 'manual',
+      method: options.method ?? (body === undefined ? 'GET' : 'POST'), redirect: 'manual',
       headers: {
         accept: 'application/json', origin, 'cf-connecting-ip': `2001:db8::${(++ip).toString(16)}`,
         ...(options.session === false ? {} : { cookie }),

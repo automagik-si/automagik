@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // Which of an ACP agent's actions a `tools/execute` guard can refuse, and which it cannot. The
 // Bot team marks a Session whose permission level could not be set and refuses every tool
 // there in its `tools/execute` guard (bots-dsh, permissions.js `levelHolds`). These tests run
@@ -16,9 +17,9 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { KILL_AFTER_MS } from '../src/host/acp.js'
 import { fileIdentity } from '../src/host/session-files.js'
@@ -132,14 +133,14 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
     for (const pid of pids()) { try { process.kill(pid, 'SIGKILL') } catch {} }
     adapter.dispose()
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
 
   // One chat on the agent: a DSH Session in an open step, its agent scope, the mirror in it.
   const chat = (id) => {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
-    const agent = { session, status: 'idle' }
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    const agent = { session, status: 'idle', model: { current: () => ({ provider: PROVIDER }) } }
     const scope = createScope(scopes, agent)
     t.after(() => scope.dispose())
     agent.ctx = scope.ctx
@@ -165,24 +166,20 @@ async function world(t, { level: startLevel = FULL, modes, modeFor, bridge = fal
         message: createAssistantMessage({ content: [{ type: 'tool-call', id: block.id, name: block.name, arguments: block.arguments }], source: { provider: PROVIDER, model: 'default' } }),
       }, { surfaceOp: 'append' })
       const signal = new AbortController().signal
-      const toolSet = await ctx.tools.resolve({ agent, modelSelection: { provider: PROVIDER, model: 'default' }, signal })
-      try {
-        if (block.name !== TOOL_NAME && level !== FULL) {
-          const decision = await ctx.get('approval').request({ agent, toolName: block.name, callId: block.id, arguments: JSON.parse(block.arguments) })
-          if (decision !== 'allowed-once' && decision !== 'allowed') {
-            const result = { content: [{ type: 'text', text: 'Refused' }], isError: true }
-            session.append('tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: block.id, content: result.content, isError: true } }, { surfaceOp: 'append' })
-            messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: true })
-            return result
-          }
+      const toolStep = ToolStep.capture(ctx.tools, agent)
+      if (block.name !== TOOL_NAME && level !== FULL) {
+        const decision = await ctx.get('approval').request({ agent, toolName: block.name, callId: block.id, arguments: JSON.parse(block.arguments) })
+        if (decision !== 'allowed-once' && decision !== 'allowed') {
+          const result = { content: [{ type: 'text', text: 'Refused' }], isError: true }
+          session.append('tool/result', { turn: 1, step: 1, message: { role: 'tool', toolCallId: block.id, content: result.content, isError: true } }, { surfaceOp: 'append' })
+          messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: true })
+          return result
         }
-        const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
-        const result = batch.results[0].result
-        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
-        return result
-      } finally {
-        toolSet.dispose()
       }
+      const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolStep, maxParallelToolCalls: 1 })
+      const result = batch.results[0].result
+      messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
+      return result
     })(), 'the tool call')
     const runTurn = () => within((async () => {
       let last

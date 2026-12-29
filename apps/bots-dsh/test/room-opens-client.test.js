@@ -271,15 +271,15 @@ function fixture(tst, host, { withHeader = false, readEvents, mapRoster = value 
       h(native.ConversationSession, {
         view: 'chat', useSession, useConversation, useConversationViews: select => select(empty),
         inputActions: input.actions, useStore: select => select({}), actions: { setDraft: nothing },
-        useInspectCall: select => select(null), bindDraftPersistence: writer => input.bindDraftPersistence(writer),
+        useInspectCall: select => select(null), useInspectRequest: select => select(null), bindDraftPersistence: writer => input.bindDraftPersistence(writer),
         renderSlot: renderView,
       }),
       h(native.InputBar, {
         useSession, useProjection, sessionId: id, t, variant: 'session', occurrence: 'main',
-        keyboard: input, inputActions: input.actions, useInput: select => use(input.state, select), useAccess: () => true,
+        keyboard: input, useMobile: () => false, useDocumentPortal: () => ({ children }) => children, inputActions: input.actions, useInput: select => use(input.state, select), useAccess: () => true,
         useBusyEnter: select => select('queue'), useNotices: select => use(input.notices, select), useStopShortcut: select => select(null),
         useFileUploads: select => select({}), useMenuLauncher: select => select(null), useLexicon: select => select(new Map()),
-        renderSlot: () => null, registerFileIntake: () => nothing,
+        renderSlot: () => null, renderSlotChain: (_name, _props, options) => options?.fallback ?? null, registerFileIntake: () => nothing,
       }),
     )
   }

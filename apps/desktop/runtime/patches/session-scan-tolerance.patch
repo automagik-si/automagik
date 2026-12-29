@@ -1,6 +1,6 @@
 --- a/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js
 +++ b/@deepseek-ai/dsh-session-persistence-jsonl/lib/index.js
-@@ -2365,6 +2365,48 @@
+@@ -2409,6 +2409,48 @@
  		return outcome.value;
  	});
  }
@@ -49,7 +49,7 @@
  /** Whether a filesystem-owned failure should retain its original errno and path. */
  function isErrnoException(error) {
  	return typeof error?.code === "string";
-@@ -2414,6 +2456,11 @@
+@@ -2456,6 +2498,11 @@
  	*/
  	listLimit;
  	rootEncodingCheck;
@@ -61,16 +61,16 @@
  	generationFormat;
  	/**
  	* Bounded LRU of parsed, validated stored logs keyed by session id and
-@@ -2733,7 +2780,7 @@
+@@ -2827,7 +2874,7 @@
  		let prepared;
  		let validateRelatedSources;
  		try {
--			const children = async () => (await this.listArtifacts(signal)).filter((source) => source.header.origin === "subagent" && source.header.parentSession === id);
-+			const children = async () => (await this.listArtifacts(signal, { strict: true })).filter((source) => source.header.origin === "subagent" && source.header.parentSession === id);
+-			const children = async () => (await this.listArtifacts(signal)).artifacts.filter((source) => source.header.origin === "subagent" && source.header.parentSession === id);
++			const children = async () => (await this.listArtifacts(signal, { strict: true })).artifacts.filter((source) => source.header.origin === "subagent" && source.header.parentSession === id);
  			const sources = await children();
  			const related = await prepareCatalogFacts(id, sources, this.compression, signal);
- 			for (const failure of related.failures) this.ctx.logger.warn(`${this.name}: session "${id}" catalog retained a child with unknown descriptor (raw log: ${failure.path}): ${String(failure.error)}`);
-@@ -3052,12 +3099,16 @@
+ 			for (const failure of related.failures) this.ctx.logger.warn(`${name}: session "${id}" catalog retained a child with unknown descriptor (raw log: ${failure.path}): ${String(failure.error)}`);
+@@ -3146,12 +3193,16 @@
  			decoder.close();
  		}
  	}
@@ -86,11 +86,11 @@
  			signal?.throwIfAborted();
  			return this.resolveGenerationInDirectory(dir, signal);
 -		}, signal)).filter((source) => source !== void 0);
-+		}, signal, { tolerant: options?.strict !== true })).filter((source) => source !== void 0);
++		}, signal, { tolerant: options?.strict !== true, onUnreadable: options?.onUnreadable })).filter((source) => source !== void 0);
  	}
  	/**
  	* Apply `task` to every Session directory through the shared listing
-@@ -3066,21 +3117,47 @@
+@@ -3160,27 +3211,53 @@
  	* traversal after the directories of the projects before it.
  	* @param task - per-directory operation; must not wait on the listing limiter.
  	* @param signal - optional cancellation for directory listings.
@@ -142,12 +142,17 @@
  		if (projectFailure !== void 0) throw projectFailure.reason;
  		return results;
  	}
-@@ -3107,11 +3184,38 @@
- 		signal?.throwIfAborted();
- 		return hash.digest("hex");
+ 	/** Historical logical events depend on the corpus, including members with unreadable headers. */
+ 	async historicalCorpusRevision(signal) {
+-		const paths = (await this.listGenerations(signal)).map((source) => source.sourcePath);
++		const paths = (await this.listGenerations(signal, { strict: true })).map((source) => source.sourcePath);
+ 		const entries = settledValues(await settleLimited(this.listLimit, paths, async (path) => {
+ 			signal?.throwIfAborted();
+ 			try {
+@@ -3194,14 +3271,40 @@
+ 		return corpusDigest(entries);
  	}
--	async listArtifacts(signal) {
-+	/**
+ 	/**
 +	* Report one skipped session folder or file once per backend instance (#861). At most
 +	* SKIPPED_SESSION_LINES lines are printed; reportSkippedSummary counts the rest.
 +	*/
@@ -173,47 +178,63 @@
 +	* reported and skipped, and a duplicate id keeps keptSessionPaths' copy and reports the others.
 +	* With `options.strict` (the migration child catalog) it keeps upstream's fail-closed behaviour.
 +	*/
-+	async listArtifacts(signal, options) {
-+		const strict = options?.strict === true;
++	/**
+ 	* Read every listed Session's generation header with one stat per generation.
+ 	* @param signal - optional cancellation.
+ 	* @returns the readable artifacts, and the revision of every generation
+ 	*   (`missing` when it vanished) for {@link corpusDigest}.
+ 	*/
+-	async listArtifacts(signal) {
++	async listArtifacts(signal, { strict = false } = {}) {
  		signal?.throwIfAborted();
- 		await this.ensureRootEncoding();
- 		signal?.throwIfAborted();
--		const generations = await this.listGenerations(signal);
-+		const generations = await this.listGenerations(signal, { strict });
+-		const generations = await this.listCheckedGenerations(signal);
++		const generations = strict ? await this.listGenerations(signal, { strict }) : await this.listCheckedGenerations(signal);
+ 		const previous = this.listedHeaders;
+ 		const listed = /* @__PURE__ */ new Map();
  		const headers = await settleLimited(this.listLimit, generations, async (selected) => {
- 			signal?.throwIfAborted();
- 			try {
-@@ -3120,21 +3224,34 @@
- 					metadata: await this.readGenerationHeader(selected, void 0, signal)
- 				};
+@@ -3211,10 +3314,11 @@
+ 				identity = await stat(selected.sourcePath, { bigint: true });
  			} catch (error) {
--				if (error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError) return {
--					selected,
--					metadata: void 0
--				};
-+				if (strict ? error instanceof SessionFormatUnsupportedError || error instanceof SessionPersistenceCorruptionError : isSkippableHeaderError(error)) {
-+					signal?.throwIfAborted();
-+					return {
-+						selected,
-+						metadata: void 0,
-+						error
-+					};
-+				}
- 				throw error;
- 			}
- 		});
+ 				signal?.throwIfAborted();
+-				if (!isENOENT(error)) throw error;
++				if (strict ? !isENOENT(error) : !isSkippableListingError(error)) throw error;
+ 				return {
+ 					selected,
+ 					revision: "missing",
++					error,
+ 					identity: void 0,
+ 					metadata: void 0
+ 				};
+@@ -3222,7 +3326,14 @@
+ 			signal?.throwIfAborted();
+ 			const revision = fileRevision(identity);
+ 			const memo = previous.get(selected.sourcePath);
+-			const metadata = memo !== void 0 && memo.revision === revision ? memo.metadata : await this.readListedHeader(selected, signal);
++			let metadata;
++			try {
++				metadata = memo !== void 0 && memo.revision === revision ? memo.metadata : strict ? await this.readListedHeader(selected, signal) : await this.readGenerationHeader(selected, void 0, signal);
++			} catch (error) {
++				signal?.throwIfAborted();
++				if (strict || !isSkippableHeaderError(error)) throw error;
++				return { selected, revision, error };
++			}
+ 			listed.set(selected.sourcePath, {
+ 				revision,
+ 				metadata
+@@ -3237,13 +3348,22 @@
  		const artifacts = [];
+ 		const revisions = [];
  		const ids = /* @__PURE__ */ new Set();
 +		const kept = strict ? void 0 : keptSessionPaths(headers);
  		for (const outcome of headers) {
  			if (outcome.status === "rejected") throw outcome.reason;
--			const { selected, metadata } = outcome.value;
--			if (metadata === void 0) continue;
+ 			const { selected, revision, identity, metadata } = outcome.value;
+ 			revisions.push([selected.sourcePath, revision]);
+-			if (identity === void 0 || metadata === void 0) continue;
 -			if (ids.has(metadata.header.id)) throw new Error(`duplicate JSONL session id "${metadata.header.id}" appears in multiple project directories`);
 -			ids.add(metadata.header.id);
-+			const { selected, metadata, error } = outcome.value;
 +			if (metadata === void 0) {
-+				if (!strict) this.warnSkipped("session folder", dirname(selected.sourcePath), error ?? "no readable session header");
++				if (!strict) this.warnSkipped("session folder", dirname(selected.sourcePath), outcome.value.error ?? "no readable session header");
 +				continue;
 +			}
 +			const id = metadata.header.id;
@@ -226,15 +247,15 @@
  			artifacts.push({
  				...metadata,
  				path: selected.sourcePath,
-@@ -3142,6 +3259,7 @@
+@@ -3252,6 +3372,7 @@
  			});
  		}
  		signal?.throwIfAborted();
 +		if (!strict) this.reportSkippedSummary();
- 		return artifacts;
- 	}
- 	/** Read and translate one selected generation header without inspecting its body. */
-@@ -3523,12 +3641,16 @@
+ 		this.listedHeaders = listed;
+ 		return {
+ 			artifacts,
+@@ -3634,12 +3755,16 @@
  		}
  	}
  	/** List session-owned directories and reject the obsolete flat-file layout. */
@@ -253,27 +274,25 @@
  		return entries.filter((entry) => entry.isDirectory()).map((entry) => join(project, entry.name));
  	}
  	/** Reject a root that already belongs to the other physical encoding. */
-@@ -3537,10 +3659,23 @@
- 		return this.rootEncodingCheck;
- 	}
- 	async checkRootEncoding() {
-+		// Strict (#861): a session of the other encoding, an unreadable root and every unnamed failure
-+		// still fail the root. A flat session file is left to the listing to report and skip. A
-+		// project or session folder that is gone or not readable is reported and skipped (#885), as
-+		// the listing skips it and an unreadable log: one rule for files and folders. A pass that
-+		// skipped a folder proves nothing about it, so it is never cached: the next call checks again,
-+		// and a folder that turns readable with the other encoding still fails the root.
+@@ -3652,8 +3777,11 @@
+ 	* @returns the check and the selection it traversed.
+ 	*/
+ 	checkRootEncoding() {
+-		const generations = this.listGenerations();
+-		this.rootEncodingCheck = generations.then(() => {});
 +		let unreadable = false;
- 		await this.mapSessionDirectories(async (dir) => {
- 			const incompatible = await this.findOppositeGenerationInDirectory(dir);
- 			if (incompatible !== void 0) throw this.encodingMismatch(incompatible);
-+		}, void 0, {
-+			skipFlatFiles: true,
-+			onUnreadable: () => {
-+				unreadable = true;
-+			}
- 		});
-+		if (unreadable) this.rootEncodingCheck = void 0;
- 	}
- 	async rejectLegacyFlatArtifact(project, id, signal) {
++		const generations = this.listGenerations(void 0, { onUnreadable: () => { unreadable = true; } });
++		this.rootEncodingCheck = generations.then(() => {
++			if (unreadable) this.rootEncodingCheck = void 0;
++		});
+ 		return {
+ 			checked: this.rootEncodingCheck,
+ 			generations
+@@ -3673,6 +3801,7 @@
+ 			signal?.throwIfAborted();
+ 			return await this.listGenerations(signal);
+ 		}
++		if (signal !== void 0) return await this.listGenerations(signal);
+ 		const { checked, generations } = this.checkRootEncoding();
+ 		await checked;
  		signal?.throwIfAborted();

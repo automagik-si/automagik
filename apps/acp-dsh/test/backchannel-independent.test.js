@@ -9,7 +9,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-review'
-import { KNOWN_SESSION_EVENT_TYPES, Session } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { Backchannel } from '../src/host/backchannel.js'
 import { SYNTHETIC_KIND } from '../src/host/names.js'
@@ -63,7 +64,7 @@ function openStepAt(events) {
 function bridgeHost({ level = 'manual', fail } = {}) {
   const policy = level === 'full' ? 'never' : 'ask'
   const sandbox = level === 'full' ? 'danger-full-access' : 'workspace-write'
-  const session = Session.create(`probe-842-${level}`)
+  const session = createSession(`probe-842-${level}`)
   let turn = 1
   session.append('turn/start', { turn })
   session.append('step/start', { turn, step: 1 })
@@ -76,8 +77,8 @@ function bridgeHost({ level = 'manual', fail } = {}) {
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => TOOLS,
-          executable: toolName => TOOLS.find(tool => tool.name === toolName),
+          getAll: () => TOOLS,
+          get: toolName => TOOLS.find(tool => tool.name === toolName),
           execute: async ({ calls }) => {
             const call = calls[0]
             observations.push({ callId: call.id, events: session.snapshotEvents(), surface: [...session.surface.nodes] })
@@ -220,7 +221,7 @@ test('B4 auto: the Auto review path still writes and uses the marked block for i
     yield { type: 'block-end', index: 0, block: { type: 'text', text } }
     yield { type: 'finish', reason: { kind: 'stop' } }
   })()
-  const session = Session.create('probe-842-auto')
+  const session = createSession('probe-842-auto')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', { header: { config: { provider: 'acp-probe', model: 'probe-auto' }, tools: TOOLS }, reason: 'initial' })
@@ -241,8 +242,8 @@ test('B4 auto: the Auto review path still writes and uses the marked block for i
   const permissionPresets = { current: () => 'auto', registerAuto: () => () => {} }
   const sandboxPolicy = { resolve: () => ({ mode: 'danger-full-access' }) }
   const tools = {
-    definitions: () => TOOLS,
-    executable: toolName => TOOLS.find(tool => tool.name === toolName),
+    getAll: () => TOOLS,
+    get: toolName => TOOLS.find(tool => tool.name === toolName),
     execute: async ({ calls, agent: callAgent, signal }) => {
       const call = calls[0]
       const observation = { callId: call.id, events: session.snapshotEvents(), surface: [...session.surface.nodes] }

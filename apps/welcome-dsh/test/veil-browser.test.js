@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { after, before, test } from 'node:test'
@@ -13,6 +13,10 @@ const welcome = '@automagik/welcome-dsh'
 const renderer = '@deepseek-ai/dsh-client-ui-renderer'
 const frontend = join(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-web-frontend/package.json'))), 'dist')
 const frontendHtml = readFileSync(join(frontend, 'index.html'), 'utf8')
+const react = '@deepseek-ai/dsh-client-ui-react'
+const reactDir = dirname(fileURLToPath(import.meta.resolve(`${react}/client`)))
+const reactClient = readdirSync(reactDir).filter(file => /^client.*\.js$/.test(file))
+  .map(file => readFileSync(join(reactDir, file), 'utf8')).join('\n;\n')
 const modulesClient = readFileSync(fileURLToPath(import.meta.resolve(`${modules}/client`)), 'utf8')
 const welcomeClient = readFileSync(new URL('../client.js', import.meta.url), 'utf8')
 
@@ -46,10 +50,10 @@ const bootstrapUrl = '/bootstrap.js'
 const pluginsUrl = '/onboarding-plugins.js'
 const html = renderIndexInjections(frontendHtml, bootInjections({
   rev: 'fixture',
-  entries: [modules, welcome, renderer].map(id => ({ id, rev: 'fixture', url: `/plugin/${id}.js` })),
+  entries: [modules, react, welcome, renderer].map(id => ({ id, immediately: id === react, rev: 'fixture', url: `/plugin/${id}.js` })),
   batches: [
     { phase: 'bootstrap', url: bootstrapUrl, rev: 'fixture', entries: [modules] },
-    { phase: 'application', url: pluginsUrl, rev: 'fixture', entries: [welcome, renderer] },
+    { phase: 'application', url: pluginsUrl, rev: 'fixture', entries: [react, welcome, renderer] },
   ],
 }))
 
@@ -88,7 +92,7 @@ test('the first workspace frames are veiled until onboarding, and an onboarded r
     const path = new URL(route.request().url()).pathname
     if (path === '/') return route.fulfill({ contentType: 'text/html', body: html })
     if (path === bootstrapUrl) return route.fulfill({ contentType: 'text/javascript', body: modulesClient })
-    if (path === pluginsUrl) return route.fulfill({ contentType: 'text/javascript', body: `${welcomeClient}\nwindow.__ModuleLoader__.load({id: ${JSON.stringify(renderer)}, factory: ${fixtureRenderer}})` })
+    if (path === pluginsUrl) return route.fulfill({ contentType: 'text/javascript', body: `${reactClient}\n${welcomeClient}\nwindow.__ModuleLoader__.load({id: ${JSON.stringify(renderer)}, factory: ${fixtureRenderer}})` })
     if (path === '/api/omni-ai') {
       const { endpoint } = route.request().postDataJSON()
       if (endpoint === 'state') await holdState

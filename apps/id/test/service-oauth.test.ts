@@ -11,6 +11,121 @@ import {
 } from './service-harness';
 
 describe('Worker + D1 identity', () => {
+  test('Arca Local uses the existing passkey and explicit consent on a loopback callback', async () => {
+    const client = { client_id: 'arca-local', redirect_uri: 'http://127.0.0.1:17700/api/local/identity/callback' };
+    const { authenticator, userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    const seed = await db.prepare('SELECT requirePKCE, clientSecret, scopes, grantTypes FROM oauthClient WHERE clientId = ?')
+      .bind(client.client_id).first();
+    expect(seed).toEqual({
+      requirePKCE: 1, clientSecret: null, scopes: '["openid","profile"]', grantTypes: '["authorization_code"]',
+    });
+    const login = await authorizationResult({ ...client, prompt: 'login' });
+    const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+    const after = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+      response: authenticator.authenticate(options, origin), oauth_query: login.url.search.slice(1),
+    }));
+    const consent = new URL(after.url, origin);
+    expect(consent.pathname).toBe('/consent');
+    const accepted = await jsonOK(await request('/api/auth/oauth2/consent', {
+      accept: true, oauth_query: consent.search.slice(1),
+    }));
+    const callback = new URL(accepted.url);
+    expect(callback.origin + callback.pathname).toBe(client.redirect_uri);
+    expect(callback.searchParams.get('state')).toBe('test-state');
+    const issued = await jsonOK(await exchange(callback.searchParams.get('code')!, client));
+    expect(issued.refresh_token).toBeUndefined();
+    expect(await verifyIdToken(issued.id_token, client.client_id)).toMatchObject({
+      sub: userId, nonce: 'test-nonce', [SIGN_IN_METHOD_CLAIM]: 'passkey',
+    });
+  });
+
+  test('Alex Local uses passkey + explicit consent on dynamic 127.0.0.1 and exact localhost callbacks', async () => {
+    const { authenticator, userId } = await signup();
+    const db = await runtime.getD1Database('DB');
+    const seed = await db.prepare(
+      'SELECT applicationType, tokenEndpointAuthMethod, requirePKCE, clientSecret, skipConsent, disabled, scopes, grantTypes ' +
+      'FROM oauthClient WHERE clientId = ?',
+    ).bind('alex-local').first();
+    expect(seed).toEqual({
+      applicationType: 'native', tokenEndpointAuthMethod: 'none', requirePKCE: 1, clientSecret: null,
+      skipConsent: 0, disabled: 0, scopes: '["openid","profile"]', grantTypes: '["authorization_code"]',
+    });
+    expect(await jsonOK(await request('/api/id/app?client_id=alex-local'))).toEqual({
+      client_id: 'alex-local', client_name: 'Alex Local',
+    });
+
+    const allowedRedirects = [
+      'http://127.0.0.1:18089/_alex/auth/oidc/callback',
+      'http://alex.localhost:18088/_alex/auth/oidc/callback',
+      'http://alex-hands.localhost:18088/_alex/auth/oidc/callback',
+      'http://localhost:18088/_alex/auth/oidc/callback',
+    ];
+    for (const [index, redirect_uri] of allowedRedirects.entries()) {
+      const client = { client_id: 'alex-local', redirect_uri };
+      const login = await authorizationResult({ ...client, prompt: 'login' });
+      const options = await jsonOK(await request('/api/auth/passkey/generate-authenticate-options'));
+      const after = await jsonOK(await request('/api/auth/passkey/verify-authentication', {
+        response: authenticator.authenticate(options, origin), oauth_query: login.url.search.slice(1),
+      }));
+      let next = new URL(after.url, origin);
+      if (index === 0) {
+        expect(next.pathname).toBe('/consent');
+        const accepted = await jsonOK(await request('/api/auth/oauth2/consent', {
+          accept: true, oauth_query: next.search.slice(1),
+        }));
+        next = new URL(accepted.url);
+      }
+      expect(next.origin + next.pathname).toBe(redirect_uri);
+      expect(next.searchParams.get('state')).toBe('test-state');
+      const authCode = next.searchParams.get('code')!;
+      if (index === 0) {
+        const wrongRedirect = await exchange(authCode, {
+          client_id: 'alex-local', redirect_uri: 'http://127.0.0.1:18088/_alex/auth/oidc/callback',
+        });
+        expect(wrongRedirect.status).toBe(400);
+        continue;
+      }
+      const issued = await jsonOK(await exchange(authCode, client));
+      expect(issued.refresh_token).toBeUndefined();
+      expect(await verifyIdToken(issued.id_token, client.client_id)).toMatchObject({
+        sub: userId, nonce: 'test-nonce', amr: ['webauthn'], [SIGN_IN_METHOD_CLAIM]: 'passkey',
+      });
+    }
+
+    // Also confirm a fresh code on a dynamic 127.0.0.1 port exchanges cleanly when redirect_uri matches.
+    const dynamicClient = { client_id: 'alex-local', redirect_uri: 'http://127.0.0.1:54321/_alex/auth/oidc/callback' };
+    const dynamicResult = await authorizationResult(dynamicClient);
+    expect(dynamicResult.url.origin + dynamicResult.url.pathname).toBe(dynamicClient.redirect_uri);
+    const dynamicIssued = await jsonOK(await exchange(dynamicResult.url.searchParams.get('code')!, dynamicClient));
+    expect(dynamicIssued.refresh_token).toBeUndefined();
+    expect(await verifyIdToken(dynamicIssued.id_token, dynamicClient.client_id)).toMatchObject({
+      sub: userId, nonce: 'test-nonce', [SIGN_IN_METHOD_CLAIM]: 'passkey',
+    });
+
+    // RFC 8252 changing-port exception applies only to IP literals, never DNS names (localhost / *.localhost).
+    for (const uri of [
+      'http://localhost:18089/_alex/auth/oidc/callback',
+      'http://alex.localhost:18089/_alex/auth/oidc/callback',
+      'http://alex-hands.localhost:18089/_alex/auth/oidc/callback',
+      'http://other.localhost:18088/_alex/auth/oidc/callback',
+      'http://127.0.0.1:18088/callback',
+      'http://example.com:18088/_alex/auth/oidc/callback',
+    ]) {
+      const response = await request(authorization({ client_id: 'alex-local', redirect_uri: uri }));
+      const body = await response.text();
+      if (response.status === 200) {
+        const errorURL = new URL(JSON.parse(body).url);
+        expect(errorURL.origin).toBe(origin);
+        expect(errorURL.searchParams.has('error')).toBe(true);
+        expect(errorURL.searchParams.has('code')).toBe(false);
+      } else {
+        expect(response.status, body).toBeGreaterThanOrEqual(400);
+      }
+      expect(response.headers.get('location')).toBeNull();
+    }
+  });
+
   test('internal email stays out of response headers and bodies, including encoded JWTs', async () => {
     const { userId } = await signup();
     const db = await runtime.getD1Database('DB');

@@ -5,7 +5,7 @@
 // the two helpers of bridge-image.js on their own.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { Backchannel } from '../src/host/backchannel.js'
 import { bridgeImages, budgetClock, IMAGE_READ_MS, MAX_DEPTH, MAX_VALUES, NESTED_REASON, nestedPlaceholder, readMsOf, readStoredImage, refMediaType, resultBudget, UNSEARCHED_REASON } from '../src/host/bridge-image.js'
 
@@ -24,7 +24,7 @@ let sessions = 0
 // One bridge call of a screenshot tool that answers with `content`: what the agent's MCP call
 // receives, and what DSH wrote in the Session's log for it.
 async function resultOf(content, attachments) {
-  const session = Session.create(`image-followups-${sessions += 1}`)
+  const session = createSession(`image-followups-${sessions += 1}`)
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', { header: { config: { provider: 'acp-image-probe', model: 'probe' }, tools: [SHOT] }, reason: 'initial' })
@@ -34,8 +34,8 @@ async function resultOf(content, attachments) {
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => [SHOT],
-          executable: toolName => (toolName === SHOT.name ? SHOT : undefined),
+          getAll: () => [SHOT],
+          get: toolName => (toolName === SHOT.name ? SHOT : undefined),
           execute: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { content, isError: false } }] }),
         }
       }

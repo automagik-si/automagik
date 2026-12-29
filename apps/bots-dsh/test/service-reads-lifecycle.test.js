@@ -76,7 +76,7 @@ async function bench(t, { store: storeKind = 'real', agents: agentsKind = 'ready
   }
   const services = {
     llm: { listProviders: () => [], listModels: async () => [] },
-    tools: { register: () => () => {}, guard: () => () => {}, schemas: () => [] },
+    tools: { register: () => () => {}, guard: () => () => {}, getAll: () => [] },
     systemPrompt: { context: () => () => {}, section: () => () => {} },
     sessionController: { resolveAgent: async id => ({ agent: id === PICKED ? target : { id, session: { id } } }), selectModel: async () => {} },
     sessions: { get: id => { liveReads.push(id); return id === PICKED ? session : undefined }, list: () => [session], flush: async () => {} },

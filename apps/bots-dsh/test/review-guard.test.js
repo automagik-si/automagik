@@ -2,7 +2,8 @@
 // and the current request has no plan verdict from its reviewer, the executor refuses the Solver's
 // work in its own chat (and the subagents under it); reads, research, asking the person, the notes
 // file and messages to the reviewer stay open. Only the person turns it on or off.
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -28,7 +29,7 @@ function bench(t, { home = mkdtempSync(join(tmpdir(), 'ds-bot-review-guard-')), 
   const agents = new Map()
   const ctx = fakeContext({ services: { agents } })
   let created = 0
-  ctx.tools.schemas = () => ['bash', 'read', 'write', 'edit'].map(name => ({ name }))
+  ctx.tools.getAll = () => ['bash', 'read', 'write', 'edit'].map(name => ({ name }))
   ctx.tools.view = () => ({ restrictableNames: new Set(['bash', 'read', 'write', 'edit']), knownNames: new Set(['bash', 'read', 'write', 'edit']) })
   Object.assign(ctx, {
     workspaceRegistry: {
@@ -278,7 +279,7 @@ test('Skills registry: the guarded Solver can load its Automatic skill before a 
   const load = async (name, id) => {
     let session = sessions.get(id)
     if (session === undefined) {
-      session = Session.create(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false })
+      session = createSession(id, [], { version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), isSeeded: false })
       sessions.set(id, session)
     }
     const { agent } = await ctx.sessionController.resolveAgent(id)
@@ -413,7 +414,7 @@ test('G6: a DSH subagent under the Solver\'s chat is held; a group Session and a
   const bot = await solver({ reviewerId: ada.id })
   person(bot.id, 'Build it.')
   const childId = 'child-of-solver'
-  sessions.set(childId, Session.create(childId, [], {
+  sessions.set(childId, createSession(childId, [], {
     version: SESSION_FORMAT_VERSION, id: childId, createdAt: Date.now(), cwd: '/tmp', parentSession: bot.id, origin: 'subagent', isSeeded: false,
   }))
   await assert.rejects(guard({ name: 'write', callId: 'k1', arguments: { file_path: 'a.md' }, agent: { id: childId } }), HELD)
@@ -1013,7 +1014,7 @@ test('G16c: a held bridged call (acp-dsh, native tools off) is rejected before t
   // A subagent Session in the Solver's lineage has no live record (turns.js): the card shows,
   // and the executor holds the call (S6H-3).
   const childId = 'bridge-child-of-solver'
-  sessions.set(childId, Session.create(childId, [], {
+  sessions.set(childId, createSession(childId, [], {
     version: SESSION_FORMAT_VERSION, id: childId, createdAt: Date.now(), cwd: '/tmp', parentSession: bot.id, origin: 'subagent', isSeeded: false,
   }))
   await reaches(bridgeAsk(childId, 'write', { file_path: 'bom.md' }, { seed: false }), 'subagent Session')

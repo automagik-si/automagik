@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 
 import { knownModelsFrom, modelArgs, offeredModelsFrom } from "../mods/am-sidebar/models.js";
 
-const CATALOG = ["opus", "sonnet", "haiku", "claude-fable-5-2", "claude-fable-5-2[1m]", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"];
+const CATALOG = ["opus", "sonnet", "haiku", "claude-fable-5-2", "claude-fable-5-2[1m]", "claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-5-5"];
 const NEAR = ["claude-fable-5", "claude-fable-5-2[1", "claude-fable-5-2-x", "claude-fable-5-2[1m]x", "claude-fable-5-2[2m]",
   "Claude-Fable-5-2", "CLAUDE-FABLE-5-2[1M]", " claude-fable-5-2"];
 const settings = (model) => (model === null ? {} : { claudeSettings: JSON.stringify({ model }) });
@@ -15,13 +15,15 @@ test("#1491 Claude offers exactly the current menu, whatever its configured defa
   for (const def of [null, "claude-opus-5-5", "claude-fable-5-1", "claude-fable-5-2-x"]) {
     assert.deepEqual(offeredModelsFrom("claude", settings(def)), CATALOG, `default ${def}`);
   }
-  assert.equal(offeredModelsFrom("claude").includes("claude-fable-5-1"), false, "an older id is never offered");
+  for (const id of ["claude-fable-5-1", "claude-opus-5-5"]) {
+    assert.equal(offeredModelsFrom("claude").includes(id), false, `${id}: an older id is never offered`);
+  }
 });
 
-test("#1491 Claude accepts the menu, the older Fable id and the configured default", () => {
+test("#1491 Claude accepts the menu, the older Fable and Opus ids and the configured default", () => {
   for (const def of [null, "claude-opus-5-5"]) {
     const accepted = knownModelsFrom("claude", settings(def));
-    for (const id of [...CATALOG, "claude-fable-5-1"]) assert.ok(accepted.includes(id), `${id} accepted with default ${def}`);
+    for (const id of [...CATALOG, "claude-fable-5-1", "claude-opus-5-5"]) assert.ok(accepted.includes(id), `${id} accepted with default ${def}`);
   }
   // The recorded exception: a configured default outside the catalog stays accepted (a bot pinned
   // to it keeps starting), and is still not offered.

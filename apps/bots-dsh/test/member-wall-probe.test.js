@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import fs, { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
@@ -8,7 +11,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import LocalSubprocessRuntime from '@deepseek-ai/dsh-subprocess-local'
 import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
@@ -103,6 +106,8 @@ function mountPolicy(ctx, p) {
 async function world(t, p, { provider = true, config, skills } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(native)
@@ -151,14 +156,10 @@ const agentFor = (id, cwd) => ({
 async function call(ctx, id, cwd, name, args) {
   const agent = agentFor(id, cwd)
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent, signal })
-  try {
-    const out = await ctx.tools.execute({ calls: [{ id: 'read-1', name, arguments: args }], agent, signal, toolSet })
-    const { result } = out.results[0]
-    return { error: result.isError === true, text: JSON.stringify(result) }
-  } finally {
-    toolSet.dispose?.()
-  }
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const out = await ctx.tools.execute({ calls: [{ id: 'read-1', name, arguments: args }], agent, signal, toolStep })
+  const { result } = out.results[0]
+  return { error: result.isError === true, text: JSON.stringify(result) }
 }
 
 const read = (ctx, id, file) => call(ctx, id, dirname(file), 'read', { file_path: file })

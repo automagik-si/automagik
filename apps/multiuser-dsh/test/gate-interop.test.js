@@ -48,7 +48,7 @@ function clientRegistry(ctx, dir, names, configurePackage) {
     }
     configurePackage?.(path, pkg)
     writeFileSync(join(path, 'package.json'), JSON.stringify(pkg))
-    return { options: { name }, fiber: {}, parent: { tree: { ctx: { baseUrl: pathToFileURL(join(dir, 'profile.json')).href } } } }
+    return { options: { name }, fiber: { ctx }, parent: { tree: { ctx: { baseUrl: pathToFileURL(join(dir, 'profile.json')).href } } } }
   })
   ctx.provide('loader', { entries: () => entries })
   return new ClientModuleRegistry(ctx)
@@ -343,7 +343,12 @@ function inProcessGate(t, f, cookie = () => assert.fail('owner credential reques
         const reply = await invoke((req, res) => {
           if (!responder) { res.writeHead(404); return res.end() }
           if (typeof responder === 'function') return responder(req, res)
-          if ('resource' in responder) return f.webServer.serveResource(req, res, target, responder.resource)
+          if ('resource' in responder) {
+            const signal = new AbortController().signal
+            const admission = f.webServer.authorize({ url: target, method: req.method, headers: new Headers(req.headers), signal }, responder.auth)
+            if (admission.kind !== 'allow') { res.writeHead(admission.status); return res.end() }
+            return f.webServer.serveResource(req, res, target, responder.resource, signal, admission.peer)
+          }
           return responder.handler(req, res)
         }, {
           url: options.path, method: options.method, headers: options.headers, chunks, waitForEnd: true,
@@ -500,7 +505,7 @@ test('the real Web App keeps the owner fallback while the carrier serves the sam
   assert.equal(typeof fallback.resource, 'function')
   const stock = t.mock.method(fallback, 'resource')
   const cookie = 'fixture-owner=credential'
-  f.connection.browserAuth.authorizeIndex = request => request.headers.get('cookie') === cookie
+  f.connection.authentication.register({ authenticate: request => request.headers.get('cookie') === cookie ? f.connection.browserPeer : undefined })
   const { request, upstream } = inProcessGate(t, f, () => cookie)
   const owner = person('owner', 'owner')
   const control = await request('/', 'GET', owner)
@@ -1385,8 +1390,8 @@ test('a DSH restart interval never hands a signed member request to an early pri
   await f.webServer[Service.init]()
   const early = []
   const record = req => early.push({ url: req.url, caller: req.headers['x-automagik-caller'] })
-  f.webServer.register({ kind: 'prefix', path: prefix, handler(req, res) { record(req); res.writeHead(200).end('early') } })
-  f.webServer.registerUpgrade({ path: MUX_PATH, handler(req, socket) {
+  f.webServer.register({ kind: 'prefix', path: prefix, auth: 'anonymous', handler(req, res) { record(req); res.writeHead(200).end('early') } })
+  f.webServer.registerUpgrade({ path: MUX_PATH, auth: 'anonymous', handler(req, socket) {
     record(req)
     socket.end('HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n')
   } })

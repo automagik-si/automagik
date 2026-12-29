@@ -14,7 +14,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { layoutNeeds, parseMarker } from "./release.js";
 import { change } from "./layoutSafe.mjs";
-import { ABSORBED, DROP_INS, DROP_IN_GAINS, PATH_RENAMES, RENAMES, SHARED_RENAMES, activeRenames, own, rewriteKeys, rewriteLayout } from "./migrate.js";
+import { ABSORBED, DROP_INS, DROP_IN_GAINS, PATH_RENAMES, RENAMES, RETIRED_COMMANDS, SHARED_RENAMES, activeRenames, own, rewriteKeys, rewriteLayout } from "./migrate.js";
 
 export { KEY_RENAMES, RENAMES } from "./migrate.js";
 
@@ -171,7 +171,9 @@ export function plan(home) {
   else if (existsSync(keysFile)) {
     try {
       const parsed = readJson(keysFile);
-      const result = parsed === undefined ? null : rewriteKeys(parsed, active);
+      // Only the pack's own sidebar lost its paste commands: a person's own am-sidebar may keep them.
+      const retired = owned.has("am-sidebar") ? RETIRED_COMMANDS : {};
+      const result = parsed === undefined ? null : rewriteKeys(parsed, active, retired);
       if (!result) out.left.push({ item: keysFile, reason: "not a keys.json this migration recognises: left as it is" });
       else {
         result.left.forEach(report(keysFile));

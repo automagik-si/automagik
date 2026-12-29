@@ -14,7 +14,7 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { TypertGatewayService } from '@deepseek-ai/dsh-api-gateway'
 import { apply as applyRemoteClient } from '@deepseek-ai/dsh-api-gateway/client'
 import { RemoteAccessService } from '@deepseek-ai/dsh-api-remote-access'
-import { HostConnectionService } from '@deepseek-ai/dsh-client-connection'
+import { ConnectionAuthentication, HostConnectionService } from '@deepseek-ai/dsh-client-connection'
 import { WebServer } from '@deepseek-ai/dsh-host-webserver'
 import { TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { TypertRegistry } from '@deepseek-ai/dsh-typert-registry'
@@ -82,9 +82,12 @@ async function host(t, { gateway = true, remoteAccess = true, appReady, multiuse
     return accessFiber
   }
   if (plugins) {
-    connectionFiber = ctx.plugin({ name: 'fixture-connection', apply: c => { new HostConnectionService(c, [], {}) } })
+    connectionFiber = ctx.plugin({ name: 'fixture-connection', apply: c => { new ConnectionAuthentication(c); c.inject(['connection.authentication'], scope => { new HostConnectionService(scope, []) }) } })
     await connectionFiber
-  } else new HostConnectionService(ctx, [], {})
+  } else {
+    new ConnectionAuthentication(ctx)
+    new HostConnectionService(ctx, [])
+  }
   const connection = ctx.get('connection')
   if (appReady) ctx.provide('appReady', appReady)
   const calls = []
@@ -274,7 +277,8 @@ function fakeWire() {
 async function bare(t, { limits, socketLimits, project, ready = () => true } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
-  const connection = new HostConnectionService(ctx, [], {})
+  new ConnectionAuthentication(ctx)
+  const connection = new HostConnectionService(ctx, [])
   const key = signingKey()
   const scope = createScope()
   const registry = createPeerRegistry()
@@ -1487,7 +1491,7 @@ async function dshClient(t, open) {
   t.after(() => ctx.fiber.dispose())
   const frames = []
   const connection = {
-    interactions: 'none', rpc: {},
+    interactions: 'none', rpc: {}, generation: { getSnapshot: () => undefined, subscribe: () => () => {} },
     openWebSocket(path) {
       const ws = open(path)
       ws.on('message', data => frames.push(JSON.parse(data.toString())))
@@ -1519,10 +1523,9 @@ test('parity with DSH\'s mux including cancellation of a held source', { timeout
   // A test-only policy that grants the fixture stream to members.
   f.access.registerPolicy('automagik', { bindings: () => [{ resource: { kind: 'global' }, role: { actions: ['fixture/ticks', 'fixture/hold'] } }] })
   const ownerPeer = () => f.connection.createPeer({ principal: { kind: 'owner' }, interactions: 'none' })
-  t.mock.method(f.connection, 'admitConnection', () => {
-    const peer = ownerPeer()
-    return { peer, release: () => peer.dispose() }
-  })
+  const peer = ownerPeer()
+  t.after(() => peer.dispose())
+  f.connection.authentication.register({ authenticate: () => peer })
   const carriers = []
   for (const project of [identity, undefined]) {
     const key = signingKey()

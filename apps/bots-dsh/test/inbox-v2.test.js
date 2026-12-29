@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 
@@ -185,7 +185,7 @@ test('Derived Unified Inbox aggregates real host state, SSE events, and skips id
     resolveAgent: async sessionId => ({
       agent: {
         id: sessionId,
-        session: Session.create(sessionId),
+        session: createSession(sessionId),
         followup: () => {},
       },
     }),

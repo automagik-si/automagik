@@ -147,7 +147,7 @@ test('H4 the ACP mcp__dsh__bash backchannel dispatches to the real Bash service'
   t.after(() => backchannel.dispose())
   const record = backchannel.mint({ sessionId: agent.session.id, agent, name: 'Offline ACP fixture' })
   backchannel.announce(record)
-  const listed = root.tools.definitions(agent).find(tool => mcpName(BRIDGE_NAME, tool.name) === 'mcp__dsh__bash')
+  const listed = root.tools.getAll(agent).find(tool => mcpName(BRIDGE_NAME, tool.name) === 'mcp__dsh__bash')
   assert.ok(listed)
   // Supply the bridge's JSON request in memory, as its MCP child does after stripping the server prefix.
   const request = Readable.from([Buffer.from(JSON.stringify({ op: 'call', name: listed.name, arguments: args, callId: 'ssh-bridge-fixture' }))])

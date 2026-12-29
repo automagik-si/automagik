@@ -7,9 +7,9 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { apply } from '../index.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -460,12 +460,12 @@ async function world(t, { level, modes, ownMode, env = {} }) {
   t.after(async () => {
     for (const live of adapter.live.values()) { try { live.run.child?.kill('SIGKILL') } catch {} }
     adapter.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
   const id = 'chat'
-  const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
-  const agent = { session, status: 'idle' }
+  const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+  const agent = { session, status: 'idle', model: { current: () => ({ provider: 'acp-codex' }) } }
   const scope = createScope(scopes, agent)
   t.after(() => scope.dispose())
   agent.ctx = scope.ctx

@@ -1,3 +1,5 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import * as fs from 'node:fs/promises'
@@ -8,10 +10,10 @@ import { fileURLToPath } from 'node:url'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import { createIdentityReaders, IDENTITY_PROVIDERS } from '../../acp-dsh/src/host/identity.js'
 import { apply } from '../index.js'
 import { createSolver } from '../src/client/solver-draft.js'
@@ -87,6 +89,8 @@ async function fixture(t, {
     }] }) }) },
   } = {}) {
     const harness = new Context()
+    await harness.plugin(MemorySessionDataService)
+    await harness.plugin(SessionProjectionRegistry)
     await harness.plugin(SystemPrompt)
     await harness.plugin(ToolRuntime)
     await harness.plugin({ apply: applyExecutor, inject: executorInject })
@@ -107,7 +111,7 @@ async function fixture(t, {
     const agentOf = (id, replace = false) => {
       if (!replace && agents.has(id)) return agents.get(id)
       const header = { version: 4, id, createdAt: 0, isSeeded: false, cwd: home }
-      const session = agents.get(id)?.session ?? Session.create(id, undefined, header)
+      const session = agents.get(id)?.session ?? createSession(id, undefined, header)
       const agent = { id, session, inbox: { nextStep: [], nextTurn: [], remove: () => false }, cancel() {}, whenIdle: async () => {} }
       agent.ctx = createScope(scopeParent, agent).ctx
       agents.set(id, agent)

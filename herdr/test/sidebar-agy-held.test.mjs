@@ -614,7 +614,7 @@ test("a ledger-bound bot ignored by liveFrom keeps its click and menu and gets t
     click(id);
     const menu = nodes.get(id).calls.find(([name, button]) => name === "on_mouse_down" && button === "right");
     menu[2]();
-    return [state.runs.at(-1), state.opened.at(-1).props.live];
+    return [state.runs.at(-1), state.opened.at(-1).props.bot.live];
   };
   h.draw();
   assert.equal(h.s.trees[0].main.live, null);

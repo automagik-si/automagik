@@ -239,7 +239,7 @@ function turnHost(t, { rollback }) {
   const broken = join(dir, 'broken.mjs')
   writeFileSync(broken, 'console.error("bad release"); process.exit(1)\n')
   const world = { spawned: [], proven: 0, rolled: [], back: false }
-  const dshAgent = { session: { id: 's1', header: { cwd: dir } }, ctx: { tools: { register: () => () => {} } } }
+  const dshAgent = { session: { id: 's1', header: { cwd: dir } }, ctx: { tools: { include: () => () => {} } } }
   const ctx = { agents: { get: id => (id === 's1' ? dshAgent : undefined) }, get: () => undefined, logger: { warn: message => (world.warned = message) } }
   const agent = {
     name: 'Probe agent',

@@ -124,13 +124,111 @@ through a loopback redirect on any port (RFC 8252, S256 PKCE; when it is done it
 may send the browser to `/signed-in?app=alex-cli`) or through the device grant
 (RFC 8628): it asks `/api/auth/device/code` for a code, the person allows it on
 the service's own `/device` page with a passkey session (`/api/id/device/*`, one
-conditional write per answer), and the client polls `/api/auth/oauth2/token`. Its one RFC 8707 resource is the LLM gateway,
-`https://llm.automagik.si` (`identityResources` in `src/oauth-resources.ts`): an
-EdDSA `at+jwt` for 300 seconds carrying the identity scopes, and, when a passkey
-session authorized the code or approved the device code and still exists,
-`amr: ["webauthn"]` and the `https://id.automagik.si/sign_in_method` claim, which a
-refresh never repeats. A refresh never adds a resource its grant did not carry.
-Only Alex CLI and Omni install may request the LLM gateway.
+conditional write per answer), and the client polls `/api/auth/oauth2/token`. Its
+managed RFC 8707 resource is the LLM gateway, `https://llm.automagik.si`
+(`identityResources` in `src/oauth-resources.ts`): an EdDSA `at+jwt` for 300
+seconds carrying the identity scopes, and, when a passkey session authorized the
+code or approved the device code and still exists, `amr: ["webauthn"]` and the
+`https://id.automagik.si/sign_in_method` claim, which a refresh never repeats. A
+refresh never adds a resource its grant did not carry. Only Alex CLI and Omni
+install may request the LLM gateway.
+
+Alex CLI is also the sole client registered for the Omni Connect scopes
+(`omni:connect`, `omni:instances:read`, `omni:messages:send`,
+`omni:webhooks:write`). Omni instances are registered per canonical HTTPS origin
+at runtime via `scripts/omni-resource.ts` (see [DEPLOY.md](DEPLOY.md)) as
+`op:omni:<origin>` rows with a 300-second `EdDSA` `at+jwt` lifetime; `clientSeedSQL`
+re-seeding preserves `op:omni:*` resources and links. Requests carrying `omni:*`
+scopes fail closed (`src/omni-connect.ts`) unless bound to exactly one distinct
+enabled, linked resource whose `allowedScopes` explicitly permits them — rejecting
+resourceless requests, explicit `/oauth2/userinfo`, multiple distinct origins and
+non-Omni resources such as `https://llm.automagik.si`. Omni's one-time pairing
+requests a single origin and the exact four `omni:*` scopes without `openid` or
+`offline_access`, keeping `aud` scalar and preserving initial passkey proof. In
+`scripts/omni-resource.ts`, `--id-origin` takes precedence over shell
+`BETTER_AUTH_URL` strictly for issuer hostname-collision checks (while always
+reserving `https://id.automagik.si` and managed resources); Omni Connect pairing
+itself targets the canonical `https://id.automagik.si/api/auth` issuer (see
+[DEPLOY.md](DEPLOY.md#per-origin-omni-connect-resources) and its
+[device authorization request section](DEPLOY.md#initial-device-authorization-request-for-omni-pairing)).
+
+Per-instance Alex MCP resources (`https://<instance>/mcp`, no explicit port)
+are registered at runtime via `scripts/alex-resource.ts` (`add`, `update`,
+`retire`, `unlink`, `list`) as `op:alex:<resource>` rows with a fixed
+300-second `EdDSA` `at+jwt` lifetime, scalar `aud`, and owner-bound passkey
+proof (`src/alex-mcp.ts`). For example, an operator registers a synthetic host
+such as `https://a.example/mcp` with an explicit `--owner`, an explicit
+`--scopes` subset (never defaulting to all 35 `alex:*` scopes), and optional
+`--allow-cimd` opt-in; `clientSeedSQL` re-seeding preserves `op:alex:*`
+resources and links. Only `alex-cli` is pre-registered for all 35 `alex:*`
+scopes (26 read/execution scopes plus 9 privileged fleet/deploy/guard/identity/mount
+scopes); public CIMD clients may request only the 26 non-privileged `alex:*`
+scopes on opted-in (`allowCimd: true`) instances and can never claim the 9
+privileged scopes. `retire` disables the resource, removes links, revokes
+stored tokens, and deletes in-flight codes immediately; already-issued stateless
+access JWTs remain valid until their 300-second lifetime expires.
+
+MCP clients that have never registered may sign in with an OAuth Client ID
+Metadata Document (CIMD, `draft-ietf-oauth-client-id-metadata-document`, as the
+MCP authorization spec uses it; `src/cimd.ts`). Their `client_id` is the HTTPS URL
+of a JSON document describing them, and discovery advertises
+`client_id_metadata_document_supported: true` (dynamic registration stays off).
+By default, a CIMD client reaches Omni Cloud MCP
+(`https://omni.automagik.si/mcp`, `cimdResources` in `src/oauth-resources.ts`),
+with the `omni:attachments:read` and `omni:attachments:write` scopes
+(`cimdDefaultScopes`); when its metadata document explicitly names them, it may
+also include non-privileged `alex:*` scopes (`alexMcpCimdScopes`, 26 scopes) to
+access opted-in per-instance Alex MCP resources (`allowCimd: true`), while the
+9 privileged `alex:*` scopes remain restricted to pre-registered clients (`alex-cli`).
+It gets no identity scope, no refresh, no Brain, Workit or Omni Connect scope,
+and always PKCE and consent. Its access token is a 300-second `EdDSA` `at+jwt`
+with the scalar `aud` of the single target resource (`https://omni.automagik.si/mcp`
+or `https://<instance>/mcp`), carrying the passkey claims when a passkey session
+authorized the code. Omni Cloud MCP is kept apart from the managed resources and
+from the bare-origin Omni Connect resource (`op:omni:https://omni.automagik.si`),
+and a re-seed updates it without removing any CIMD client's link.
+
+Fetching a URL a stranger chose is a server-side request, so it fails closed:
+
+- the `client_id` is a canonical `https://` URL with a path, on a public dotted
+  DNS name: no IP literal, port, query, fragment, userinfo, dot segment,
+  percent escape, single-label or internal name (`localhost`, `local`,
+  `internal`, `arpa`, `test`, ...), and never this service's own host;
+- one `GET` with `redirect: manual` (any status but 200 fails), `Accept:
+  application/json`, a 3-second deadline, `application/json` only and at most
+  32 KiB, counted while streaming;
+- the document must name exactly that `client_id`; secrets, keys and `jwks_uri`,
+  back-channel logout targets (`backchannel_logout_uri`,
+  `backchannel_logout_session_required`), `skip_consent`, `resources` and every
+  other server-owned field are refused, and an optional
+  `post_logout_redirect_uris` is ignored; `token_endpoint_auth_method` is `none`,
+  and a `token_endpoint_auth_methods_supported` list must be non-empty strings
+  that include `none` and must not list a shared-secret method
+  (`client_secret_basic`, `client_secret_post`, `client_secret_jwt`), even beside
+  `none` (the stored client is always `none`); grants are
+  `authorization_code` (and optionally `refresh_token`), responses `code`;
+  redirect URIs are 1 to 16 loopback IP literals (`127.0.0.1`, `[::1]`, never
+  `localhost`) or public `https` URLs; an omitted `scope` defaults to the Omni
+  Cloud attachment scopes (`cimdDefaultScopes`), while an explicit `scope` is
+  cut to `cimdAllowedScopes` (Omni Cloud attachments plus the 26 non-privileged
+  `alex:*` scopes, never privileged `alex:*` scopes) and refused when nothing is
+  left, and the client is stored with exactly that scope, on its first fetch and
+  on every refresh;
+- pages show the document's `client_name` with the client host after it
+  (`Name (host)`, or the host alone), so a document cannot pose as Automagik; its
+  `logo_uri` is never kept;
+- the stored client is reused until its `Cache-Control: max-age` (held to 60
+  seconds to an hour, 300 when absent) runs out; a CIMD client an operator
+  disabled stays disabled, and a row another source owns is never taken over;
+- every authorization request resolves a CIMD client before the Omni or Alex MCP
+  scope binding runs: a new one is fetched and stored, an expired one refreshed,
+  and a fresh one gets any missing link to the CIMD resources (a resource seeded
+  late, an interrupted write) with no fetch (links to opted-in `op:alex:*`
+  resources are added only when `allowCimd: true` and redirect/scope checks
+  pass). Its redirect URI, scopes and resource are then checked against the row
+  the provider reads, with a single fetch per request; a document that cannot be
+  fetched or used, first time or on refresh, ends with `400 invalid_client`.
+  Device codes are never issued to a CIMD client.
 
 Omni install (`omni-device`) is a public client for headless installs. It pairs
 through the RFC 8628 flow above with explicit passkey approval and supports the
@@ -151,6 +249,49 @@ the `workit:read` and `workit:write` scopes and linked to the resource: an EdDSA
 the same passkey claims and refresh rules as the gateway's. Neither may ask for
 the LLM gateway or a Brain resource. Each re-seed removes any other client's
 link to a managed resource (`managedResources`: the gateway and Workit).
+
+## Passkeys for confidential clients
+
+Every passkey registration (sign-up, add, recovery) sends the WebAuthn
+`extensions: { prf: {} }` hint, so the browser reports whether the new passkey
+supports PRF. No `eval` or salt is ever sent: no PRF output reaches, or is
+stored or logged by, this service.
+
+Two server-to-server routes (`src/passkey-lookup.ts`) let a confidential client
+that verifies passkey assertions itself read and advance passkeys. Both take
+`POST` only (`405` with `Allow: POST` otherwise), a JSON object of at most 4096
+bytes with no unknown key (`400 invalid_request`), and `client_secret_basic`
+credentials of an enabled client, checked against the seeded SHA-256 digest in
+constant time before any account data is read (`401 invalid_client`). Every
+answer is `Cache-Control: no-store`. Nothing names a client: D1 decides.
+
+- `POST /api/id/passkeys/v1/lookup` with `sub`, `audience`, and optionally
+  `credentialId` (unpadded base64url of 1 to 1023 bytes, as WebAuthn allows)
+  and a 16 to 32 byte base64url `nonce`. The audience must be an
+  enabled resource linked to the client (`403 access_denied`). A person who has
+  not consented to the client, an unknown person and an unknown or deleted
+  credential all get the same `404 passkey_not_found`. The answer lists the
+  active passkeys (credential ID, COSE public key, counter, device type, backup
+  state, transports, `prfEnabled: null`) with `iss`, `aud`, `sub`, `rpId`,
+  `userHandleB64Url: null`, the nonce, and a 60-second `proofJws`: the same
+  claims signed with the service's EdDSA JWKS key (`/api/auth/jwks`) as
+  `typ: id-passkey-lookup+jwt`, never an access or ID token. No name, email,
+  phone number, picture or AAGUID is included.
+- `POST /api/id/passkeys/v1/counter` with `sub`, `credentialId` (the same
+  spelling), `expectedCounter` and `newCounter` (1 to 2^32-1), for a client linked to at
+  least one enabled resource (`403 access_denied`). One conditional write moves
+  the counter only from `expectedCounter` and only forward, for a consented
+  person: `200 {counter}`, else `409 counter_conflict` for a live credential or
+  the same `404 passkey_not_found`.
+
+## Language
+
+ID is where every Automagik app reads a person's language: `en`, `pt-BR` or `es`. The
+person can choose one on the account page (`PUT /api/id/locale`); otherwise ID uses the
+language their browser asked for at the last sign-in. Migration `0013` stores the two
+apart, and `src/locale.ts` holds both rules. Apps with the `profile` scope read the
+standard OIDC `locale` claim in the ID token or UserInfo; it is absent while ID knows
+neither. [PAGES-CONTRACT.md](PAGES-CONTRACT.md) has the details.
 
 ## Token lifetimes
 
@@ -182,14 +323,17 @@ provisioning stop, Studio requires its reviewed callback and public JWKS,
 and device login awaits its separate grant delivery. [Local P1a evidence](docs/brain-p1a-evidence.md)
 
 The pages live in `pages/` and follow [PAGES-CONTRACT.md](PAGES-CONTRACT.md):
-`sign-in.html`, `consent.html`, `device.html`, `signed-in.html`, one stylesheet (`id.css`), one script (`id.js`) and
+`sign-in.html`, `consent.html`, `device.html`, `signed-in.html`, one stylesheet (`id.css`), one script (`id.js`), the
+pages' words in the other two languages (`i18n.js`) and
 `assets/` (fonts, wordmark, Genie and Omni face artwork, the app icon and licences).
 They are plain files with no build step; nothing is loaded from another origin,
 and a meta Content-Security-Policy allows same-origin files only. Passkey is the
 main action. When enabled, WhatsApp lets the person send the prefilled message
 from a link or QR code; the sign-in page has no phone-number or code-entry fields
 (only the device page has one field, for the code a terminal shows). Copy
-is English only, in one table in `id.js`.
+is written in English and shown in English, Brazilian Portuguese or Latin American
+Spanish: `i18n.js` holds the translations under the English phrase itself, and a test
+fails when a phrase lacks one.
 
 The Worker serves a page only at `/sign-in`, `/consent`, `/device` and `/signed-in`, with
 `cache-control: no-store`. Any direct `.html` path answers 404, so there is one

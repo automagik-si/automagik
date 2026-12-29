@@ -26,6 +26,7 @@
 // restriction to it (#584).
 import { DENY_MAX } from '../shared/positions.js'
 import { POLICY_UNAVAILABLE_TEXT } from '../shared/tool-policy-copy.js'
+import { DOCUMENT_RENAMES } from '../shared/file-tools.js'
 import { isComputerTool } from './computer/catalog.js'
 import { changesWorkingFolder } from './folders.js'
 import { refusal } from './refusal.js'
@@ -254,6 +255,9 @@ export function install(rt) {
   // Shell tools are found from the Session's own surface, so a renamed copy is named too.
   const deniedNames = (bot, agent) => {
     const names = new Set(Array.isArray(bot?.denyTools) ? bot.denyTools : [])
+    for (const [oldName, current] of DOCUMENT_RENAMES) {
+      if (names.has(oldName)) names.add(current)
+    }
     if (isRestricted(bot) && (bot?.kind === 'dsh' || rt.multiuserHold?.())) {
       for (const name of SCHEDULE_TOOLS) names.add(name)
     }
@@ -264,29 +268,14 @@ export function install(rt) {
     return [...names].sort()
   }
 
-  // Every shell tool the Session's surface shows, plus what an earlier apply found while the
-  // restriction already hid some of them. `view().visible` is the surface; `knownNames` and
-  // `restrictableNames` are pre-restriction, so a canonical name is caught even when hidden.
+  // A second pass recognizes aliases listed before their canonical tools.
   const shellNamesOf = (agent, bot) => {
     const names = new Set()
-    let view
-    try { view = typeof ctx.tools?.view === 'function' ? ctx.tools.view(agent) : undefined } catch { view = undefined }
-    const visible = view?.visible
-    if (visible !== undefined && typeof visible.entries === 'function') {
-      for (const [name, definition] of visible) if (reachesShell(name, definition)) names.add(name)
-      // A second pass catches an alias registered before the definition it shares, which the
-      // first pass only learned to recognize when it reached the shell tool's own name.
-      for (const [name, definition] of visible) if (reachesShell(name, definition)) names.add(name)
-    } else {
-      try {
-        for (const schema of ctx.tools?.schemas?.(agent) ?? []) {
-          if (reachesShell(schema?.name, schema)) names.add(schema.name)
-        }
-      } catch { /* no surface yet: the next resolve asks again */ }
-    }
-    for (const name of view?.restrictableNames ?? view?.knownNames ?? []) {
-      if (reachesShell(name)) names.add(name)
-    }
+    try {
+      const visible = ctx.tools.getAll(agent)
+      for (const tool of visible) if (reachesShell(tool.name, tool)) names.add(tool.name)
+      for (const tool of visible) if (reachesShell(tool.name, tool)) names.add(tool.name)
+    } catch { /* the root is still loading */ }
     if (bot?.id !== undefined) {
       const seen = shellSeen.get(bot.id) ?? new Set()
       for (const name of names) seen.add(name)
@@ -296,44 +285,12 @@ export function install(rt) {
     return names
   }
 
-  // The tool definition a call runs under. The step's own schema wins; otherwise the
-  // registry (scope-local tools included) is asked, so an alias is checked by what it is.
-  const definitionOf = (exec) => {
-    if (exec?.schema !== undefined && exec.schema?.parameters !== undefined) return exec.schema
-    try {
-      if (typeof ctx.tools?.get === 'function') {
-        const found = ctx.tools.get(exec.name, exec.agent, exec.toolSet)
-        if (found !== undefined) return found
-      }
-      return ctx.tools?.view?.(exec.agent)?.visible?.get?.(exec.name)
-    } catch {
-      return undefined
-    }
-  }
+  const definitionOf = exec => exec.definition ?? exec.schema
 
-  // The tool names this profile serves for an Agent, before any restriction. `schemas()` is the
-  // visible surface, so after a restriction it hides a name this Bot already denies: reading
-  // the served set from it would call an additive update's earlier name unknown and drop it
-  // from the new list. `view().restrictableNames` is the set `restrict()` itself accepts.
-  const servedNames = (agent) => {
-    if (typeof ctx.tools.view === 'function') {
-      const view = ctx.tools.view(agent)
-      if (view?.restrictableNames !== undefined) return new Set(view.restrictableNames)
-    }
-    return new Set(ctx.tools.schemas(agent).map(schema => schema.name))
-  }
-
-  // Every name this DSH serves to an Agent before any restriction, its own scope included: a
-  // capability mounted on `agent.ctx` registers there, so `restrictableNames` leaves it out,
-  // yet the name is real and the executor guard still refuses a call to it. Validation uses
-  // this set; application uses `servedNames`, because `restrict()` only takes global names.
-  const knownNames = (agent) => {
-    if (typeof ctx.tools.view === 'function') {
-      const view = ctx.tools.view(agent)
-      if (view?.knownNames !== undefined) return new Set(view.knownNames)
-    }
-    return new Set(ctx.tools.schemas(agent).map(schema => schema.name))
-  }
+  // Global entries keep inherited names visible for validation after a mask.
+  // Local entries also need the execution guard since restrict only masks inherited tools.
+  const servedNames = () => new Set(ctx.tools.getAll().map(tool => tool.name))
+  const knownNames = agent => new Set([...servedNames(), ...ctx.tools.getAll(agent).map(tool => tool.name)])
 
   const warnOnce = (sessionId, message) => {
     if (warned.get(sessionId) === message) return
@@ -477,7 +434,7 @@ export function install(rt) {
     }
     let served
     try {
-      served = servedNames(agent)
+      served = servedNames()
     } catch {
       schedule(sessionId, agent)
       return
@@ -494,7 +451,7 @@ export function install(rt) {
     // An implicit schedule, shell or launcher name this profile cannot restrict is not the
     // user's typo: the executor guard still refuses it, so there is nothing to report.
     const listed = new Set(Array.isArray(bot?.denyTools) ? bot.denyTools : [])
-    const unknown = missing.filter(name => listed.has(name))
+    const unknown = missing.filter(name => listed.has(name) && !served.has(DOCUMENT_RENAMES.get(name)))
     if (unknown.length > 0) {
       warnOnce(sessionId, `ds-bot: ${bot?.name ?? 'a Bot'} denies ${unknown.join(', ')}, `
         + 'which this DSH does not serve or cannot restrict; ignored')
@@ -564,7 +521,7 @@ export function install(rt) {
       return []
     }
     if (served.size === 0) return []
-    return names.filter(name => !served.has(name))
+    return names.filter(name => !served.has(name) && !served.has(DOCUMENT_RENAMES.get(name)))
   }
 
   // Every tool name a Session's surface is built from, before any restriction hides one;
@@ -758,16 +715,16 @@ export function install(rt) {
     && rt.readOnly?.() === undefined && rt.teamCurrent?.() !== false
 
   // Retries stop on a Session that leaves the team, so a lift is not attempted on a gone agent.
-  async function canReadAttachedPath(agent, bot, path, { toolSet, native = false, ref, signal } = {}) {
+  async function canReadAttachedPath(agent, bot, path, { toolStep, native = false, ref, signal } = {}) {
     if (typeof path !== 'string' || path === '') return false
     const policy = solverPolicyOf(agent?.session?.id, agent)
     if (policy.state === 'unavailable' || rt.omniPolicyUnavailable?.(bot.id)) return false
     if (policy.state === 'solver' && policy.own && solverReadPolicy(rt, bot, 'read', { file_path: path },
       rt.sessionFolder?.(agent.session), { agentConsumes: native })?.held) return false
     if (deniedNames(bot, agent).includes('read') || rt.legacyOmniRestrictions?.(bot.id)) return false
-    if (native) return await rt.readScopeAllowsAttachment?.(agent, path, toolSet) === true
-    const definition = ctx.tools.executable?.('read', agent, toolSet)
-    if (definition === undefined || await rt.readScopeAllowsAttachment?.(agent, path, toolSet) !== true) return false
+    if (native) return await rt.readScopeAllowsAttachment?.(agent, path, toolStep) === true
+    const definition = ctx.tools.get?.('read', agent)
+    if (definition === undefined || (toolStep && !toolStep.declares(definition)) || await rt.readScopeAllowsAttachment?.(agent, path, toolStep) !== true) return false
     if (ref === undefined) return true
     // Use the effective filesystem to check the path and encoding. Large or
     // unverified paths keep the fallback without a tool call.

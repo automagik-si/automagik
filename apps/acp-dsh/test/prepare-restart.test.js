@@ -27,7 +27,7 @@ function fixture(t, { stuck = false } = {}) {
   let service, adapter
   const ctx = {
     logger: { info() {}, warn() {} },
-    agents: { list: () => [], get: () => ({ status: 'idle', ctx: { tools: { register: () => () => {} } }, session: { header: {} } }) },
+    agents: { list: () => [], get: () => ({ status: 'idle', ctx: { tools: { include: () => () => {} } }, session: { header: {} } }) },
     llm: { registerAdapter(ids, value) { adapter = value; return () => {} }, listProviders: () => [], listModels: () => new Promise(() => {}) },
     on() {}, get() {}, emit() {},
     provide(name, value) { if (name === SERVICE) service = value },

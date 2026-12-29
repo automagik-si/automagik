@@ -484,6 +484,8 @@ test('a late refusal for an old input session cannot end a newer typing session'
   const first = window.__calls.find(call => call.url.endsWith('/input')).body.session
 
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  // React may still show the first session's typing state until it commits Escape.
+  await waitFor(() => screen().dataset.codeMode === 'view', 'the first session ended')
   screen().click()
   await waitFor(() => screen().dataset.codeMode === 'typing', 'the second take completed')
   rejectOldInput(Response.json({ error: 'not-typing' }, { status: 409 }))

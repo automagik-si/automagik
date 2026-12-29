@@ -27,7 +27,8 @@
 // Every repair is reported: a log line and a `plugin:acp-dsh/write-guard` record (a plugin
 // record is outside DSH's released schemas; a reader that does not know it skips it).
 import { createDeveloperMessage, createToolResultMessage } from '@deepseek-ai/dsh-llm'
-import { ToolCallRecovery, appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { ToolCallRecovery } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { SYNTHETIC_KIND } from './names.js'
 
 /** The plugin record one repair leaves. */

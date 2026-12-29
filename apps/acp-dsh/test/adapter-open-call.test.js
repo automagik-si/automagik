@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { createAssistantMessage, createToolResultMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { TOOL_NAME } from '../src/host/tool.js'
 
@@ -17,7 +17,7 @@ const TOOLS = [
 ]
 
 test('#957: a bridge call closed at step/end after the mirror call\'s result does not end the turn as interrupted', async () => {
-  const session = Session.create('probe-adapter-step2')
+  const session = createSession('probe-adapter-step2')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', {
@@ -35,7 +35,8 @@ test('#957: a bridge call closed at step/end after the mirror call\'s result doe
     status: 'idle',
     ctx: {
       tools: {
-        register: (def) => {
+        include: registry => {
+          const [def] = registry.getAll()
           toolsMap.set(def.name, def)
           return () => toolsMap.delete(def.name)
         },
@@ -55,7 +56,7 @@ test('#957: a bridge call closed at step/end after the mirror call\'s result doe
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => TOOLS,
+          getAll: () => TOOLS,
           executable: n => TOOLS.find(t => t.name === n),
           execute: async ({ calls }) => {
             const call = calls[0]

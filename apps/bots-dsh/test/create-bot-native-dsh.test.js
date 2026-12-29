@@ -58,7 +58,7 @@ function start(t, { chief = { id: 'chief', sessionId: 'chief', name: 'Omni', rol
   const created = []
   const archived = []
   const presetOf = new Map([['chief', 'standard']])
-  ctx.tools.schemas = agent => (SURFACES[presetOf.get(agent?.session?.id ?? agent?.id)] ?? []).map(name => ({ name, description: '', parameters: {} }))
+  ctx.tools.getAll = agent => (SURFACES[presetOf.get(agent?.session?.id ?? agent?.id)] ?? []).map(name => ({ name, description: '', parameters: {} }))
   Object.assign(ctx, {
     workspaceRegistry: {
       get: id => (id === 'w1' ? { id } : undefined),

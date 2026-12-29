@@ -26,7 +26,8 @@ export const DEFAULT_MAIN_RESTART_AT = 250_000;
  * thinking level (`gemini-4-carbon-high`, "Gemini 4 Carbon (High)").
  */
 export const MEMBER_RESTART_AT = Object.freeze([
-  [/^claude-opus-5-5(?:\[1m\])?$/, 160_000],
+  // Opus 5.6's 160_000 is carried over from 5.5, not independently measured.
+  [/^claude-opus-5-[56](?:\[1m\])?$/, 160_000],
   [/^gemini-4-carbon(?:-[a-z]+)?$/, 180_000],
   [/^gemini-4-neon(?:-[a-z]+)?$/, 210_000],
   [/^claude-sonnet-5-5(?:\[1m\])?$/, 210_000],

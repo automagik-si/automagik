@@ -4,7 +4,8 @@ import { syncBuiltinESMExports } from 'node:module'
 import { hostname, tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
 import { test } from 'node:test'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { createRuntime } from '../index.js'
 import { classifySession } from '../src/host/bot-sessions.js'
 import { fakeContext } from './fake-ctx.js'
@@ -85,7 +86,7 @@ function setup(t, { on, existingStamp, existingList, blockedHome = false, team =
       version: SESSION_FORMAT_VERSION, id, createdAt: Date.now(), cwd: home, isSeeded: false,
       ...(parentSession === undefined ? {} : { origin: 'subagent', parentSession }),
     }
-    const session = Session.create(id, [], header)
+    const session = createSession(id, [], header)
     sessions.set(id, session)
     return session
   }

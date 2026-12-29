@@ -1,3 +1,4 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -7,10 +8,11 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session, SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
+import { createSession } from './session-fixture.mjs'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { apply as applyAcp } from '../../acp-dsh/index.js'
@@ -57,7 +59,7 @@ test('a fake omp reads only its new chat’s masked history after a real Bot rou
   ctx.registry = new Map()
   let rt
   t.after(async () => { rt?.dispose(); await ctx.dispose(); await harness.fiber.dispose(); rmSync(home, { recursive: true, force: true }) })
-  for (const plugin of [SessionStore, SessionProjectionRegistry, SystemPrompt, ApprovalService, ToolRuntime]) await harness.plugin(plugin)
+  for (const plugin of [SessionStore, MemorySessionDataService, SessionProjectionRegistry, SystemPrompt, ApprovalService, ToolRuntime]) await harness.plugin(plugin)
   await harness.plugin({ apply: applyExecutor, inject: executorInject })
   let scope
   await harness.inject(['tools'], current => { scope = current })
@@ -79,7 +81,7 @@ test('a fake omp reads only its new chat’s masked history after a real Bot rou
 
   const addSession = id => {
     assert.equal(agents.has(id), false)
-    const session = Session.create(id, undefined, { version: 4, id, cwd: home, isSeeded: false, createdAt: 0 })
+    const session = createSession(id, undefined, { version: 4, id, cwd: home, isSeeded: false, createdAt: 0 })
     const inbox = { nextTurn: [], nextStep: [],
       prepend(target, message) { assert.equal(target, 'next-turn'); this.nextTurn.unshift(message) },
       append(target, message) { (target === 'next-turn' ? this.nextTurn : this.nextStep).push(message) },
@@ -175,7 +177,7 @@ test('a fake omp reads only its new chat’s masked history after a real Bot rou
   for (const message of messages) session.append('user/message', message, { surfaceOp: 'append' })
   assert.ok(harness.tools.get('read_own_chat', fresh), 'the runtime registered its own-chat tool in the fresh agent scope')
   session.append('step/start', { turn: 1, step: 1 })
-  const tools = harness.tools.definitions(fresh).map(({ name, description, parameters }) => ({ name, description, parameters }))
+  const tools = harness.tools.getAll(fresh).map(({ name, description, parameters }) => ({ name, description, parameters }))
   session.append('request/header', { header: { config: { provider: OMP, model: 'default' }, tools }, reason: 'initial' })
   const chunks = await Array.fromAsync(adapter.stream(markAgentLoopRequest({ sessionId: session.id, provider: OMP, model: 'default', messages })))
   const answer = chunks.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.text).join('')

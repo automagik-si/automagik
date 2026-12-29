@@ -746,7 +746,7 @@ test('thumbnail reads require canonical exact visible image blocks and cap both 
   assert.equal(Buffer.from(result.data, 'base64').length, 65536)
   assert.ok(Buffer.byteLength(c.lines.at(-1)) + 1 <= READ_LINE_BYTES)
   assert.deepEqual(h.calls.reads.map(({ target }) => target), [
-    { width: 512, height: 512, maxBytes: 131072 }, { width: 256, height: 256, maxBytes: 65536 },
+    { width: 512, height: 512, maxImageBytes: 131072, imageTargetBytes: 131072 }, { width: 256, height: 256, maxImageBytes: 65536, imageTargetBytes: 65536 },
   ])
   assert.deepEqual(h.calls.events[0], { sessionId: 'a', beforeSeq: 2, maxMessages: 1 })
   await reason(read(c, { row: 'dsh:a:1#image' }), 'invalid')
@@ -759,7 +759,7 @@ test('thumbnail reads require canonical exact visible image blocks and cap both 
   h.faults.events = () => ({ records: [{ event: h.sessions.a.at(-1) }] })
   await reason(read(c), 'not-found')
   delete h.faults.events
-  h.faults.read = async (_ref, { width, maxBytes }) => ({ width, height: width, mediaType: 'image/png', data: Buffer.alloc(maxBytes + 1) })
+  h.faults.read = async (_ref, { width, maxImageBytes }) => ({ width, height: width, mediaType: 'image/png', data: Buffer.alloc(maxImageBytes + 1) })
   await reason(read(c), 'too-large')
 })
 

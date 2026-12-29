@@ -26,7 +26,7 @@ function start(team, { config = {}, home = mkdtempSync(join(tmpdir(), 'ds-bot-ag
   const scoped = []
   const renamed = []
   let sessions = 0
-  ctx.tools.schemas = () => [...TEAM_TOOLS, 'read', 'write'].map(name => ({ name }))
+  ctx.tools.getAll = () => [...TEAM_TOOLS, 'read', 'write'].map(name => ({ name }))
   Object.assign(ctx, {
     workspaceRegistry: {
       get: id => workspaces.get(id),
@@ -2081,8 +2081,8 @@ test('a DSH bot Session whose profile serves no team tool is not retried', async
   const entry = (await call('add-agent', { name: 'Notes' })).value
   const probe = unbuilt(entry.sessions[0], { restrict: () => { throw new Error('nothing to deny') } })
   let reads = 0
-  const schemas = ctx.tools.schemas
-  ctx.tools.schemas = agent => agent === probe ? (reads += 1, [{ name: 'read' }, { name: 'write' }]) : schemas(agent)
+  const schemas = ctx.tools.getAll
+  ctx.tools.getAll = agent => agent === probe ? (reads += 1, [{ name: 'read' }, { name: 'write' }]) : schemas(agent)
   t.mock.timers.enable({ apis: ['setInterval'] })
   createdAgents({ agent: probe })
   await until(() => reads === 1)
@@ -2107,8 +2107,8 @@ test('a DSH bot Session that never gets its deny stops retrying with one warning
   const empty = unbuilt(first, { restrict: () => () => {} })
   const hookless = unbuilt(second)
   const reads = new Map([[empty, 0], [hookless, 0]])
-  const schemas = ctx.tools.schemas
-  ctx.tools.schemas = (agent) => {
+  const schemas = ctx.tools.getAll
+  ctx.tools.getAll = (agent) => {
     if (!reads.has(agent)) return schemas(agent)
     reads.set(agent, reads.get(agent) + 1)
     return agent === empty ? [] : schemas(agent)

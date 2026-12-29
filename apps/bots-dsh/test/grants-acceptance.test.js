@@ -335,7 +335,7 @@ test('rfc0039 D4 A16 event changes end grants and Auto review takes precedence [
   r.presets.set(session, 'auto')
   assert.equal(r.presets.current(session), 'auto')
   session.append('request/header', { header: { config: ROUTE,
-    tools: r.ctx.get('tools').schemas(r.agents.get('a')) }, reason: 'epoch' })
+    tools: r.ctx.get('tools').getAll(r.agents.get('a')).map(({ name, description, parameters }) => ({ name, description, parameters })) }, reason: 'epoch' })
   const ask = r.pipeline('a', STEP, 'bash', { review: true })
   const card = await r.held(ask)
   assert.equal(reviewed, 1)
@@ -400,7 +400,7 @@ test('rfc0039 D4 A20 DSH folder away and back ends shell grants [P]', async t =>
   const survivor = await r.grant('seat')
   const before = r.start('a')
   const session = r.opened.get('a')
-  for (const cwd of [r.otherFolder, r.folder]) session.append('working-directory/change', { cwd })
+  for (const cwd of [r.otherFolder, r.folder]) session.append('workspace-root/change', { cwd })
   const pending = r.ask('a', { callId: before })
   assert.equal((await r.held(pending)).grantable, undefined)
   assert.equal((await r.held(r.ask('a'))).folder, r.folder)
@@ -469,7 +469,10 @@ test('rfc0039 D4 K1 pinned connection keeps browser and credential peers apart [
   const r = await bench(t, { pinnedConnection: true })
   const connection = r.ctx.get('connection')
   const request = headers => new Request(DOMAIN + '/api/omni-ui', { headers })
-  assert.equal(connection.admit(request(r.person)).peer, connection.browserPeer)
+  const { peer } = connection.admit(request(r.person))
+  assert.equal(peer.principal.kind, 'owner')
+  assert.ok(r.ctx.get('deviceHub').lookup(peer)?.lastLoginAt)
+  assert.equal(connection.admit(request(r.person)).peer, peer)
   assert.equal(connection.admit(request({ ...API, host: r.person.host })).rejection, 401)
 })
 
@@ -591,7 +594,7 @@ test('rfc0039 D4 R3 an end before DSH decides returns allowed once only [P]', as
     assert.equal(card.grantable, true)
     const result = r.allow(card)
     await seen.promise
-    r.opened.get('t1').append('working-directory/change', { cwd: r.otherFolder })
+    r.opened.get('t1').append('workspace-root/change', { cwd: r.otherFolder })
     gate.resolve()
     assert.equal(await asking.answer, 'allowed-once')
     assert.deepEqual(await result, { ok: true, value: { allowedOnce: true } })
@@ -604,7 +607,7 @@ test('rfc0039 D4 R6 a changed offer is refused without answering its card [P]', 
   const ask = r.ask('t1')
   const card = await r.held(ask)
   assert.equal(card.grantable, true)
-  r.opened.get('t1').append('working-directory/change', { cwd: r.otherFolder })
+  r.opened.get('t1').append('workspace-root/change', { cwd: r.otherFolder })
   assert.equal((await r.allow(card)).error.code, 'bot/refused')
   assert.equal((await r.once(card)).ok, true)
   assert.equal(await ask.answer, 'allowed-once')
@@ -614,7 +617,7 @@ test('rfc0039 D4 R6c an ordinary answer survives a folder change [C]', async t =
   const r = await bench(t)
   const ask = r.ask('t1')
   const card = await r.held(ask)
-  r.opened.get('t1').append('working-directory/change', { cwd: r.otherFolder })
+  r.opened.get('t1').append('workspace-root/change', { cwd: r.otherFolder })
   assert.equal((await r.once(card)).ok, true)
   assert.equal(await ask.answer, 'allowed-once')
 })
@@ -729,7 +732,7 @@ test('rfc0039 D4 A23 a scoped replacement cannot replay after unregistering [P]'
     async execute(_args, exec) {
       unregister()
       await immediate()
-      assert.equal(tools.executable('bash', agent), native)
+      assert.equal(tools.get('bash', agent), native)
       outcome.resolve(await r.approval.request({
         agent, toolName: exec.name, callId: exec.callId, reason: REASON, signal: exec.signal,
       }))
@@ -1051,19 +1054,14 @@ test('rfc0039 D4 A20b Bot and group folder changes end only reachable grants [P]
   assert.deepEqual((await r.state()).work.grants.map(row => row.id), [kept])
 })
 
-test('rfc0039 D4 A20c the working directory tool ends the member seat grant [P]', async t => {
+test('rfc0039 D4 A20c changing the working directory ends the member seat grant [P]', async t => {
   const r = await bench(t)
   await r.grant('seat')
   const kept = await r.grant('seat-other')
   for (const cd of [r.otherFolder, r.folder]) {
-    const call = r.pipeline('seat', { cd }, 'working_directory')
-    // Moving outside the shared workspace asks first. The return to it needs no approval.
-    if (cd === r.otherFolder) {
-      const card = await r.held(call)
-      assert.equal((await r.once(card)).ok, true)
-    }
-    const result = await call.answer
-    assert.equal(result.results[0].result.isError, false, JSON.stringify(result.results[0]))
+    // DSH 0.3 moved cwd changes out of the tool registry.
+    await r.wd.set(r.agents.get('seat'), cd)
+    assert.equal(await r.wd.ensure(r.agents.get('seat')), cd)
   }
   assert.equal(await r.replay('seat-other'), 'allowed-once')
   assert.equal((await r.held(r.ask('seat'))).grantable, true)

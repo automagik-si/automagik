@@ -27,7 +27,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { TOOL_NAME } from '../src/host/tool.js'
@@ -39,21 +39,21 @@ const traceEvents = path => (existsSync(path) ? readFileSync(path, 'utf8').trim(
 // One Session on the fake agent with DSH's tools over the bridge, on an agent that follows a
 // tool change through a fork.
 function forkHost({ trace, env = {}, spec: extra = {} }) {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   const definitions = [
     { name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } },
     { name: 'write', description: 'Write a file', parameters: { type: 'object', properties: {} } },
   ]
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => [...definitions, { name: TOOL_NAME, description: 'mirror', parameters: { type: 'object' } }],
-          executable: toolName => definitions.find(definition => definition.name === toolName),
+          getAll: () => [...definitions, { name: TOOL_NAME, description: 'mirror', parameters: { type: 'object' } }],
+          get: toolName => definitions.find(definition => definition.name === toolName),
           execute: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: `ran ${calls[0].name}` }], isError: false } }] }),
         }
       }

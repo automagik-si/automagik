@@ -15,8 +15,10 @@ import { STORE_FILE } from '../src/host/secret-store.js'
 import { redactor } from '../src/host/secrets.js'
 import { fakeContext } from './fake-ctx.js'
 import { textOf } from '../src/host/text.js'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { BasicCompactionEngine } from '@deepseek-ai/dsh-compaction-basic'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import LlmRuntime, { createUserMessage, LlmAdapter } from '@deepseek-ai/dsh-llm'
 import { Context } from '@deepseek-ai/cordis'
 import { agentEvents } from '@deepseek-ai/dsh-agent'
@@ -44,7 +46,7 @@ function bench({ meter = true, loaded = true, native = false } = {}) {
 // Only the agent admission boundary, persistence sink and LLM are test doubles.
 function backendBench({ priorNote } = {}) {
   const b = bench()
-  const session = new Session('s1')
+  const session = createSession('s1')
   session.append('request/header', { reason: 'initial', header: { config: { provider: 'p', model: 'm', maxTokens: 1000 } } })
   const messages = priorNote === undefined
     ? ['first '.repeat(200), 'second '.repeat(200), 'latest input']
@@ -114,7 +116,7 @@ for (const mode of ['explicit', 'explicit-failure', 'automatic']) test(`${mode} 
     assembly.resolve()
     try {
       await releaseAssembly.promise
-      const payload = { agent: b.agent, signal: new AbortController().signal, messages: [], step: 1 }
+      const payload = { agent: b.agent, modelSelection: { provider: 'p', model: 'm' }, signal: new AbortController().signal, messages: [], step: 1 }
       await b.preStep(payload, () => nativePreStep(payload, () => ({ kind: 'continue' })))
       assert.equal(b.calls.nativePressure, 0, 'native pressure compaction must not inherit expired Bot authority')
       await assert.rejects(b.compaction.compactNow(b.agent, payload.signal), /makes room on its own/)
@@ -298,7 +300,7 @@ test('real backend persists a checkpoint marker pair and restores the same Sessi
   assert.equal(b.calls.streams[0].messages.tag.kind, 'checkpoint')
   assert.equal(b.calls.streams[0].purpose, 'compaction')
   assert.equal(b.calls.streams[0].sessionId, 's1')
-  const restored = new Session('s1', events, b.session.header)
+  const restored = createSession('s1', events, b.session.header)
   assert.deepEqual(restored.deriveMessages(), b.session.deriveMessages())
   // The tiny per-Bot carry budget retains only the newest incoming message,
   // rather than using the plugin's 16k default.
@@ -532,12 +534,14 @@ async function switchBench({ perNode, routed = ['acp-codex', 'default'], reopene
   await ctx.plugin(LlmRuntime)
   ctx.llm.registerAdapter(['api'], new ApiRoute({ big: 1_000_000, small: 100_000 }, calls.api))
   ctx.llm.registerAdapter(['acp-codex'], new AgentRoute(calls.agent))
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(BasicCompactionEngine, {})
 
-  let session = new Session('s1')
+  let session = createSession('s1')
   session.append('request/header', { reason: 'initial', header: { config: { provider: routed[0], model: routed[1] } } })
   for (const text of ['first request', 'second request', 'latest request']) session.append('user/message', createUserMessage({ content: [{ type: 'text', text }], source: { kind: 'user' } }), { surfaceOp: 'append' })
-  if (reopened) session = Session.create('s1', session.snapshotEvents())
+  if (reopened) session = createSession('s1', session.snapshotEvents())
   const messagesBefore = session.deriveMessages().length
   // Every user message the record holds: a checkpoint condenses the surface, a switch moves
   // on, and neither deletes one.
@@ -587,7 +591,7 @@ async function switchBench({ perNode, routed = ['acp-codex', 'default'], reopene
     createSession: async (name) => {
       const id = `fresh${calls.created.length + 1}`
       calls.created.push(name)
-      const fresh = new Session(id)
+      const fresh = createSession(id)
       sessions.set(id, fresh)
       makeAgent(id, fresh, false)
       return id
@@ -616,9 +620,10 @@ async function switchBench({ perNode, routed = ['acp-codex', 'default'], reopene
     // a turn's first step an empty batch, which ends the turn as completed rather than
     // blocked (parts.js takeOverStep). Either way the loop prepares no request.
     let passed = false
-    const decision = await agent.dispatch.waterfall('agent/pre-step', { messages, turn: 1, step: 1, signal, modelSelection: { provider, model } }, () => { passed = true; return Promise.resolve({ kind: 'enter', messages: [] }) })
-    if (!passed) return { decision, stopped: true }
+    let decision
     try {
+      decision = await agent.dispatch.waterfall('agent/pre-step', { messages, turn: 1, step: 1, signal, modelSelection: { provider, model } }, () => { passed = true; return Promise.resolve({ kind: 'enter', messages: [] }) })
+      if (!passed) return { decision, stopped: true }
       return { decision, config: (await proto.prepareRequest.call(agent, 1, 1, { provider, model }, signal)).config }
     } catch (error) {
       return { decision, error }

@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-review'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { aside } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { credentialShapes } from '../src/host/redact.js'
@@ -45,7 +45,7 @@ const failedResult = (callId, decision) => ({
 })
 
 function reviewHost({ sandbox = 'danger-full-access', policy = 'ask', preset = 'auto', override = 'never', answer = 'allowed-once', tools = TOOLS, headerTools = tools, route = true, decisions = [], reviewTimeoutMs = 5000, holdBody = false, holdApproval = false, failCallRow = false, initialStep = 0 } = {}) {
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: initialStep })
   if (route) {
@@ -114,8 +114,8 @@ function reviewHost({ sandbox = 'danger-full-access', policy = 'ask', preset = '
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => tools,
-          executable: toolName => tools.find(definition => definition.name === toolName),
+          getAll: () => tools,
+          get: toolName => tools.find(definition => definition.name === toolName),
           execute: async ({ calls, agent: callAgent, signal }) => {
             const call = calls[0]
             if (signal?.aborted) return abortedResult(call.id)
@@ -238,7 +238,7 @@ test('#969 Auto: past the bound a call between steps is still AUTO_REVIEW_NO_STE
 })
 
 test('#969: a guard left by an older copy of this module (no listeners) is polled, not a 500', async () => {
-  const session = Session.create('older-guard')
+  const session = createSession('older-guard')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
   session.append('request/header', { header: { config: { provider: 'acp-probe', model: 'probe-model' }, tools: TOOLS }, reason: 'initial' })
@@ -251,7 +251,7 @@ test('#969: a guard left by an older copy of this module (no listeners) is polle
   guard.notify = () => {}
   const ctx = {
     get: name => name === 'tools'
-      ? { definitions: () => TOOLS, executable: n => TOOLS.find(t => t.name === n), execute: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: 'ran' }], isError: false } }] }) }
+      ? { getAll: () => TOOLS, executable: n => TOOLS.find(t => t.name === n), execute: async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: 'ran' }], isError: false } }] }) }
       : name === 'approval' ? { effectivePolicy: () => 'never' }
       : name === 'sandboxPolicy' ? { resolve: () => ({ mode: 'danger-full-access' }) }
       : name === 'agentPresets' ? { presetForSession: () => 'standard' }

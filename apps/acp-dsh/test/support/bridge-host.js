@@ -3,7 +3,8 @@
 // ends. The log is checked with the pinned v4 reader, the one a desktop reload runs. Every
 // Session, id and text here is synthetic.
 import assert from 'node:assert/strict'
-import { KNOWN_SESSION_EVENT_TYPES, Session } from '@deepseek-ai/dsh-session'
+import { KNOWN_SESSION_EVENT_TYPES } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 import { restoreReleasedV4Artifact } from '@deepseek-ai/dsh-session-format-v3-to-v4'
 import { Backchannel } from '../../src/host/backchannel.js'
 
@@ -41,7 +42,7 @@ export const ticks = async (count = 3) => {
  *   lets the bridge write unguarded, as it did before #958 (the fuzz's control).
  */
 export function bridgeHost({ id = 'probe-958', level = 'full', guard = true } = {}) {
-  const session = Session.create(id)
+  const session = createSession(id)
   const agent = { session }
   let turn = 0
   let step = 0
@@ -55,8 +56,8 @@ export function bridgeHost({ id = 'probe-958', level = 'full', guard = true } = 
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => TOOLS,
-          executable: toolName => TOOLS.find(tool => tool.name === toolName),
+          getAll: () => TOOLS,
+          get: toolName => TOOLS.find(tool => tool.name === toolName),
           execute: ({ calls }) => new Promise((resolve, reject) => { bodies.push({ call: calls[0], resolve, reject, done: false }) }),
         }
       }

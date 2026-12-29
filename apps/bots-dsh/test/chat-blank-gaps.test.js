@@ -1,7 +1,8 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import { nativeCss } from './native-css.js'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -39,10 +40,7 @@ const botCss = styles.exports.CONVERSATION_CSS
 // DSH ships React as module-loader seeds; the page gets only that published seed prefix,
 // never the application bootstrap.
 const assets = join(dirname(requireHarness.resolve('@deepseek-ai/dsh-web-frontend/package.json')), 'dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the harness supplies its React seed factory')
-const seedsJs = await bundleOf(`${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, { format: 'iife', resolveDir: assets })
+const seedsJs = await bundleOf(`globalThis.nativeSeeds = ${reactSource};`, { format: 'iife', resolveDir: assets })
 // The real CellEmpty, drawn by that React into the fixture's slots.
 const cellsJs = await bundleOf(`
   import { createElement as h, Fragment } from 'react'

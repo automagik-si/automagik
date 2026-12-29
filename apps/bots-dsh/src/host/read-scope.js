@@ -4,6 +4,7 @@ import { mkdir, open, unlink } from 'node:fs/promises'
 import { isAbsolute, join } from 'node:path'
 import { READ_SCOPE_CODE } from '../shared/read-scope.js'
 import { replaceFile } from './files.js'
+import { declaredTool, toolBindings } from './services.js'
 import { admitScopedRead, checkReadDispatch, scopedProviderOf } from './read-scope-provider.js'
 import {
   BINDING_REFUSAL, FOLDER_REFUSAL, PROVIDER_REFUSAL, READ_PATH, readableFolder, scopedArguments,
@@ -15,6 +16,7 @@ const rootRecord = record => record === null || Object.hasOwn(record, 'folder')
 
 export function install(rt) {
   const { ctx } = rt
+  const bindings = toolBindings(ctx)
   const directory = join(rt.home, 'session-read-scopes')
   const fileOf = id => join(directory, createHash('sha256').update(id).digest('hex') + '.json')
 
@@ -274,10 +276,11 @@ export function install(rt) {
   rt.readScopeOrphansForgotten = Promise.resolve().then(() => rt.load()).then(forgetOrphanReadScopes)
     .catch((error) => { rt.warn('ds-bot: earlier deleted Sessions\' file-tool records were not removed: %s', error); return [] })
 
-  function checkFileTool(binding, name, args, agent, toolSet, { skills = false } = {}) {
+  function checkFileTool(binding, name, args, agent, toolStep, { skills = false, captured } = {}) {
     const folder = boundFolder(binding)
     if (folder === null) return {}
-    const definition = ctx.tools.executable(name, agent, toolSet)
+    const definition = declaredTool(ctx.tools, bindings, name, agent, toolStep)
+    if (!definition || (skills && captured !== definition)) return { reason: PROVIDER_REFUSAL }
     if (scopedProviderOf(definition) === undefined) return { reason: PROVIDER_REFUSAL }
     const { reason } = scopedArguments(folder, name, args)
     if (reason !== undefined && skills) {
@@ -288,11 +291,11 @@ export function install(rt) {
     return { reason, folder, definition }
   }
 
-  async function readScopeAllowsAttachment(agent, path, toolSet) {
+  async function readScopeAllowsAttachment(agent, path, toolStep) {
     const session = agent.session
     try {
       const binding = await resolveBinding(session.id, session.header)
-      return checkFileTool(binding, 'read', { file_path: path }, agent, toolSet).reason === undefined
+      return checkFileTool(binding, 'read', { file_path: path }, agent, toolStep).reason === undefined
     } catch { return false }
   }
 
@@ -314,8 +317,9 @@ export function install(rt) {
     try {
       const binding = prepared.get(exec.token)
       if (binding === undefined) return deny(BINDING_REFUSAL)
-      const { reason, folder, definition } = checkFileTool(binding, exec.name, exec.arguments, exec.agent, exec.toolSet, { skills: true })
+      const { reason, folder, definition } = checkFileTool(binding, exec.name, exec.arguments, exec.agent, exec.toolStep, { skills: true, captured: exec.definition })
       if (reason !== undefined) return deny(reason)
+      if (folder !== undefined && exec.host !== undefined) return deny(PROVIDER_REFUSAL)
       if (folder !== undefined) admitScopedRead(exec, folder, definition)
       return undefined
     } catch {
@@ -324,7 +328,7 @@ export function install(rt) {
   })
   ctx.on('tools/execute', (exec, next) => {
     if (Object.hasOwn(READ_PATH, exec.name)) {
-      checkReadDispatch(exec, () => ctx.tools.executable(exec.name, exec.agent, exec.toolSet))
+      checkReadDispatch(exec, () => declaredTool(ctx.tools, bindings, exec.name, exec.agent, exec.toolStep))
     }
     return next()
   })

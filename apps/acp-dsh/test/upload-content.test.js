@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { agent as acpAgent, client as acpClient, methods, ndJsonStream, PROTOCOL_VERSION } from '@agentclientprotocol/sdk/unstable'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { fileHandleText, offloadedImageText, projectFilesToText, projectImagesForTextModel,
   projectOffloadedImages, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import { SessionFiles } from '../src/host/session-files.js'
@@ -29,12 +29,12 @@ const native = (bytes = data, mimeType = ref.mediaType) => ({ type: 'image', dat
 // records session/prompt params and ends the turn; this is not real-app acceptance.
 function host(t, overrides = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), 'acp-upload-')))
-  const session = Session.create('upload-test')
+  const session = createSession('upload-test')
   const rows = []
   const dshAgent = {
     id: session.id, session,
     model: { current: () => ({ provider: 'acp-upload', model: 'default' }) },
-    ctx: { tools: { register: () => () => {} } },
+    ctx: { tools: { include: () => () => {} } },
     followup: row => { rows.push(row); session.append('user/message', row, { surfaceOp: 'append' }) },
   }
   const reads = []
@@ -73,7 +73,7 @@ for (const imageOnly of [true, false]) test(`receipt admission preserves ${image
   assert.equal(saved.width, 622)
   assert.equal(saved.height, 251)
   const receiptId = uploads.stage(h.dshAgent, { type: 'image', attachment: saved, encodedBytes: data.length })
-  assert.equal(uploads.resolve({ session: Session.create('foreign') }, receiptId), undefined)
+  assert.equal(uploads.resolve({ session: createSession('foreign') }, receiptId), undefined)
   h.services.attachments = store
   const content = [{ type: 'file', receiptId }, ...imageOnly ? [] : [text('What is in this image?')]]
   assert.deepEqual(await controller.prompt({ sessionId: h.session.id, requestId: randomUUID(), content, mode: 'queue' }, { kind: 'user' }), { accepted: true })

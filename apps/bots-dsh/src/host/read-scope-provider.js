@@ -5,7 +5,6 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
 import { READ_SCOPE_CODE } from '../shared/read-scope.js'
 import { PROVIDER_REFUSAL, READ_PATH, scopedArguments } from './read-scope-policy.js'
-import { registerTrustedTool } from './tool-registrations.js'
 
 const providers = new WeakMap()
 const wallFileTools = new WeakMap()
@@ -31,7 +30,7 @@ export function checkReadDispatch(exec, resolveDefinition) {
   if (admission === undefined) return
   try {
     const definition = resolveDefinition()
-    if (admission.definition === definition && scopedProviderOf(definition) !== undefined) return
+    if (exec.definition === definition && admission.definition === definition && scopedProviderOf(definition) !== undefined) return
   } catch {
     // A failed lookup or provider check leaves the admission unverifiable.
   }
@@ -91,10 +90,10 @@ export function registerLocalReadTools(ctx, config, apply, { service, prototypes
       if (key !== 'tools') return Reflect.get(target, key, target)
       return {
         get: (...args) => target.tools.get(...args),
-        register(definition, options) {
+        register(definition) {
           const register = (tool) => {
-            if (memberWall === undefined || !verified) return target.tools.register(tool, options)
-            const dispose = registerTrustedTool(target.tools, tool, options)
+            if (memberWall === undefined || !verified) return target.tools.register(tool)
+            const dispose = target.tools.register(tool)
             wallFileTools.set(tool, () => target.fs)
             return dispose
           }

@@ -78,7 +78,7 @@ async function start(t, room, services, extraRooms, bots, llm, top, files = {}) 
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {} },
   })
-  ctx.tools.schemas = () => ['bash', 'read', 'write', 'omni_send', 'omni_messages', 'omni_chats'].map(name => ({ name }))
+  ctx.tools.getAll = () => ['bash', 'read', 'write', 'omni_send', 'omni_messages', 'omni_chats'].map(name => ({ name }))
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => { route = options; return register(options) }

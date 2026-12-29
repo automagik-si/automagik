@@ -7,7 +7,7 @@ import { requestedSkills } from './skill-library-call.js'
 import { chatPersonParts, personParts } from './skill-message.js'
 import { randomUUID } from 'node:crypto'
 import { carrierKeyOf } from '@deepseek-ai/dsh-scope'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { closesPart } from './caller-view.js'
 import { CONSECUTIVE_TOOL_ERROR_PAUSE, HANDOFF_ACK, LATE_ANSWER, MESSAGE_INLINE_MAX, REFERENCE_KIND, REPEAT_TOOL_CALL_PAUSE, REPEAT_TOOL_CYCLE_PAUSE, REPLY_KIND, SOURCE_KIND, STEER_CUT, cutByUpdate, switchCutBy } from './constants.js'
 import { cleanText } from './diagnostics.js'
@@ -86,7 +86,7 @@ const scheduleNotice = message => message?.source?.kind === 'schedule'
 // A step containing a handoff and any other opener needs a model reply.
 export const opensTurn = message => {
   const source = message?.source
-  return source?.kind === 'user' || source?.kind === 'retry' || source?.kind === REPLY_KIND
+  return source?.kind === 'user' || source?.kind === 'session-auto-resume' || source?.kind === 'retry' || source?.kind === REPLY_KIND
     || (source?.kind === 'schedule' && !scheduleNotice(message)) || source?.kind === SOURCE_KIND || opensByItself(source)
 }
 
@@ -1555,7 +1555,8 @@ export function install(rt) {
         }
         break
       case 'user/message': {
-        const source = event.data?.source
+        const original = event.data?.source
+        const source = original?.kind === 'session-auto-resume' ? rt.nativeResumeTrigger?.(id) ?? original : original
         let consumedResult
         // A batch can include the review reply after the turn's first input.
         if (entry.turn !== undefined && source?.kind === SOURCE_KIND) {

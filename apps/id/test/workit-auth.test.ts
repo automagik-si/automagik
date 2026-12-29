@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
 import clients from '../clients.json';
 import {
-  identityResources, localDeviceResources, localDeviceScopes, managedResources, oauthResourceOptions,
+  cimdResources, identityResources, localDeviceResources, localDeviceScopes, managedResources, oauthResourceOptions,
   productResources, workitScopes,
 } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
@@ -133,7 +133,7 @@ test('the seed installs Workit CLI and the Workit resource, linked to the two re
   expect(localDeviceScopes.filter(scope => workitScopes.includes(scope))).toEqual([]);
   const others = await db.prepare('SELECT identifier, allowedScopes FROM oauthResource WHERE identifier <> ?').bind(workit)
     .all<{ identifier: string; allowedScopes: string }>();
-  expect(others.results.length).toBe(localDeviceResources.length + identityResources.length);
+  expect(others.results.length).toBe(localDeviceResources.length + identityResources.length + cimdResources.length);
   for (const { identifier, allowedScopes } of others.results) {
     expect(JSON.parse(allowedScopes).filter((scope: string) => scope.startsWith('workit:')), identifier).toEqual([]);
   }

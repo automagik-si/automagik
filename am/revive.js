@@ -592,3 +592,45 @@ export function plistText({ runner, env = {}, wait = SERVICE_WAIT_S }) {
     ...(vars.length ? ["  <key>EnvironmentVariables</key><dict>", ...vars.map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`), "  </dict>"] : []),
     "</dict></plist>", ""].join("\n");
 }
+
+export const LEASE_SERVICE = "automagik-herdr-lease.service";
+export const LEASE_TIMER = "automagik-herdr-lease.timer";
+export const leaseServicePath = (home) => `${String(home).replace(/\/+$/, "")}/.config/systemd/user/${LEASE_SERVICE}`;
+export const leaseTimerPath = (home) => `${String(home).replace(/\/+$/, "")}/.config/systemd/user/${LEASE_TIMER}`;
+export const LEASE_SERVICE_MARK = "# Automagik Herdr: runs the task lease pass (am lease pass).";
+export const LEASE_TIMER_MARK = "# Automagik Herdr: starts the task lease pass every 5 minutes (am lease pass).";
+export const leaseServiceIsOurs = (text) => typeof text === "string" && text.startsWith(`${LEASE_SERVICE_MARK}\n`);
+export const leaseTimerIsOurs = (text) => typeof text === "string" && text.startsWith(`${LEASE_TIMER_MARK}\n`);
+
+export function leaseServiceText({ runner, env = {} }) {
+  const vars = serviceEnv(env).map(([k, v]) => `Environment=${envWord(`${k}=${v}`)}`);
+  return [LEASE_SERVICE_MARK, "[Unit]", "Description=Automagik Herdr: the task lease pass", "",
+    "[Service]", "Type=oneshot", ...vars,
+    `ExecStart=${unitWord(runner)} lease pass`,
+    "TimeoutStartSec=300", ""].join("\n");
+}
+
+export function leaseTimerText({ everyMin = 5 } = {}) {
+  return [LEASE_TIMER_MARK, "[Unit]", `Description=Automagik Herdr: start the task lease pass every ${everyMin} minutes`, "",
+    "[Timer]", `OnCalendar=*:0/${everyMin}`, "AccuracySec=30s", `Unit=${LEASE_SERVICE}`, "",
+    "[Install]", "WantedBy=timers.target", ""].join("\n");
+}
+
+export const LEASE_PLIST_LABEL = "dev.herdr.automagik-herdr-lease";
+export const leasePlistPath = (home) => `${String(home).replace(/\/+$/, "")}/Library/LaunchAgents/${LEASE_PLIST_LABEL}.plist`;
+export const LEASE_PLIST_MARK = "<!-- Automagik Herdr: runs the task lease pass every 5 minutes (am lease pass). -->";
+export const leasePlistIsOurs = (text) => typeof text === "string" && text.startsWith(`${PLIST_DECL}\n${LEASE_PLIST_MARK}\n`);
+
+export function leasePlistText({ runner, env = {}, everyMin = 5 }) {
+  const vars = serviceEnv(env);
+  const args = [runner, "lease", "pass"];
+  return [PLIST_DECL, LEASE_PLIST_MARK, '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0"><dict>',
+    `  <key>Label</key><string>${LEASE_PLIST_LABEL}</string>`,
+    "  <key>ProgramArguments</key><array>",
+    ...args.map((a) => `    <string>${xml(a)}</string>`),
+    "  </array>",
+    `  <key>StartInterval</key><integer>${everyMin * 60}</integer>`,
+    ...(vars.length ? ["  <key>EnvironmentVariables</key><dict>", ...vars.map(([k, v]) => `    <key>${xml(k)}</key><string>${xml(v)}</string>`), "  </dict>"] : []),
+    "</dict></plist>", ""].join("\n");
+}

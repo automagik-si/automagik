@@ -1,5 +1,27 @@
 {
   "entry": "main.js",
   "place": "none",
-  "title": "Automagik Sidebar"
+  "title": "Automagik Sidebar",
+  "palette": [
+    {
+      "title": "New Folder in the Sidebar",
+      "command": "am-sidebar.new-folder",
+      "group": "Automagik"
+    },
+    {
+      "title": "Fold All Folders",
+      "command": "am-sidebar.fold-all",
+      "group": "Automagik"
+    },
+    {
+      "title": "Unfold All Folders",
+      "command": "am-sidebar.unfold-all",
+      "group": "Automagik"
+    },
+    {
+      "title": "Automagik Version and Updates",
+      "command": "am-sidebar.update",
+      "group": "Automagik"
+    }
+  ]
 }

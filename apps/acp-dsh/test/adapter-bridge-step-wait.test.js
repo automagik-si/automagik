@@ -2,22 +2,22 @@ import assert from 'node:assert/strict'
 import { join } from 'node:path'
 import test from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
 
 const FAKE = join(import.meta.dirname, '..', 'dev', 'fake-agent.mjs')
 
 test('the adapter bridge reports a running prompt, including after re-mint', { timeout: 10_000 }, async t => {
-  const session = Session.create('adapter-step-wait')
+  const session = createSession('adapter-step-wait')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const definitions = []
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: name => {
-      if (name === 'tools') return { definitions: () => definitions, executable: name => definitions.find(tool => tool.name === name) }
+      if (name === 'tools') return { getAll: () => definitions, get: name => definitions.find(tool => tool.name === name) }
       if (name === 'approval') return { effectivePolicy: () => 'never' }
       if (name === 'sandboxPolicy') return { resolve: () => ({ mode: 'danger-full-access' }) }
       if (name === 'agentPresets') return { presetForSession: () => 'standard' }

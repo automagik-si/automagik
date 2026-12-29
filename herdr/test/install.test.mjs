@@ -19,6 +19,8 @@ const PACK_SRC = join(ROOT, "mods", "am-sidebar");
 const PRE_PR_939 = join(ROOT, "test", "fixtures", "pre-pr-939-cli.mjs");
 // The layout is its own top-level entry beside herdr/ (RFC 0011); the tarball carries it as layouts/automagik.json.
 const LAYOUT_SRC = join(ROOT, "..", "herdr-layout", "layouts", "automagik.json");
+/** The blocks of the pack's layout that are Herdr's own mods: every Herdr the layout is placed on has them. */
+const STOCK_MODS = ["changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"];
 const { OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_MODS, V020_LAYOUT_SHA256, parseMarker } = await import("../mods/am-sidebar/release.js");
 const { meterKey, publishMeter: publishMeterLane, writePointer } = await import("./meter-lane-fake.mjs");
 /** The meter build the test lane names (sequence 2000005). */
@@ -972,6 +974,8 @@ test("a v0.2.0-shaped home: rerunning install.sh installs the pack beside it, th
   const layout = join(s.appHome, "layouts", "automagik.json");
   mkdirSync(dirname(layout));
   writeFileSync(layout, v020);
+  // Herdr's own mods the pack's layout names (a Herdr without them holds the layout: below).
+  for (const m of STOCK_MODS) mkdirSync(join(s.mods, m), { recursive: true });
   const hand = {};
   for (const m of ["sidebar-chrome", "auto-tabs"]) {
     mkdirSync(join(s.mods, m));
@@ -1346,11 +1350,13 @@ test("a layout already showing the pack (the owner's main-agents): --yes switche
 // ---- #387: a kept layout still placing Herdr's workspace-status gets am-status in that block ----
 
 const SWAPPED = /swapped Herdr's workspace-status for am-status in /;
+/** A status bar block, as the pack's layout had until it stopped showing one: kept layouts still do. */
+const withStatus = (layout, mod) => ({ ...layout, children: [...layout.children, { id: "status", type: "block", size: { px: 28 }, content: { mod } }] });
 /** The owner's kept layouts: automagik.json (4-space, the status block still Herdr's) and a compact main-agents. */
 const keptLayouts = (s) => {
   const dir = join(s.appHome, "layouts");
   mkdirSync(dir, { recursive: true });
-  const automagik = `${JSON.stringify(JSON.parse(readFileSync(LAYOUT_SRC, "utf8")), null, 4)}\n`.replace('"mod": "am-status"', '"mod": "workspace-status"');
+  const automagik = `${JSON.stringify(withStatus(JSON.parse(readFileSync(LAYOUT_SRC, "utf8")), "workspace-status"), null, 4)}\n`;
   const agents = JSON.stringify({ id: "root", type: "row", children: [
     { id: "spaces", type: "block", content: { mod: "am-sidebar" } }, { id: "main", type: "block", content: { mod: "terminal" } },
     { id: "status", type: "block", size: { px: 28 }, content: { mod: "workspace-status" } }] });
@@ -1406,7 +1412,7 @@ test("#387: fresh install and repair change only unambiguous workspace-status bl
         neither: `${JSON.stringify({ id: "root", children: [sidebar] }, null, 2)}\n`,
       },
       runs: 1,
-      notices: [/Your layout neither \(.*\) shows the Automagik sidebar, but not the rest of the pack: .*the status bar with the pack version \(am-status\)/],
+      notices: [/Your layout neither \(.*\) shows the Automagik sidebar, but not the rest of the pack: .*the Back and Forward buttons \(am-back-forward\)/],
     },
     {
       what: "workspace-status placed twice",
@@ -1434,7 +1440,7 @@ test("#387: same-version repair preserves edits to the layout added by the pack"
   assert.equal(installed.code, 0, installed.err);
   assert.match(s.mark(), /^layout=added$/m);
 
-  const edited = JSON.parse(readFileSync(layout, "utf8"));
+  const edited = withStatus(JSON.parse(readFileSync(layout, "utf8")), "am-status");
   edited.children.find(({ id }) => id === "sidebar").size.px += 20;
   const expected = `${JSON.stringify(edited, null, 4)}\n`;
   writeFileSync(layout, expected.replace('"mod": "am-status"', '"mod": "workspace-status"'));
@@ -1458,6 +1464,32 @@ test("no herdr-app, or no status from it: the command is printed and nothing els
   assert.equal(nostatus.code, 0, nostatus.err);
   assert.match(nostatus.out, HINT);
   assert.deepEqual(s.herdrCalls(), []);
+});
+
+test("install.sh holds the pack's layout while Herdr lacks a mod it names, says so, and a rerun places it", (t) => {
+  const s = scratch(t);
+  const layout = join(s.appHome, "layouts", "automagik.json");
+  mkdirSync(dirname(layout), { recursive: true });
+  cpSync(join(ROOT, "test", "fixtures", "layout-v0.2.0.json"), layout);
+  // A v0.2 install: the sidebar under its old name, and a v1 marker.
+  mkdirSync(s.old, { recursive: true });
+  writeFileSync(join(s.old, "main.js"), "// v0.2's sidebar\n");
+  writeFileSync(join(s.old, "VERSION"), "0.2.2\n");
+  mkdirSync(s.state, { recursive: true });
+  writeFileSync(join(s.state, "installed-by-install.sh"), "version=0.2.2\nbefore=none\nlayout=added\n");
+  s.publish("9.9.0");
+  const r = s.run("--yes");
+  assert.equal(r.code, 0, r.err);
+  assert.match(r.out, /Held the automagik layout 9\.9\.0 ships: it shows changes, files, sheet-pane, sheet-side, sheet-tabs, not in mods\/.*update Herdr/);
+  // The old layout stays; only the migration's edits are in it (the sidebar's new name, #387's am-status).
+  const held = readFileSync(layout, "utf8");
+  assert.deepEqual(JSON.parse(held), JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "layout-v0.2.0.json"), "utf8")
+    .replaceAll('"spaces-agents"', '"am-sidebar"').replaceAll('"workspace-status"', '"am-status"')));
+  for (const m of STOCK_MODS) mkdirSync(join(s.mods, m), { recursive: true });
+  const again = s.run("--yes");
+  assert.equal(again.code, 0, again.err);
+  assert.equal(readFileSync(layout, "utf8"), readFileSync(LAYOUT_SRC, "utf8"));
+  assert.doesNotMatch(again.out, /Held the automagik layout/);
 });
 
 test("a layout the person copied by hand is never removed, even unchanged", (t) => {
@@ -2144,12 +2176,12 @@ test("#487, #525: uninstall reports what it knows about the pack's layout before
   const legacy = /Removing the pack with this script \(no Node 22\.7 or later\)\./;
   const unreadable = (why) => new RegExp(`${prefix} \\(${why}\\), and its own layout \\(${path}\\) does not read: its text names am-sidebar, ${drops}${AFTER}$`, "m");
   const stockNotice = new RegExp(`${removal}: ${textNames}, which leave mods/ with the pack\\. If Herdr shows it, Herdr drops it \\(plain Herdr instead\\): switch layouts \\(ctrl-shift-l\\), or run this installer again to put the pack back\\.$`, "m");
-  const stockMods = ["am-sidebar", "am-tabs"];
+  const stockMods = ["am-sidebar", "am-back-forward"];
   const uncheckedNotice = new RegExp(`${prefix} \\(${BAD_NAME}\\), and its own layout \\(${path}\\) could not be checked without Node 22\\.7 or later: ${textNames}, ${drops}${AFTER}$`, "m");
   const rows = [
     { what: "no answer, stock layout, Node", notice: stockNotice, mods: stockMods, route: /through its updater/ },
     { what: "no answer, stock layout, shell", node: false, notice: stockNotice, mods: stockMods, route: legacy },
-    { what: "no answer, linked stock layout", link: true, notice: new RegExp(`^Keeping the pack's own layout ${path} without knowing the layout Herdr shows \\(no layout from herdr-app status: [^)]*\\): \\S+/layouts is a link, your own folder, so it stays, but ${textNames}, which leave mods/ with the pack\\.`, "m"), mods: ["am-tabs"], quiet: /Removing the pack's own layout/ },
+    { what: "no answer, linked stock layout", link: true, notice: new RegExp(`^Keeping the pack's own layout ${path} without knowing the layout Herdr shows \\(no layout from herdr-app status: [^)]*\\): \\S+/layouts is a link, your own folder, so it stays, but ${textNames}, which leave mods/ with the pack\\.`, "m"), mods: ["am-back-forward"], quiet: /Removing the pack's own layout/ },
     { what: "bad shown name, stock layout, Node", shown: true, quiet: /its own layout|pack's own layout/ },
     { what: "no answer, truncated layout, Node", body: CUT_OFF, notice: unreadable(NO_ANSWER), quiet: /Removing the pack's own layout|could not be checked without Node/, route: /through its updater/ },
     { what: "bad shown name, truncated layout, Node", body: CUT_OFF, shown: true, notice: /and its own layout \(\S+\) does not read: its text names am-sidebar/, quiet: /could not be checked without Node/ },
@@ -3559,4 +3591,41 @@ test("a pack revive unit from before #1418 (no kept PATH) is refreshed by a reru
   assert.equal(theirs.code, 0, theirs.err + theirs.out);
   assert.equal(readFileSync(unit, "utf8"), "[Unit]\nDescription=mine\n");
   assert.equal(calls().length, 2);
+});
+
+test("--uninstall removes the marked Linux lease timer and leaves user files alone", (t) => {
+  const s = scratch(t, { os: "Linux" });
+  s.addHerdrApp();
+  s.publish("9.9.0");
+  const log = join(s.root, "lease-systemctl.log");
+  exe(join(s.bin, "systemctl"), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${log}"\nexit 0\n`);
+  const dir = join(s.home, ".config", "systemd", "user");
+  const service = join(dir, "automagik-herdr-lease.service");
+  const timer = join(dir, "automagik-herdr-lease.timer");
+  const userUnit = join(dir, "user.timer");
+  const install = () => s.run("--yes", "--no-usagemeter");
+  const uninstall = () => s.run("--uninstall", "--yes", "--no-usagemeter");
+  assert.equal(install().code, 0);
+  assert.equal(existsSync(service), false);
+  assert.equal(existsSync(timer), false);
+  const added = s.runCli("lease", "timer", "install");
+  assert.equal(added.code, 0, added.err);
+  assert.equal(existsSync(service), true);
+  assert.equal(existsSync(timer), true);
+  writeFileSync(userUnit, "[Timer]\nOnCalendar=daily\n");
+  const removed = uninstall();
+  assert.equal(removed.code, 0, removed.err + removed.out);
+  assert.equal(existsSync(service), false);
+  assert.equal(existsSync(timer), false);
+  assert.match(readFileSync(log, "utf8"), /^--user disable --now automagik-herdr-lease\.timer$/m);
+  assert.equal(readFileSync(userUnit, "utf8"), "[Timer]\nOnCalendar=daily\n");
+
+  assert.equal(install().code, 0);
+  writeFileSync(service, "[Service]\nType=oneshot\n");
+  writeFileSync(timer, "[Timer]\nOnCalendar=weekly\n");
+  const before = readFileSync(log, "utf8");
+  assert.equal(uninstall().code, 0);
+  assert.equal(readFileSync(service, "utf8"), "[Service]\nType=oneshot\n");
+  assert.equal(readFileSync(timer, "utf8"), "[Timer]\nOnCalendar=weekly\n");
+  assert.equal(readFileSync(log, "utf8"), before);
 });

@@ -1,3 +1,5 @@
+import { registerTeamTool, teamBinding } from '../src/host/services.js'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import fs, { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from 'node:fs'
@@ -14,10 +16,11 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { fileURLToPath } from 'node:url'
 import { apply as applyAcp } from '../../acp-dsh/index.js'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AssistantStreamAccumulator, createAssistantMessage, LlmAdapter, markAgentLoopRequest, textOnlyImageText } from '@deepseek-ai/dsh-llm'
 import * as timeoutPolicy from '@deepseek-ai/dsh-tool-call-timeout-policy'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolsService, defineTool } from '@deepseek-ai/dsh-tools'
 import { AgentRun } from '../../acp-dsh/src/host/acp.js'
 import { AcpAdapter } from '../../acp-dsh/src/host/adapter.js'
@@ -173,7 +176,7 @@ test('an available attachment read still follows the Solver’s workspace policy
   const bot = h.rt.botOf('solver')
   const inside = join(bot.workDir, 'attachment.txt')
   writeFileSync(inside, 'synthetic attachment')
-  h.ctx.tools.executable = () => ({})
+  h.ctx.tools.get = () => ({})
   assert.equal(await h.rt.canReadAttachedPath(agent, bot, outside), false)
   assert.equal(await h.rt.canReadAttachedPath(agent, bot, inside), true)
 })
@@ -438,7 +441,11 @@ async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = fal
   })
   solver.ctx.tools.register(commandTool)
 
+  // The public registry has no alias insertion. Translate at the bridge
+  // boundary so the call, approval and execution share the actual definition.
+  const aliases = new Map()
   const openCall = (name, args, options = {}) => {
+    name = aliases.get(name) ?? name
     const agent = options.agent ?? solver
     const callId = options.callId ?? `bridge-${++n}`
     const abort = new AbortController()
@@ -459,6 +466,7 @@ async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = fal
     return { agent, callId, abort, dispatch, execute }
   }
   const start = (name, args, options = {}) => {
+    name = aliases.get(name) ?? name
     const call = openCall(name, args, options)
     const request = {
       agent: call.agent, toolName: name, callId: call.callId, reason: options.reason ?? `Claude Code (fixture): ${name}`,
@@ -491,8 +499,8 @@ async function bridgeFixture(t, { pocket = false, extra = {}, withPolicies = fal
     }
   }
   const alias = name => {
-    const layer = root.tools.layers.peek(solver).tools
-    t.after(layer.insert(mcpNameOf(name), layer.get(name)))
+    assert.ok(root.tools.get(name, solver))
+    aliases.set(mcpNameOf(name), name)
   }
   return { ...h, root, agentFor, solver, openCall, start, attempt, desktop, team, audit, bodies,
     dispatchSignals, cardCounts, alias, reinstall }
@@ -563,8 +571,8 @@ for (const prefixed of [false, true]) test(`T1 Claude Code bridge Solver reaches
   assert.equal(track().last?.done, true)
   assert.equal(track().delivered, true)
   assert.deepEqual(h.rt.stopsView(), [])
-  const ordinary = { [nameOf('message_bot')]: 2, [nameOf('bash')]: 2 }
-  await until(() => h.cardCounts().pocket[nameOf('bash')] === 2)
+  const ordinary = { message_bot: 2, bash: 2 }
+  await until(() => h.cardCounts().pocket.bash === 2)
   assert.deepEqual(h.cardCounts(), { desktop: ordinary, team: ordinary, pocket: ordinary })
   const asked = h.audit.filter(event => event.type === 'approval/asked')
   assert.deepEqual(h.bodies, asked.map(event => [event.toolName, event.callId]))
@@ -619,6 +627,19 @@ test('T2 only the direct current Solver gets the exact scoped registration answe
   assert.equal(guardOnly.text, noSolverRequest)
 })
 
+function registrationFixture(agent) {
+  const original = teamBinding(agent, progressName)
+  let dispose = original.dispose
+  return {
+    get: name => teamBinding(agent, name),
+    set(name, entry) {
+      assert.equal(name, progressName)
+      dispose()
+      dispose = entry === original ? registerTeamTool(agent.ctx.tools, entry.definition) : agent.ctx.tools.register(entry.definition)
+    },
+  }
+}
+
 test('H5 and AC-6 use the ordinary card when the registration or call proof is missing or changes', async t => {
   const h = await bridgeFixture(t)
   const args = { action: 'status' }
@@ -637,9 +658,8 @@ test('H5 and AC-6 use the ordinary card when the registration or call proof is m
   h.rt.botOfSession = () => { throw new Error('fixture owner failed') }
   await ordinary()
   h.rt.botOfSession = botOfSession
-  const tools = h.root.tools.layers.peek(h.solver).tools
-  const actual = tools.get(progressName)
-  const entries = tools.data
+  const entries = registrationFixture(h.solver)
+  const actual = entries.get(progressName)
   try {
     // A second registration of the same definition is still untrusted.
     entries.set(progressName, { ...actual })
@@ -665,7 +685,7 @@ test('AC-6 a replacement after the host answer still needs ordinary approval', a
     return
   }
   assert.equal(await call.approval, 'allowed-once')
-  const entries = h.root.tools.layers.peek(h.solver).tools.data
+  const entries = registrationFixture(h.solver)
   const actual = entries.get(progressName)
   let executions = 0
   entries.set(progressName, { ...actual, definition: {
@@ -843,7 +863,7 @@ for (const { change, pick } of [
     t.after(() => call.abort.abort())
     assert.equal(await call.approval, 'allowed-once')
     const rt = change.startsWith('reinstall') ? await h.reinstall() : h.rt
-    const entries = h.root.tools.layers.peek(h.solver).tools.data
+    const entries = registrationFixture(h.solver)
     const actual = entries.get(progressName)
     let executions = 0
     if (change !== 'reinstall') {
@@ -851,7 +871,7 @@ for (const { change, pick } of [
         ...actual.definition, ...(change === 'timeout' ? { timeoutMs: 8000 } : {}),
         execute() { executions += 1; return 'replacement ran' },
       } })
-      t.after(() => entries.set(progressName, actual))
+      // The Agent scope owns and disposes this final replacement.
     }
     const run = call.run()
     await immediate()
@@ -1534,17 +1554,18 @@ async function nativeMirror(t, h, provider = 'acp-codex') {
   for (const listener of h.ctx.listeners.get('tools/execute')) ctx.on('tools/execute', listener)
   const agent = h.agentOf('solver')
   const cwd = h.rt.botOf('solver').workDir
-  agent.session = Session.create(agent.id)
+  agent.session = createSession(agent.id)
   agent.session.append('request/header', { header: { config: { provider, model: 'default' } } })
   const codex = provider === 'acp-codex'
   const name = codex ? 'Codex fixture' : 'Claude fixture'
   const scope = createScope(agents, agent)
   agent.ctx = scope.ctx
   const adapter = new AcpAdapter(ctx, new Map([[provider, { name }]]))
+  agent.model = { current: () => ({ provider }) }
   adapter.registerMirror(agent)
   t.after(async () => { adapter.dispose(); await scope.dispose(); await ctx.fiber.dispose() })
   const signal = new AbortController().signal
-  const resolve = () => ctx.tools.resolve({ agent, modelSelection: { provider, model: 'default' }, signal })
+  const resolve = () => ToolStep.capture(ctx.tools, agent)
 
   async function mirror(runId, { command = "/bin/bash -lc 'fake check-a'", exit = 0, adjust, beforeExit, beforeMirror } = {}) {
     const opened = structuredClone(codexExecute)
@@ -1570,13 +1591,9 @@ async function nativeMirror(t, h, provider = 'acp-codex') {
     assert.deepEqual(await run.next(signal), { type: 'tool', id: tool.id })
     const id = `acp-${runId}`
     adapter.live.set(agent.id, { run, name, native: true, calls: new Set([id]), toolIds: new Map([[id, tool.id]]) })
-    const toolSet = await resolve()
-    try {
-      const batch = await ctx.tools.execute({ calls: [{ id, name: 'acp_tool', arguments: JSON.stringify(args) }], agent, signal, toolSet })
-      return batch.results[0].result
-    } finally {
-      toolSet.dispose()
-    }
+    const toolStep = await resolve()
+    const batch = await ctx.tools.execute({ calls: [{ id, name: 'acp_tool', arguments: JSON.stringify(args) }], agent, signal, toolStep })
+    return batch.results[0].result
   }
   return { cwd, mirror, mirrorUpdates }
 }
@@ -3308,7 +3325,7 @@ function wireHost(t, home = mkdtempSync(join(tmpdir(), 'solver-pin-wire-')), ack
     }
     ctx.agents = { get: id => {
       const agent = agentOf(id)
-      agent.ctx.tools.register ??= () => () => {}
+      agent.ctx.tools.include ??= () => () => {}
       return agent
     }, list: () => [] }
     ctx.llm.listProviders = () => ctx.adapters?.at(-1)?.routes.map(id => ({ id, name: id })) ?? []
@@ -4403,8 +4420,8 @@ function answeringReviewer(t, h, { native = false, capable = true, shared = fals
     : native ? reviewerModel : { provider: 'acp-review-fixture', model: 'default' }
   const { provider } = route
   const agent = h.agentOf('reviewer')
-  agent.ctx.tools.register = () => () => {}
-  const session = loopSession ?? Session.create(agent.id)
+  agent.ctx.tools.include = () => () => {}
+  const session = loopSession ?? createSession(agent.id)
   const folder = shared ? h.rt.botOf('solver').workDir : join(h.home, 'reviewer-folder')
   mkdirSync(folder, { recursive: true })
   if (!loopSession) {

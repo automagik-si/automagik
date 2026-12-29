@@ -1,3 +1,4 @@
+import { Session } from '@deepseek-ai/dsh-session-store'
 // Antigravity with the Bot team's native-tools switch (#1564): the plugin's real wiring with a
 // cliHome (agy's own isolated home), and an `agy` that is a shell script running the fake ACP
 // agent. It records its argv, environment and pid, answers an agy version, and writes agy's own
@@ -10,7 +11,7 @@ import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 import { apply, SERVICE } from '../../index.js'
 import { fakeContext } from '../../../bots-dsh/test/fake-ctx.js'
 
@@ -255,9 +256,9 @@ export function agyWorld(t, { sandbox = true, version, registry, platform = proc
     catalogHome: join(dir, 'catalog'), ...(withHome ? { cliHome } : {}), platform, ...deps,
   })
   t.after(async () => {
-    for (const dispose of disposers) dispose?.()
+    for (const dispose of disposers) await dispose?.()
     await sleep(50)
-    rmSync(dir, { recursive: true, force: true })
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
   })
   const service = services[SERVICE]
   const read = file => {
@@ -294,11 +295,11 @@ export function agyWorld(t, { sandbox = true, version, registry, platform = proc
   const postExecute = (exec, result) => waterfall(listeners.get('tools/post-execute') ?? [], () => ({ kind: 'accept' }),
     (listener, next) => listener(exec, result, next))
   function chat(id = team?.id ?? 'chat') {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
     team?.attach(session)
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
-    const agent = { session, ctx: { tools: { register: () => () => {} } } }
+    const agent = { session, ctx: { tools: { include: () => () => {} } } }
     agents.set(id, agent)
     const history = []
     async function turn(message, prior = [], signal) {

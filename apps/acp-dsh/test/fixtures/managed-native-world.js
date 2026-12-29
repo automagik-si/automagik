@@ -3,7 +3,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createAssistantMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 import { AcpAdapter } from '../../src/host/adapter.js'
 import { AGENTS } from '../../src/host/agents.js'
 import { Backchannel } from '../../src/host/backchannel.js'
@@ -37,8 +37,8 @@ export function nativeWorld(t, { identity, hidden, managed = true, env, policySt
   const tools = ['bash', 'read', 'list_bots'].map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
   const services = {
     tools: {
-      definitions: () => tools,
-      executable: name => tools.find(tool => tool.name === name),
+      getAll: () => tools,
+      get: name => tools.find(tool => tool.name === name),
       execute: async ({ calls: [call] }) => {
         executed.push(call.name)
         return { results: [{ callId: call.id, result: { content: [{ type: 'text', text: `ran ${call.name}` }] } }] }
@@ -99,10 +99,10 @@ export function nativeWorld(t, { identity, hidden, managed = true, env, policySt
   const events = event => (existsSync(path) ? readFileSync(path, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) : [])
     .filter(row => row.event === event)
   function chat(id, { cwd = dir, header } = {}) {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd, ...header })
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd, ...header })
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
-    const agent = { session, ctx: { tools: { register: () => () => {} } } }
+    const agent = { session, ctx: { tools: { include: () => () => {} } } }
     agents.set(id, agent)
     const history = []
     async function turn(message, provider = CLAUDE, generated = [], model = 'default') {

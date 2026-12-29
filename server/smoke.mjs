@@ -8,6 +8,8 @@
 //   node server/smoke.mjs [automagik-server:local]
 import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { GATE_VIEW, GATE_VIEW_MOUNT, MEASUREMENT_MARKER, PROFILE, RUN_SECRETS_DIR } from './lib.mjs'
 import { BOTS_GUARD_SINCE, compareRelease } from './profile-state.mjs'
@@ -26,6 +28,31 @@ const signerData = `${name}-signer-data`
 const runnerData = `${name}-runner`
 const botFiles = `${name}-bot-files`
 const START_TIMEOUT_MS = 240_000
+
+export const SMOKE_CREDENTIALS_YAML = 'version: 1\nrefs:\n  DEEPSEEK_API_KEY: smoke-only\n'
+export const PREPARE_SMOKE_CREDENTIALS_SCRIPT = `
+  const assert = require('node:assert/strict')
+  const fs = require('node:fs')
+  const path = require('node:path').join(process.env.DSH_HOME, '.credentials.yaml')
+  const marker = path + '.smoke-planted'
+  if (!fs.existsSync(path)) {
+    fs.writeFileSync(path, ${JSON.stringify(SMOKE_CREDENTIALS_YAML)}, { mode: 0o600 })
+    fs.chmodSync(path, 0o600)
+    fs.writeFileSync(marker, '1\\n', { mode: 0o600 })
+    fs.chmodSync(marker, 0o600)
+  }
+  fs.accessSync(path, fs.constants.R_OK)
+  assert.equal(fs.lstatSync(path).mode & 0o7777, 0o600)
+`
+export const CLEANUP_SMOKE_CREDENTIALS_SCRIPT = `
+  const fs = require('node:fs')
+  const path = require('node:path').join(process.env.DSH_HOME, '.credentials.yaml')
+  const marker = path + '.smoke-planted'
+  if (fs.existsSync(marker)) {
+    fs.rmSync(path, { force: true })
+    fs.rmSync(marker, { force: true })
+  }
+`
 
 const docker = async (args, options = {}) => {
   const { stdout, stderr } = await run('docker', args, { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, ...options })
@@ -75,6 +102,16 @@ async function waitForHealthy() {
     await sleep(1000)
   }
   throw new Error(`Docker's health check did not turn healthy\n${await logsOf()}`)
+}
+
+async function waitForStartupLine(timeoutMs = 15_000) {
+  const started = Date.now()
+  for (;;) {
+    const logs = await logsOf()
+    if (/automagik-web: startup: http:\/\/127\.0\.0\.1:3081\//.test(logs)) return logs
+    if (Date.now() - started >= timeoutMs) throw new Error('no startup line')
+    await sleep(250)
+  }
 }
 
 async function smokeMultiuser(content) {
@@ -325,8 +362,7 @@ async function main() {
     check().catch(error => { console.error(error.message); process.exitCode = 1 })
   `])
 
-  const logs = await logsOf()
-  check(/automagik-web: startup: http:\/\/127\.0\.0\.1:3081\//.test(logs), 'no startup line')
+  const logs = await waitForStartupLine()
   const socket = herdrCoreSocket(SMOKE_HC_SESSION)
   check(logs.includes(`automagik-web: herdr-core: serving on ${socket}`), `herdr-core did not start on ${socket}`)
   check(!/(?<![A-Za-z0-9_])token=(?!<redacted>)\S+/.test(logs), 'the launch token is in the log')
@@ -423,14 +459,8 @@ async function main() {
   `])
   say(`restart: 401 after ${restarted401} ms, profile kept`)
 
-  // Plant a saved model credential in DSH before starting the gate as the same uid.
-  await docker(['exec', name, '/nodejs/bin/node', '-e', `
-    const fs = require('node:fs')
-    const path = require('node:path').join(process.env.DSH_HOME, '.credentials.yaml')
-    if (fs.existsSync(path)) fs.renameSync(path, path + '.smoke-backup')
-    fs.writeFileSync(path, 'deepseek: { apiKey: smoke-only }\\n', { mode: 0o600 })
-    fs.accessSync(path, fs.constants.R_OK)
-  `])
+  // Keep DSH's own versioned .credentials.yaml intact; plant a version-1 fallback only if absent.
+  await docker(['exec', name, '/nodejs/bin/node', '-e', PREPARE_SMOKE_CREDENTIALS_SCRIPT])
 
   // The opt-in gate shares the namespace, never its writable state. No public port.
   await docker(['volume', 'create', gateVolume])
@@ -527,13 +557,7 @@ async function main() {
   say('gate: 401 healthy, separate store invisible to DSH, DSH mount read-only')
   say('claim: private 0600 files/socket, no code in logs or HTTP, local reset works in the image')
   await docker(['rm', '--force', gateName])
-  await docker(['exec', name, '/nodejs/bin/node', '-e', `
-    const fs = require('node:fs')
-    const path = require('node:path').join(process.env.DSH_HOME, '.credentials.yaml')
-    const backup = path + '.smoke-backup'
-    if (fs.existsSync(backup)) fs.renameSync(backup, path)
-    else fs.rmSync(path, { force: true })
-  `])
+  await docker(['exec', name, '/nodejs/bin/node', '-e', CLEANUP_SMOKE_CREDENTIALS_SCRIPT])
 
   // The key file: 0400 is taken, anything group- or other-readable stops the start.
   await docker(['exec', name, '/nodejs/bin/node', '-e', 'const fs=require("fs"); fs.writeFileSync("/data/secrets/deepseek-api-key", "sk-smoke\\n", { mode: 0o400 }); fs.chmodSync("/data/secrets/deepseek-api-key", 0o400)'])
@@ -556,19 +580,21 @@ async function main() {
   console.log(`SMOKE OK image=${image} health=401 start_to_401_ms=${startTo401} uid=1000`)
 }
 
-try {
-  await main()
-} catch (error) {
-  console.error(`[smoke] FAILED: ${error?.stack ?? error}`)
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    console.error(`[smoke] last logs:\n${(await logsOf()).split('\n').slice(-60).join('\n')}`)
-  } catch {}
-  process.exitCode = 1
-} finally {
-  await docker(['rm', '--force', memberName]).catch(() => {})
-  for (const temp of [memberData, publicKeys, signerData, runnerData, botFiles]) await docker(['volume', 'rm', '--force', temp]).catch(() => {})
-  await docker(['rm', '--force', gateName]).catch(() => {})
-  await docker(['volume', 'rm', '--force', gateVolume]).catch(() => {})
-  await docker(['rm', '--force', name]).catch(() => {})
-  await docker(['volume', 'rm', '--force', volume]).catch(() => {})
+    await main()
+  } catch (error) {
+    console.error(`[smoke] FAILED: ${error?.stack ?? error}`)
+    try {
+      console.error(`[smoke] last logs:\n${(await logsOf()).split('\n').slice(-60).join('\n')}`)
+    } catch {}
+    process.exitCode = 1
+  } finally {
+    await docker(['rm', '--force', memberName]).catch(() => {})
+    for (const temp of [memberData, publicKeys, signerData, runnerData, botFiles]) await docker(['volume', 'rm', '--force', temp]).catch(() => {})
+    await docker(['rm', '--force', gateName]).catch(() => {})
+    await docker(['volume', 'rm', '--force', gateVolume]).catch(() => {})
+    await docker(['rm', '--force', name]).catch(() => {})
+    await docker(['volume', 'rm', '--force', volume]).catch(() => {})
+  }
 }

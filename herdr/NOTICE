@@ -9,9 +9,15 @@ mods/*/LICENSE where a mod derives from one; before v0.5.0 the folders were name
 sidebar-chrome, md-menu, auto-tabs, new-menu-tui, mod-manager and automations, in this order):
   mods/am-sidebar       from Herdr's `spaces` 0.1.7 — modified throughout; see its own NOTICE,
                         LICENSE-automagik and LICENSE-herdr (the bot view, characters, form,
-                        Start/Attach, briefing and the space icon dialog are this pack's). Its layout is the root
-                        herdr-layout/layouts/automagik.json, so Herdr does not dock a second sidebar.
-  mods/am-footer        from Herdr's `workspace-chrome` 0.1.11 — changed: main.js, mod.json; added: puzzle.svg, bot.svg and layers.svg (Lucide, ISC; bot.svg as Herdr ships it in frame/welcome)
+                        Start/Attach, briefing and the space icon dialog are this pack's). Its view, folders, menus
+                        and Color & Icon dialog (side*.js) and 21 icons are ported from
+                        stefanoginella/herdr-powertools (Apache-2.0; notice below), changed.
+  herdr-layout/layouts/automagik.json
+                        from Herdr's `main` layout 0.1.21 — changed: the sidebar column, the row with Back and
+                        Forward, the terminal menu. It is its own root folder, so Herdr does not
+                        dock a second sidebar.
+  mods/am-footer        from Herdr's `workspace-chrome` 0.1.11 — changed: main.js, mod.json; added: puzzle.svg, bot.svg and layers.svg (Lucide, ISC; bot.svg as Herdr ships it in frame/welcome); monitor.svg,
+                        server.svg and chevron-right.svg copied unchanged from `workspace-chrome` 0.1.21
   mods/am-status        from Herdr's `workspace-status` 0.1.12 — changed: main.js, mod.json; added: label.js,
                         RECIPE.md; monitor.svg, server.svg and branch.svg copied unchanged from
                         `workspace-chrome` as Herdr 0.1.12 ships it (am-footer's 0.1.11 is
@@ -33,6 +39,11 @@ repeated here, as MIT requires; that file, not the mod's Apache LICENSE, is the 
   mods/am-automations   from DnzzL/herdr-automations — changed: main.js (fork header; agent list
                         in agents.js), mod.json (title "Automagik Automations"); added: RECIPE.md,
                         agents.js (retired agents hidden). Code otherwise upstream.
+  mods/am-back-forward  from PostHog/herdr's back-forward (MIT), by way of stefanoginella/herdr-powertools'
+                        packages/back-and-forward (commit 9211d2929e2db74cf32f39b9d6ef33fb53886297) —
+                        changed: main.js, mod.json; history.js and alias.js (that repository's own,
+                        Apache-2.0) unchanged but for their headers; added: RECIPE.md. Its MIT notice is
+                        its LICENSE, repeated below; LICENSE-APACHE covers alias.js and the icons.
   herdr/scheduler       from DnzzL/herdr-automations v0.12.1 (commit 900b4f25, 2026-11-04): the
                         scheduler the automations run on, a Go binary of its own, not a mod and
                         never in the pack. Copied byte for byte except the paths its UPSTREAM.md
@@ -77,6 +88,30 @@ repeated here, as MIT requires; that file, not the mod's Apache LICENSE, is the 
   MIT License
 
   Copyright (c) 2026 Thomas Legrand
+
+  Permission is hereby granted, free of charge, to any person obtaining a copy
+  of this software and associated documentation files (the "Software"), to deal
+  in the Software without restriction, including without limitation the rights
+  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+  copies of the Software, and to permit persons to whom the Software is
+  furnished to do so, subject to the following conditions:
+
+  The above copyright notice and this permission notice shall be included in all
+  copies or substantial portions of the Software.
+
+  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+  AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+  LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+  OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+  SOFTWARE.
+
+  PostHog/herdr back-forward:
+
+  MIT License
+
+  Copyright (c) 2026 PostHog Inc.
 
   Permission is hereby granted, free of charge, to any person obtaining a copy
   of this software and associated documentation files (the "Software"), to deal
@@ -143,6 +178,16 @@ repeated here, as MIT requires; that file, not the mod's Apache LICENSE, is the 
   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
   SOFTWARE.
+
+mods/am-sidebar's side*.js view and mods/am-back-forward/alias.js are derived from
+https://github.com/stefanoginella/herdr-powertools (commit 9211d2929e2db74cf32f39b9d6ef33fb53886297),
+Apache-2.0. Its NOTICE reads, for those parts (in full in mods/am-sidebar/NOTICE):
+
+  Herdr Power Tools
+  Copyright 2026 Stefano Ginella
+
+  This repository includes files derived from Herdr (https://herdr.dev), which is
+  licensed under the Apache License, Version 2.0.
 
 mods/am-quota is this pack's own code, written against CLIProxyAPI's management API. The idea — a
 panel that reads each account's quota and switches the local credential — comes from

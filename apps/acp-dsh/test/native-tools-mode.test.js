@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 // Native-tools mode (`nativeTools`, #1564): Claude Code keeps its own tools and the dsh bridge
 // serves only Automagik's extras. With the setting absent or false nothing changes: the agent's
 // built-in tools are off, the bridge serves the whole preset and a built-in call is drift. With
@@ -17,9 +18,9 @@ import { Context } from '@deepseek-ai/cordis'
 import { apply as applyAutoReview } from '@deepseek-ai/dsh-experimental-auto-review'
 import { createAssistantMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { Config } from '../index.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { AGENTS } from '../src/host/agents.js'
@@ -54,7 +55,7 @@ const PRESET = ['bash', 'job_output', 'read', 'write', 'edit', 'read_image', 'gl
 const EXTRAS = ['working_directory', 'workflow', 'create_goal', 'message_bot', 'ask_user', 'show_view', 'remember', 'recall', 'list_bots']
 const toolsCtx = (names = PRESET, sandbox = WRITE) => ({
   get: name => ({
-    tools: { definitions: () => names.map(n => ({ name: n, description: n, parameters: { type: 'object', properties: {} } })), executable: () => ({}) },
+    tools: { getAll: () => names.map(n => ({ name: n, description: n, parameters: { type: 'object', properties: {} } })), executable: () => ({}) },
     sandboxPolicy: { resolve: () => ({ mode: sandbox }) },
     approval: { effectivePolicy: () => 'ask' },
   })[name],
@@ -198,13 +199,13 @@ async function world(t, { level = WRITE, nativeTools, dshTools, answer = 'allowe
     for (const pid of pids()) { try { process.kill(pid, 'SIGKILL') } catch {} }
     adapter.dispose()
     backchannel.dispose()
-    await ctx.root.fiber.dispose()
+    await ctx[Symbol.for('cordis.root')].fiber.dispose()
     rmSync(dir, { recursive: true, force: true })
   })
 
   const chat = (id) => {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
-    const agent = { session, status: 'idle' }
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    const agent = { session, status: 'idle', model: { current: () => ({ provider: PROVIDER }) } }
     const scope = createScope(scopes, agent)
     t.after(() => scope.dispose())
     agent.ctx = scope.ctx
@@ -227,15 +228,11 @@ async function world(t, { level = WRITE, nativeTools, dshTools, answer = 'allowe
         message: createAssistantMessage({ content: [{ type: 'tool-call', id: block.id, name: block.name, arguments: block.arguments }], source: { provider: PROVIDER, model: 'default' } }),
       }, { surfaceOp: 'append' })
       const signal = new AbortController().signal
-      const toolSet = await ctx.tools.resolve({ agent, modelSelection: { provider: PROVIDER, model: 'default' }, signal })
-      try {
-        const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolSet, maxParallelToolCalls: 1 })
-        const result = batch.results[0].result
-        messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
-        return result
-      } finally {
-        toolSet.dispose()
-      }
+      const toolStep = ToolStep.capture(ctx.tools, agent)
+      const batch = await ctx.tools.execute({ calls: [{ id: block.id, name: block.name, arguments: block.arguments }], agent, signal, log: { turn: 1, step: 1 }, toolStep, maxParallelToolCalls: 1 })
+      const result = batch.results[0].result
+      messages.push({ role: 'tool', toolCallId: block.id, source: { kind: 'tool', callId: block.id }, content: result.content, isError: result.isError === true })
+      return result
     })(), 'the tool call')
     const say = text => messages.push(said(text))
     const drifts = () => session.snapshotEvents().filter(event => event.type === 'plugin:acp-dsh/toolset-drift')

@@ -125,14 +125,14 @@ import { installPeopleCard } from './bot-settings.js'
 import * as gatedShared from './gated-shared.js'
 import { MIGRATION_NOTICE_CSS, MigrationNotices, migrationFace } from './migration-notice.js'
 import { DesktopAccount, DESKTOP_ACCOUNT_CSS } from './desktop-account.js'
+import { workspaceFileOpener } from './workspace-file.js'
 
 export const inject = ['sessions', 'uiWorkspace', 'uiConversation', 'slots', 'theme', 'layout']
 // What a state answer carries that is not roster data, or is kept apart from it.
 const LIVE_OWN = new Set(['revision', 'unchanged', 'activity', 'work', 'memoryNews', 'memoryReviews', 'liveKey', 'computerLive'])
 
-// rc.2 wraps its turn navigation immediately before the transcript's scroll
-// container. Use the flow anchor and virtual row index, which survive locale and CSS builds.
-const ROOM_RAIL = 'div:has(+ div > div > [data-chat-flow]) > nav'
+// DSH may insert a chat aside between the turn rail and the transcript.
+const ROOM_RAIL = 'div:has(~ [data-conversation-overscroll] > div > [data-chat-flow]) > nav'
 const ROOM_OPENING_RAIL_CSS = `
 html[data-bot-opening="rail"] ${ROOM_RAIL},
 html[data-bot-opening="first"] ${ROOM_RAIL} button[data-index="0"] { display: none !important }
@@ -193,6 +193,8 @@ function OpeningAwareHeader(props) {
 // bundle through `dsh.client.external`). They share this module instance: one interface
 // dictionary, one roster, and the registries of extend.js.
 let currentFace = null
+// DSH's right column while the surface is up, for openWorkspaceFile.
+let currentSidebar = null
 const roleToolCards = Object.freeze({
   ...toolCards,
   register: (names, render, options) => toolCards.register(names, typeof render === 'function' ? props => {
@@ -229,6 +231,10 @@ export const omni = Object.freeze({
   }),
   // The roster and actions of the running surface, or null before it runs.
   face: () => currentFace?.() ?? null,
+  // openWorkspaceFile(sessionId, relPath, options?): open a workspace-relative file of that
+  // Session in DSH's right column (its document preview, which reloads on change). Options go
+  // to the column's openResource. True once opened; false for a refused path or no column.
+  openWorkspaceFile: workspaceFileOpener(() => currentSidebar?.()),
 })
 
 // DSH's own settings pages (its ui-settings plugins), which Harness settings already lists.
@@ -508,6 +514,7 @@ function applyOwner(ctx, { gated = false } = {}) {
   const selfUpdateStatusSource = createSource(null)
   if (gated) ctx.effect(() => onRetire(() => {
     currentFace = null
+    currentSidebar = null
     for (const [source, empty] of [[roster, EMPTY_ROSTER], [ui, emptyUi], [work, { bots: {}, approvals: [] }],
       ...[hostHolds, activity, live, computer, cards, heldCards, turnClock, memoryNews].map(source => [source, {}])]) {
       try { source.set(empty) } catch { /* Continue even if a subscriber is being removed. */ }
@@ -1652,6 +1659,9 @@ function applyOwner(ctx, { gated = false } = {}) {
   }, 'ds-bot: composer packs')
   currentFace = face
   ctx.effect(() => () => { if (currentFace === face) currentFace = null }, 'ds-bot: face for other Omni plugins')
+  const sidebarRight = () => ctx.get('sidebarRight')
+  currentSidebar = sidebarRight
+  ctx.effect(() => () => { if (currentSidebar === sidebarRight) currentSidebar = null }, 'ds-bot: right column for other Omni plugins')
 
   // The main view decides `plain`: a DSH Agent Session keeps the Bot shell but
   // withdraws the conversation replacements, so the native dsh page shows. A jump

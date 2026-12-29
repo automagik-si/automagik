@@ -30,6 +30,8 @@ export const ABSORBED = Object.freeze({ "space-icon": "spaces-agents", "markdown
 export const ABSORBED_SECTIONS = Object.freeze(["markdown-browser"]);
 /** Commands that changed more than their folder name (old → the pre-rename name; RENAMES then applies). */
 export const KEY_RENAMES = Object.freeze({ "markdown-browser.open": "md-menu.open" });
+/** The sidebar's retired paste commands: a key that still runs one goes back to Herdr's own paste. */
+export const RETIRED_COMMANDS = Object.freeze({ "am-sidebar.paste": "terminal.paste", "am-sidebar.paste_image": "terminal.paste_image" });
 
 /**
  * Shared keys (Herdr's shared.json, which only Herdr writes) → their am.* names. Each mod's shim
@@ -150,7 +152,9 @@ export function editTarget(edit) {
   if (typeof edit?.after === "string") return edit.after;
   const after = edit?.after;
   if (!after || typeof after !== "object") return null;
-  return after.section !== edit.before?.section ? modOfRef(after.section) : modOfRef(after.action);
+  if (after.section !== edit.before?.section) return modOfRef(after.section);
+  // A paste command moved to Herdr's own is still the sidebar's edit: it stands while the sidebar does.
+  return Object.values(RETIRED_COMMANDS).includes(after.action) ? SIDEBAR : modOfRef(after.action);
 }
 
 const isNode = (n) => n !== null && typeof n === "object" && !Array.isArray(n);
@@ -212,7 +216,7 @@ export function rewriteLayout(parsed, active, { dropIns = {}, pack = false } = {
  * wins). Returns `{ keys, edits, left }` (edits: `{before: {section, key, action}, after: {…}}`),
  * or null when it is not that shape. Values that are not strings are left as they are.
  */
-export function rewriteKeys(parsed, active) {
+export function rewriteKeys(parsed, active, retired = {}) {
   if (!isNode(parsed) || !Object.values(parsed).every(isNode)) return null;
   const keys = JSON.parse(JSON.stringify(parsed));
   const edits = [];
@@ -221,7 +225,8 @@ export function rewriteKeys(parsed, active) {
     const toSection = renameSection(section, active) ?? section;
     if (toSection === section && oldModOf(section)) left.set(section, oldModOf(section));
     for (const [key, action] of Object.entries(parsed[section])) {
-      const toAction = renameAction(action, active) ?? action;
+      const renamed = renameAction(action, active) ?? action;
+      const toAction = own(retired, renamed) ?? renamed;
       if (toAction === action && oldModOf(action)) left.set(action, oldModOf(action));
       if (toSection === section && toAction === action) continue;
       if (key === "__proto__") { left.set(`${section} ${key}`, oldModOf(action) ?? oldModOf(section)); continue; }

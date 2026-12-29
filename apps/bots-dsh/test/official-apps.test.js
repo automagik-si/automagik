@@ -37,6 +37,40 @@ test('the official overlay is its own list and shadows no upstream id', () => {
   }
 })
 
+test('official connectors are their own list and collide with no catalog or overlay id', () => {
+  const { OFFICIAL_CONNECTORS, OFFICIAL_CONNECTOR_IDS, OFFICIAL_IDS } = official
+  assert.deepEqual(OFFICIAL_CONNECTOR_IDS, ['workit'])
+  assert.deepEqual(OFFICIAL_CONNECTORS.map(entry => entry.id), OFFICIAL_CONNECTOR_IDS)
+  const catalogIds = new Set(CATALOG.map(entry => entry.id))
+  assert.deepEqual(OFFICIAL_CONNECTOR_IDS.filter(id => catalogIds.has(id)), [], 'an official connector is never added to catalog.js')
+  assert.deepEqual(OFFICIAL_CONNECTOR_IDS.filter(id => OFFICIAL_IDS.includes(id)), [], 'an official connector is not an app or coding agent id')
+  for (const entry of OFFICIAL_CONNECTORS) {
+    assert.ok(CATEGORIES.includes(entry.category), `${entry.id} uses an upstream category`)
+    assert.equal(typeof entry.about, 'string', `${entry.id} has its own one-line text`)
+  }
+})
+
+test('Workit shows as the services it serves, every tile backed by the one workit connector', () => {
+  const { OFFICIAL_CONNECTOR_APPS, OFFICIAL_CONNECTOR_IDS } = official
+  assert.deepEqual(OFFICIAL_CONNECTOR_APPS.map(app => app.name), [
+    'Gmail', 'Google Drive', 'Google Docs', 'Google Sheets', 'Google Slides', 'Google Calendar', 'Microsoft 365', 'Word (.docx)',
+  ])
+  assert.deepEqual(OFFICIAL_CONNECTOR_APPS.map(app => app.mark), [
+    'mail-gmail', 'google-drive', 'google-docs', 'google-sheets', 'google-slides', 'google-calendar', 'microsoft-365', 'word-docx',
+  ])
+  assert.ok(Object.isFrozen(OFFICIAL_CONNECTOR_APPS))
+  const ids = OFFICIAL_CONNECTOR_APPS.map(app => app.id)
+  assert.equal(new Set(ids).size, ids.length)
+  const taken = new Set([...CATALOG.map(entry => entry.id), ...official.OFFICIAL_IDS, ...OFFICIAL_CONNECTOR_IDS])
+  for (const app of OFFICIAL_CONNECTOR_APPS) {
+    assert.ok(Object.isFrozen(app) && Object.isFrozen(app.keywords))
+    assert.equal(app.connectorId, 'workit', `${app.name} is served by Workit's one sign-in and mount`)
+    assert.ok(!taken.has(app.id), `${app.id} is a tile, never a connector id`)
+    assert.ok(app.keywords.includes('workit'))
+    assert.equal(typeof app.about, 'string')
+  }
+})
+
 test('coding agents have their own list in settings order and use the ACP routes', () => {
   const { CODING_AGENTS } = official
   assert.ok(Array.isArray(CODING_AGENTS))

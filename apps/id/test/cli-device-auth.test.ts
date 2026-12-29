@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest';
 import { decodeProtectedHeader, jwtVerify } from 'jose';
-import { identityResources, localDeviceResources } from '../src/oauth-resources';
+import { alexMcpScopes, identityResources, localDeviceResources, omniConnectScopes } from '../src/oauth-resources';
 import { SIGN_IN_METHOD_CLAIM } from '../src/sign-in-method';
 import { DEVICE_CODE_BATCH_LIMIT } from '../src/cleanup';
 import { deviceDecision } from '../src/device-authorization';
@@ -111,7 +111,8 @@ test('the seed installs Alex CLI as a reviewed native PKCE client linked to the 
     responseTypes, requirePKCE, skipConsent, disabled, clientSecret FROM oauthClient WHERE clientId = 'alex-cli'`).first();
   expect(row).toEqual({
     id: 'seed:alex-cli', applicationType: 'native', tokenEndpointAuthMethod: 'none',
-    redirectUris: JSON.stringify(['http://127.0.0.1:49152/callback']), scopes: JSON.stringify(identity.split(' ')),
+    redirectUris: JSON.stringify(['http://127.0.0.1:49152/callback']),
+    scopes: JSON.stringify([...identity.split(' '), ...omniConnectScopes, ...alexMcpScopes]),
     grantTypes: JSON.stringify(['authorization_code', deviceGrant, 'refresh_token']),
     responseTypes: JSON.stringify(['code']), requirePKCE: 1, skipConsent: 0, disabled: 0, clientSecret: null,
   });
@@ -500,6 +501,12 @@ test('Allow and Cancel on one code: exactly one answer wins, and the other chang
   await jsonOK(await claim(twice.user_code));
   expect((await Promise.all([approve(twice.user_code), approve(twice.user_code)])).map(answer => answer.status).sort())
     .toEqual([200, 409]);
+  // An acknowledged Allow is final too. The rounds above leave the order to chance.
+  const allowed = await jsonOK<DeviceCodes>(await deviceCode());
+  await jsonOK(await claim(allowed.user_code));
+  await jsonOK(await approve(allowed.user_code));
+  await oauthError(await deny(allowed.user_code), 409, 'invalid_grant');
+  expect((await row(allowed))!.status).toBe('approved');
   // An acknowledged cancellation is final: a later Allow is refused and the client is denied.
   const cancelled = await jsonOK<DeviceCodes>(await deviceCode());
   await jsonOK(await claim(cancelled.user_code));

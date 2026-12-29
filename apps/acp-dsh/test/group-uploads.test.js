@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { createUserMessage, fileHandleText, projectFilesToText } from '@deepseek-ai/dsh-llm'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter, promptOf } from '../src/host/adapter.js'
@@ -18,13 +18,13 @@ const txt = Buffer.from('ada group TXT marker\n')
 // The upload-content host pattern, with distinct member and group Sessions.
 async function host(t, name = 'x.txt') {
   const home = mkdtempSync(join(tmpdir(), 'acp-group-upload-'))
-  const session = Session.create('member')
+  const session = createSession('member')
   session.header = { ...session.header, cwd: home }
-  const group = Session.create('group')
+  const group = createSession('group')
   const agent = (session, rows = []) => ({
     id: session.id, session, rows,
     model: { current: () => ({ provider: 'acp-upload', model: 'default' }) },
-    ctx: { tools: { register: () => () => {} } },
+    ctx: { tools: { include: () => () => {} } },
     followup: row => {
       rows.push(row)
       session.append('user/message', row, { surfaceOp: 'append' })
@@ -384,7 +384,7 @@ for (const change of ['member removed', 'deleted room']) {
 
 async function movedHost(t) {
   const h = await host(t)
-  const first = Session.create('group-first-part')
+  const first = createSession('group-first-part')
   h.agents.set(first.id, { id: first.id, session: first })
   h.rooms.delete(h.room.id)
   h.room.id = first.id
@@ -402,7 +402,7 @@ async function movedHost(t) {
 }
 
 function loadedEarlierPart(h, row) {
-  const earlier = Session.create('group-earlier-part')
+  const earlier = createSession('group-earlier-part')
   earlier.append('user/message', row, { surfaceOp: 'append' })
   h.agents.set(earlier.id, { id: earlier.id, session: earlier })
   h.room.parts.push({ sessionId: earlier.id })
@@ -508,7 +508,7 @@ for (const fault of ['member removed', 'wrong session', 'deleted room']) {
 
 test('after a move uploads cannot come from a loaded Session outside the room record', async t => {
   const h = await movedHost(t)
-  const outside = Session.create('outside-group')
+  const outside = createSession('outside-group')
   const row = { ...structuredClone(h.person.rows[0]), id: randomUUID() }
   outside.append('user/message', row, { surfaceOp: 'append' })
   h.agents.set(outside.id, { id: outside.id, session: outside })

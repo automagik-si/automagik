@@ -8,7 +8,7 @@ release or the committed checkout in PR tests. Built by CI only
 or a published release pushes it to `ghcr.io/automagik-si/automagik-server` as
 `:<content>-<short sha>` and, when allowed, `:latest`. There is no laptop push. Tracked in #620.
 
-Pins: dsh `0.2.2-rc.2` (the desktop runtime's own lock) and the plugins at one release, the
+Pins: dsh `0.3.0-rc.2` (the desktop runtime's own lock) and the plugins at one release, the
 content. A dispatch takes `-f content=<tag>`, a release whose assets include `plugins.json`
 (e.g. `v3.161.3`); empty picks the newest stable release that carries it, within the last 30
 releases. A release event uses its own version as the content. A herdr, Pocket or am patch
@@ -237,8 +237,10 @@ restart does not reseed. No coreutils are assumed: the checks use node and bash.
 The follow smoke builds the pinned 3.160.4 companion from its own source revision. It installs
 Omni through the welcome, then updates the same volume offline. It checks the four versions,
 the enabled adapter row, preserved owner settings and the three-plugin backup. It restarts the
-candidate and then starts the older companion with mode off to check `newer-than-image` and the
-adapter's loopback 401.
+candidate in mode off and checks the adapter's empty loopback 401 on `/_automagik/caller`, then
+starts the older companion with mode off to check `newer-than-image` and `/_automagik/caller`
+(empty 401 within the same DSH series, or empty 404 across a DSH runtime series boundary when the
+older DSH skips loading the newer-series adapter due to `engines.dsh`).
 
 After the image scan, the Omni smoke uses an authenticated Welcome session to install the
 pinned GitHub release for a published npm version behind the pin. It checks that Welcome's
@@ -464,7 +466,7 @@ Keep both files in place.
 Before installing, the image saves the complete old profile, including its package manifest,
 lock and installed dependencies, under `/data/dsh/backups/<UTC>/automagik-web`. Installation runs
 in a separate staging profile through `dsh plugin install --offline --frozen-lockfile --prod
---ignore-scripts`. Its local tarballs are materialized from the image's inspected, unpacked
+--ignore-scripts --force`. Its local tarballs are materialized from the image's inspected, unpacked
 plugin files; their dependencies come from its pruned offline store, and added plugins from the
 volume's own pnpm store, where DSH put them when it installed them. The frozen lock is the
 workspace's with the image's base resolutions swapped in: it never picks new versions of added
@@ -521,8 +523,11 @@ A failed migration keeps the old profile and reports `update-rolled-back`. Start
 its minimum version. Returning to an image with an older content version on a migrated volume
 with mode off keeps the newer plugins, reports `newer-than-image`, and marks the image
 unhealthy. A three-plugin image from the same content release can report `matching-image` when
-its three plugin versions match. DSH can still load the adapter from the migrated volume and
-answer 401 on its private route. To restore the old image and data together, restore the matching
+its three plugin versions match. In mode off, the migrated image answers empty loopback 401 on
+`/_automagik/caller`; within the same DSH runtime series the older image still loads the adapter
+and answers 401 on that route, whereas rolling back across a DSH runtime series boundary causes
+the older DSH to skip loading the newer-series adapter (`engines.dsh`) and answer empty 404 on
+`/_automagik/caller`. To restore the old image and data together, restore the matching
 host snapshot. The staged update's backup covers the profile install only.
 
 The first launch URL, token included, is written to `/data/dsh/launch-url` (`0600`) and printed

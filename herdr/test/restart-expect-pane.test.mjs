@@ -13,11 +13,13 @@ const refusal = (r, name, machine, terminal) => {
   assert.equal(r.stderr, `am: ${message}\n`);
 };
 
-test("--expect-pane needs --machine and a plain restart, checked before other modes; malformed values exit 2", (t) => {
+// The pin works on this computer too now (the sidebar's bot row pins every restart), so the bare
+// local form left the exit-2 list; the next test holds what it does instead.
+test("--expect-pane needs a plain restart, checked before other modes; malformed values exit 2", (t) => {
   const s = scene(t);
   const bound = ["--expect-pane", "core/t8/8"];
-  for (const args of [[...bound], ...[["--tree"], ["--queued"], ["--cancel"], ["--due"], ["--run-queued", "token"]]
-    .map((flags) => ["--machine", "vm-other", ...bound, ...flags])]) {
+  for (const args of [["--tree"], ["--queued"], ["--cancel"], ["--due"], ["--run-queued", "token"]]
+    .flatMap((flags) => [["--machine", "vm-other", ...bound, ...flags], [...bound, ...flags]])) {
     assert.equal(command(s, [BOT, ...args]).code, 2);
   }
   for (const value of ["", "core/t8", "/t8/1", "c /t8/1", "core/t 8/1", "core/t8/-1", "core/t8/9007199254740992", "core/t8/00000000000000001"]) {

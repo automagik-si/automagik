@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from '../session-fixture.mjs'
 
 // A fake trusted ingress feeding the real Session log and the host's admission
 // listener. Tests that exercise the browser peer use the pinned controller instead.
@@ -11,7 +11,7 @@ export function verifiedSecretInput(rt, agents = new Map()) {
   return async (id, text) => {
     let agent = agents.get(id)
     if (agent === undefined) {
-      agent = { id, session: Session.create(id) }
+      agent = { id, session: createSession(id) }
       agents.set(id, agent)
     }
     const { session } = agent

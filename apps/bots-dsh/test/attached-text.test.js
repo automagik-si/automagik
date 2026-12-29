@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { createUserMessage, fileHandleText, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { aside } from '../../acp-dsh/src/host/adapter.js'
 import { SYNTHETIC_KIND } from '../../acp-dsh/src/host/names.js'
 import { redactText } from '../../acp-dsh/src/host/redact.js'
@@ -70,7 +70,7 @@ async function fixture({ bot = covered, legacy = false, own = false,
   const listeners = new Map()
   const registrations = []
   const stored = new Map()
-  const agents = new Map(['a', 'b'].map(id => [id, { id, session: Session.create(id) }]))
+  const agents = new Map(['a', 'b'].map(id => [id, { id, session: createSession(id) }]))
   let reads = 0, failures = 0
   const attachments = { async readImage(ref) { return { ref, data: imageData } }, async *readFileStream(ref) {
     reads++
@@ -126,7 +126,7 @@ async function fixture({ bot = covered, legacy = false, own = false,
 
 test('T0 apply() adds the text of a file when the Bot has read denied', async t => {
   const home = await mkdtemp(join(tmpdir(), 'attached-text-apply-'))
-  const session = Session.create('a')
+  const session = createSession('a')
   const agents = new Map([['a', { id: 'a', session }]])
   const ctx = fakeContext({ services: { agents, attachments: { async *readFileStream() { yield notes } } } })
   t.after(async () => {

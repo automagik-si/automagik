@@ -1,3 +1,5 @@
+import { enterSession } from './session-fixture.mjs'
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -7,10 +9,11 @@ import { setImmediate } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { apply as applyDshReview } from '@deepseek-ai/dsh-experimental-auto-review'
-import { SessionStore } from '@deepseek-ai/dsh-session'
+import { SessionStore } from '@deepseek-ai/dsh-session-store'
 import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import { ApprovalService } from '@deepseek-ai/dsh-user-approval'
 import { SystemPrompt } from '@deepseek-ai/dsh-system-prompt'
+import * as nativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { ToolsService } from '@deepseek-ai/dsh-tools'
 import * as bash from '@deepseek-ai/dsh-tool-bash'
 import * as approvals from '../src/host/approvals.js'
@@ -39,7 +42,7 @@ async function bench(t, { taskRoom } = {}) {
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
   for (const plugin of [
-    SessionStore, SessionProjectionRegistry, ApprovalService, SystemPrompt, ToolsService,
+    SessionStore, MemorySessionDataService, SessionProjectionRegistry, ApprovalService, SystemPrompt, ToolsService, nativeRegistry,
   ]) {
     await ctx.plugin(plugin)
   }
@@ -151,7 +154,7 @@ async function bench(t, { taskRoom } = {}) {
   autoJudge.installAhead(rt)
 
   const open = (id, route = ROUTE, meta) => {
-    const session = sessions.create(id, { meta })
+    const session = enterSession(sessions, id, { meta })
     session.append('turn/start', { turn: 1 })
     if (route) selectRoute(session, route)
     return session
@@ -175,7 +178,7 @@ async function bench(t, { taskRoom } = {}) {
     if (typeof input === 'string') {
       try { input = JSON.parse(input) } catch { input = undefined }
     }
-    const exec = { agent: request.agent, callId, name: eventTool, arguments: input, signal }
+    const exec = { agent: request.agent, definition: ctx.get('tools').get(eventTool, request.agent), callId, name: eventTool, arguments: input, signal }
     const answer = ctx.waterfall('tools/execute', exec, () => approval.request(request))
     return { request, answer, native }
   }
@@ -349,7 +352,7 @@ for (const name of ['folder', 'route', 'revision']) {
     if (name === 'folder') {
       for (const cwd of ['/other-workspace', '/workspace']) {
         w.folders.set(task.id, cwd)
-        task.append('working-directory/change', { cwd })
+        task.append('workspace-root/change', { cwd })
       }
     } else if (name === 'route') {
       selectRoute(task, { ...ROUTE, model: 'v5' })

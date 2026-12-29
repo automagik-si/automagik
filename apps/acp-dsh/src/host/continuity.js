@@ -19,7 +19,7 @@
 // home and account, the workspace, the Bot's identity and the tool policy. A change in any of
 // them, a record without one (a chat from before this), or a route not qualified (`route`) is a
 // fresh session, the way it was before: DSH's transcript replay.
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { bindingDigest, Plans } from './features.js'
 
 export const NATIVE_RECORD = 'plugin:acp-dsh/native-session'

@@ -107,6 +107,7 @@ case "$1 $2" in
     cp "history/$tag/roles.json" "history/$tag/roles.json.sig" "$2" ;;
   'release create'|'release delete-asset'|'release upload'|'release edit') ;;
   'release view') cat desktop-assets.txt ;;
+  'api repos/'*'/releases/latest') echo v3.0.0 ;;
   *) exit 64 ;;
 esac
 `);

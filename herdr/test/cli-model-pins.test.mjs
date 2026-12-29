@@ -1,8 +1,8 @@
 // #1491: what a Claude bot's stored pin starts with, through the CLI and the fake hc: the
 // `hc run` argv carries `--model` and the exact id, for a pin made before the accepted-versus-
 // offered split (claude-fable-5-1, claude-opus-5-5) and for the current ones (claude-fable-5-2
-// and its 1M-context form, whose brackets are glob characters). Uses only what the base already
-// had, so this file runs byte-identical on the base and on the change (the PR names both runs).
+// and its 1M-context form, whose brackets are glob characters). claude-opus-5-6 is offered, and
+// claude-opus-5-5 is accepted only: both have their own tests below.
 // Near-miss words are refused by create and edit, with nothing written. Fake hc, a scratch home;
 // the real hc and window are never touched.
 import { test } from "node:test";
@@ -80,6 +80,30 @@ for (const pin of PINS) {
     assert.deepEqual(modelOf(run), { count: 1, id: pin }, run.join(" "));
   });
 }
+
+test("create takes claude-opus-5-6; its start carries that exact id and a member's threshold is 160000", (t) => {
+  const s = scene(t);
+  const made = s.cli(["create", "--name", "Primary", "--agent", "claude", "--model", "claude-opus-5-6"]);
+  assert.equal(made.code, 0, made.err);
+  assert.equal(s.stored().bots[0].model, "claude-opus-5-6");
+  const r = s.cli(["start", "Primary"]);
+  assert.equal(r.code, 0, r.err);
+  const [run] = s.runs();
+  assert.deepEqual(modelOf(run), { count: 1, id: "claude-opus-5-6" }, run.join(" "));
+  const member = s.cli(["create", "--name", "Helper", "--agent", "claude", "--model", "claude-opus-5-6"]);
+  assert.equal(member.code, 0, member.err);
+  const shown = s.cli(["show", "Helper", "--json"]);
+  assert.equal(shown.code, 0, shown.err);
+  const bot = JSON.parse(shown.out);
+  assert.deepEqual([bot.model, bot.restartAt, bot.restartAtSource], ["claude-opus-5-6", 160_000, "model"]);
+});
+
+test("edit keeps accepting claude-opus-5-5 with no configured default", (t) => {
+  const s = scene(t, { def: null, bots: [mainBot()] });
+  const edited = s.cli(["edit", MAIN, "--model", "claude-opus-5-5"]);
+  assert.equal(edited.code, 0, edited.err);
+  assert.equal(s.stored().bots[0].model, "claude-opus-5-5");
+});
 
 test("#1491 restart of a bot pinned to the 1M id: the new pane's argv carries the exact id", (t) => {
   const old = { address: "t5", name: "t5", state: "live", parent: null, created_ms: 1,

@@ -51,7 +51,7 @@ function harness(t, { file, bins = {}, signedIn = {}, accounts = {}, failures = 
       listProviders: () => Object.keys(AGENTS).map(id => ({ id, name: id })),
       listModels: () => new Promise(() => {}),
     },
-    agents: { get: () => ({ status: 'idle', ctx: { tools: { register: () => () => {} } }, session: { header: {} } }), list: () => [] },
+    agents: { get: () => ({ status: 'idle', ctx: { tools: { include: () => () => {} } }, session: { header: {} } }), list: () => [] },
     get: () => undefined,
     provide: (name, value) => { services[name] = value },
     on: (name, listener) => listeners.set(name, [...(listeners.get(name) ?? []), listener]),

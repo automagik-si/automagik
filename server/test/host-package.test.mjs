@@ -35,7 +35,7 @@ for (const mode of ['run', 'direct']) {
       fs.writeFileSync(__dirname + '/probing', '')
       setInterval(() => { if (fs.existsSync(__dirname + '/tool-ok')) process.exit(0) }, 20)
     `)
-    const service = spawn(process.execPath, ['server/host-run.mjs', mode, join(home, 'runtime')], {
+    const service = spawn(process.execPath, [join(import.meta.dirname, '../host-run.mjs'), mode, join(home, 'runtime')], {
       env: { HOME: home, PATH: process.env.PATH, AUTOMAGIK_LAUNCH_DIR: home, AUTOMAGIK_HOST_CLIENT: client,
         AUTOMAGIK_CORE: core, DSH_HOME: home, XDG_RUNTIME_DIR: home },
     })
@@ -73,7 +73,7 @@ test('empty-volume install verifies a signed set, retries interruptions and neve
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const runtime = join(root, 'runtime')
   const home = join(root, 'dsh')
-  for (const file of ['plugin-lane/verify.mjs', 'server/host-install.mjs']) cpSync(file, join(runtime, file))
+  for (const file of ['plugin-lane/verify.mjs', 'server/host-install.mjs']) cpSync(join(import.meta.dirname, '../..', file), join(runtime, file))
   const { installHost } = await import(pathToFileURL(join(runtime, 'server/host-install.mjs')))
   const { privateKey, publicKey } = generateKeyPairSync('ed25519')
   const write = (path, value) => writeFileSync(path, JSON.stringify(value))

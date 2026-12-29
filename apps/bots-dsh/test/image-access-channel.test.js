@@ -9,7 +9,7 @@ const api = (state) => {
     get: () => undefined,
     on: () => () => {},
     effect: execute => { execute() },
-    tools: { register: () => () => {}, guard: () => () => {}, schemas: () => [] },
+    tools: { register: () => () => {}, guard: () => () => {}, getAll: () => [] },
     systemPrompt: { section: () => () => {} },
     connection: { fetch: { register(r) { route = r; return () => {} } } },
     llm: { listProviders: () => [] },

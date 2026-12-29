@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
@@ -10,17 +13,23 @@ import { provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-test
 import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
 import LocalSubprocess from '@deepseek-ai/dsh-subprocess-local'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as executor from '@deepseek-ai/dsh-tool-executor-native'
+import * as executor from '@deepseek-ai/dsh-tool-registry-native'
 import * as files from '@deepseek-ai/dsh-tool-fs'
 import * as search from '@deepseek-ai/dsh-tool-fs-search'
 import Tools from '@deepseek-ai/dsh-tools'
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { nativeWorld, CLAUDE, CODEX, person } from '../../acp-dsh/test/fixtures/managed-native-world.js'
 import { AGENTS } from '../../acp-dsh/src/host/agents.js'
 import * as profiles from '../../acp-dsh/src/host/codex-chat-profiles.js'
 import { apply } from '../index.js'
 import { reviewMarkText } from '../src/client/solver-draft.js'
 import { fakeContext } from './fake-ctx.js'
+
+// Called after every other hook is set: hooks run in order, and one that throws skips the rest. A
+// folder the team was still writing to could not be removed, so the fake agent was never stopped
+// and this file never ended.
+const removeLast = (t, root) => t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5 }))
 
 async function joinedSolver(t, runTool) {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'solver-scope-e2e-')))
@@ -34,7 +43,6 @@ async function joinedSolver(t, runTool) {
   const outside = `OUT-${randomBytes(8).toString('hex')}`
   writeFileSync(insidePath, inside)
   writeFileSync(outsidePath, outside)
-  t.after(() => rmSync(root, { recursive: true, force: true }))
   let questionGuard
   const world = nativeWorld(t, {
     managed: false, hidden: true,
@@ -61,6 +69,7 @@ async function joinedSolver(t, runTool) {
   Object.assign(ctx, { sessions: { get: id => id === chat.session.id ? chat.session : undefined, list: () => [chat.session] } })
   apply(ctx, { home })
   t.after(() => ctx.dispose())
+  removeLast(t, root)
   const rt = ctx.provided.get('omniTeam')
   await rt.load()
   rt.state.workspaceId = teamWorkspace.id
@@ -301,14 +310,13 @@ for (const variant of ['verbatim', 'cd-strip', 'changed-tail', 'other-folder', '
   })
 }
 
-function fixtureFolders(t) {
+function fixtureFolders() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'solver-joined-')))
   const workspace = join(root, 'workspace')
   const team = join(root, 'team')
   const protectedRoot = join(workspace, 'fixture-private')
   const project = join(workspace, 'project')
   for (const dir of [team, project, protectedRoot]) mkdirSync(dir, { recursive: true })
-  t.after(() => rmSync(root, { recursive: true, force: true }))
   return { root, workspace, team, protectedRoot, project }
 }
 
@@ -350,7 +358,7 @@ async function teamOf(t, places, world, { provider = CLAUDE, workspace = places.
 }
 
 test('#2134 K9 E-Child and scheduled controls apply the actual Bots lineage policy', async t => {
-  const places = fixtureFolders(t)
+  const places = fixtureFolders()
   const w = nativeWorld(t, {
     managed: false, hidden: true, env: { FAKE_ACP_MODES: 'auto,default,bypassPermissions' },
     policyState: id => w.identityReaders.readState?.(id),
@@ -361,6 +369,7 @@ test('#2134 K9 E-Child and scheduled controls apply the actual Bots lineage poli
   await standalone.turn('standalone synthetic request')
   assert.equal(w.events('set-mode').at(-1)?.modeId, 'bypassPermissions')
   const team = await teamOf(t, places, w)
+  removeLast(t, places.root)
   team.rt.state.bots.helper = { id: 'helper', name: 'Helper', role: 'Helper', createdAt: 1 }
   const lineage = [
     { id: 'scheduled', wanted: 'bypassPermissions' },
@@ -385,7 +394,7 @@ test('#2134 K9 E-Child and scheduled controls apply the actual Bots lineage poli
 })
 
 test('#2134 K9 E-Codex and X1 K2d bind the kept run and reclose it through Bots', { timeout: 18_000 }, async t => {
-  const places = fixtureFolders(t)
+  const places = fixtureFolders()
   const inside = `IN-${randomBytes(8).toString('hex')}`
   const outside = `OUT-${randomBytes(8).toString('hex')}`
   const workspace = places.project
@@ -426,6 +435,7 @@ test('#2134 K9 E-Codex and X1 K2d bind the kept run and reclose it through Bots'
   }
   w.services.approval.effectivePolicy = () => 'never'
   const team = await teamOf(t, places, w, { provider: CODEX, workspace })
+  removeLast(t, places.root)
   const chat = w.chat(team.bot.id, { cwd: workspace })
   team.sessions.set(team.bot.id, chat.session)
   chat.session.append('sandbox/mode', { mode: 'danger-full-access' })
@@ -472,7 +482,7 @@ test('#2134 K9 E-Codex and X1 K2d bind the kept run and reclose it through Bots'
 })
 
 test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspace data', { timeout: 18_000 }, async t => {
-  const places = fixtureFolders(t)
+  const places = fixtureFolders()
   const marker = `IN-${randomBytes(8).toString('hex')}`
   const hidden = join(places.project, '.hidden.txt')
   writeFileSync(hidden, marker + '\n')
@@ -483,6 +493,9 @@ test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspa
   const team = await teamOf(t, places, world, { provider: 'dsh' })
   const ctx = new Context()
   t.after(() => ctx.fiber.dispose())
+  removeLast(t, places.root)
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(Tools)
   await ctx.plugin(executor)
@@ -491,7 +504,7 @@ test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspa
   await ctx.plugin(LocalSubprocess)
   await ctx.plugin(files, { read: true, readImage: false, write: false, edit: false })
   await ctx.plugin(search, { sampleOverCapGlobResults: false })
-  const makeAgent = (id, cwd, header) => ({ id, session: Session.create(id, [], {
+  const makeAgent = (id, cwd, header) => ({ id, session: createSession(id, [], {
     version: SESSION_FORMAT_VERSION, id, createdAt: 0, isSeeded: false, cwd, ...header,
   }) })
   const register = (agent, stored = agent.session) => {
@@ -507,11 +520,9 @@ test('#2134 K9 E-Native real DSH reads and traversals use only synthetic workspa
   }))
   async function call(id, name, args, agentForCall = agent) {
     const agent = agentForCall
-    const toolSet = await ctx.tools.resolve({ agent, signal: t.signal })
-    try {
-      const batch = await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal: t.signal, toolSet })
-      return batch.results[0].result
-    } finally { toolSet.dispose() }
+    const toolStep = ToolStep.capture(ctx.tools, agent)
+    const batch = await ctx.tools.execute({ calls: [{ id, name, arguments: args }], agent, signal: t.signal, toolStep })
+    return batch.results[0].result
   }
   for (const phase of ['before', 'after']) {
     if (phase === 'after') team.accept()

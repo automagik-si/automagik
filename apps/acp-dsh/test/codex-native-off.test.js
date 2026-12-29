@@ -424,8 +424,8 @@ function writingTools(w) {
   const asked = []
   const defs = ['bash', 'read', 'list_bots', 'edit'].map(name => ({ name, description: name, parameters: { type: 'object', properties: {} } }))
   w.services.tools = {
-    definitions: () => defs,
-    executable: name => defs.find(tool => tool.name === name),
+    getAll: () => defs,
+    get: name => defs.find(tool => tool.name === name),
     execute: async ({ calls: [call] }) => {
       w.executed.push(call.name)
       const args = typeof call.arguments === 'string' ? JSON.parse(call.arguments || '{}') : call.arguments ?? {}

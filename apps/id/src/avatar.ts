@@ -341,12 +341,12 @@ function avatarError(status: number, code: string, message: string, headers = {}
   return Response.json({ code, message }, { status, headers: { ...NO_STORE, ...headers } });
 }
 
-async function retryAfter(db: D1Database, userId: string): Promise<number> {
+/** Counts one account change against `key`; the seconds to wait when it is over the limit, else 0. */
+export async function retryAfter(db: D1Database, key: string): Promise<number> {
   const now = Date.now();
   const cutoff = now - WINDOW_MS;
-  // One atomic upsert shares the window across upload and removal, even across Workers.
-  // lastRequest stores the start of this avatar window, so a refused call cannot extend it.
-  const key = `avatar:${userId}`;
+  // One atomic upsert shares the window across every change under this key, even across Workers.
+  // lastRequest stores the start of this window, so a refused call cannot extend it.
   const row = await db.prepare(`
     INSERT INTO "rateLimit" ("id", "key", "count", "lastRequest") VALUES (?1, ?1, 1, ?2)
     ON CONFLICT("key") DO UPDATE SET
@@ -354,7 +354,7 @@ async function retryAfter(db: D1Database, userId: string): Promise<number> {
       "lastRequest" = CASE WHEN "lastRequest" <= ?3 THEN ?2 ELSE "lastRequest" END
     RETURNING "count", "lastRequest"
   `).bind(key, now, cutoff, MUTATION_LIMIT).first<{ count: number; lastRequest: number }>();
-  if (!row) throw new Error('Avatar rate limit did not return a row');
+  if (!row) throw new Error('Account change rate limit did not return a row');
   return row.count > MUTATION_LIMIT ? Math.max(1, Math.ceil((row.lastRequest - cutoff) / 1000)) : 0;
 }
 
@@ -366,7 +366,7 @@ export async function mutateAvatar(request: Request, env: Env, sessionUserId: ()
   if (!sameOrigin(request.headers, origin)) return avatarError(403, 'FORBIDDEN', 'Forbidden');
   const userId = await sessionUserId();
   if (!userId) return avatarError(401, 'UNAUTHORIZED', 'Unauthorized');
-  const wait = await retryAfter(env.DB, userId);
+  const wait = await retryAfter(env.DB, `avatar:${userId}`);
   if (wait) {
     const seconds = String(wait);
     return avatarError(429, 'RATE_LIMITED', 'Too many avatar changes', {

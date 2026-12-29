@@ -18,6 +18,7 @@ test('signIn asks GitHub who owns the token', async () => {
   assert.deepEqual(user, { login: 'octo' })
   assert.equal(seen.url, 'https://gh.test/user')
   assert.equal(seen.init.headers.Authorization, `Bearer ${token}`)
+  assert.equal(seen.init.redirect, 'error')
   assert.equal(seen.init.headers['User-Agent'], 'automagik-bots')
   await assert.rejects(signIn(token, { fetch: async () => answer(401, {}) }), /did not accept/)
   await assert.rejects(signIn(token, { fetch: async () => answer(500, {}) }), /GitHub answered 500/)
@@ -182,4 +183,45 @@ test('a GitHub address without https refuses to send the token', async (t) => {
   assert.match(refused.error.message, /https/)
   assert.equal(asked, false)
   assert.equal(mounts.length, 0)
+})
+
+test('DSH manages only the gateway registration and reports readiness, retry and removal', async t => {
+  const { ctx, home, mounts } = setup()
+  t.after(async () => { await ctx.dispose(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }) })
+  const entries = new Map(), restarts = []
+  ctx.provided.set('mcpManager', {
+    register(name, config) {
+      assert.ok(!entries.has(name))
+      entries.set(name, config)
+      return () => entries.delete(name)
+    },
+    async restart(name) { restarts.push(name) },
+  })
+  const token = fresh()
+  const rt = ctx.get('omniTeam')
+  const row = () => rt.connectorsView().connectors.find(row => row.id === 'fixture')
+  const status = async value => {
+    for (const fn of ctx.listeners.get('mcp-manager/status')) await fn('fixture', value)
+  }
+  await rt.load()
+  await rt.connectorEndpoint('connector-add', { name: 'Fixture', url: 'https://example.test/mcp?key=private-query', token })
+  assert.equal(row().about, 'https://example.test')
+  const entry = entries.get('fixture')
+  assert.match(entry.url, /^http:\/\/127\.0\.0\.1:\d+\/c\/fixture$/)
+  assert.deepEqual(Object.keys(entry).sort(), ['headers', 'transport', 'url'])
+  assert.equal(JSON.stringify(entry).includes(token), false)
+  assert.equal(mounts.length, 0)
+  assert.equal(row().state, 'connecting')
+  await status({ state: 'connected', toolCount: 3 })
+  assert.deepEqual([row().state, row().tools], ['ready', 3])
+  await status({ state: 'failed', lastError: token })
+  assert.equal(row().state, 'error')
+  assert.equal(JSON.stringify(row()).includes(token), false)
+  await rt.connectorEndpoint('connector-retry', { id: 'fixture' })
+  assert.deepEqual(restarts, ['fixture'])
+  assert.equal(entries.get('fixture'), entry)
+  await rt.connectorEndpoint('connector-remove', { id: 'fixture' })
+  assert.equal(entries.size, 0)
+  await status({ state: 'connected', toolCount: 4 })
+  assert.equal(row(), undefined)
 })

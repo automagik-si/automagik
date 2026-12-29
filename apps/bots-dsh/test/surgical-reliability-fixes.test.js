@@ -1,5 +1,6 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -105,10 +106,8 @@ test('Fix 2: CellErrorBoundary and OverlayBoundary isolate failures cleanly and 
   const require = createRequire(join(harness, 'package.json'))
   const { JSDOM } = require('jsdom')
   const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-  const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-  const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
   const seeds = await build({
-    stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets },
+    stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets },
     bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
   })
   const seedDom = new JSDOM('<!doctype html>')
@@ -558,8 +557,8 @@ test('Fix 6: group sessions fall back to non-PTC preset when standard is missing
       agentPresets: {
         list: async () => [{ id: 'ptc' }, { id: 'native-direct' }],
         compositionInventory: async () => [
-          { id: 'ptc', rows: [{ moduleName: '@deepseek-ai/dsh-tool-executor-ptc', enabled: true }] },
-          { id: 'native-direct', rows: [{ moduleName: '@deepseek-ai/dsh-tool-executor-native', enabled: true }] },
+          { id: 'ptc', rows: [{ moduleName: '@deepseek-ai/dsh-tool-registry-ptc', enabled: true }] },
+          { id: 'native-direct', rows: [{ moduleName: '@deepseek-ai/dsh-tool-registry-native', enabled: true }] },
         ],
       },
       permissionPresets: {

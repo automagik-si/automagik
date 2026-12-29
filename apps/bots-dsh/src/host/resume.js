@@ -1,12 +1,7 @@
-// Resume: work that DeepSeek Harness dropped when it closed or restarted (Bot turns from
-// the notes below; tasks, DSH bots, automation runs and the Sessions other plugins register
-// from their Sessions, healCutSessions). DSH closes
-// a turn it never finished as interrupted when the Session next opens, and a clean
-// shutdown also cancels the messages still waiting in a Session's inbox; nothing would
-// ever run either again, and whoever waited for them was not told. Omni notes each
-// running Bot turn and each message it delivers until a turn takes it up, in
-// inflight.json; what is still noted at the next start is picked up once.
-//
+// DSH owns ordinary interrupted Sessions and crash-loop policy. The Bot team keeps
+// the routing a generic continuation lacks, unclaimed deliveries, ACP interruptions
+// and the web update's explicit cuts. Profiles without the optional DSH service
+// still recover their registered Sessions from the last turn.
 // A turn that ends while Omni is not watching it (the plugin reloaded, DSH went on)
 // is settled from the Session's durable log: an answer that was produced goes to the Bot
 // that waits for it, and an outcome that cannot be read is said to be unknown. The
@@ -17,34 +12,17 @@ import { readFileSync, renameSync } from 'node:fs'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { mkdir, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { AGENT_INTERRUPTED, HISTORY_PAGE, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER_CUT, cutByUpdate, switchCutBy } from './constants.js'
+import { HISTORY_PAGE, HISTORY_TIMEOUT_MS, MESSAGE_INLINE_MAX, SOURCE_KIND, STEER_CUT, cutByUpdate, switchCutBy } from './constants.js'
 import { syncDirectory, syncFile } from './files.js'
 import { recordedModelOf, replyModel } from './solver-progress.js'
 import { answerSender, cutOffText, failureLine, handBackRequests, scopedBotRequest, turnFailure } from './turns.js'
 import { rawTextOf, textOf } from './text.js'
+import { acpCut, cutByRestart, interruptedSessions, lastTurnOf } from './interrupted-sessions.js'
 import { startUpdateRecovery } from './self-update-recovery.js'
 
 // Long enough for DSH to finish opening its workspaces after a start.
 export const RESUME_DELAY_MS = 3000
-// A Session edited longer ago than this was not cut off by the last restart.
-const CUT_KEPT_MS = 24 * 60 * 60 * 1000
-// A Session picked up this often in a day stays stopped: a restart loop must not run it forever.
-const RESUMES_MAX = 2
-const EVENTS_SCANNED = 400
-const TASKS_CHECKED = 12
-// What a task says when a restart cut it and nothing will pick it up.
-const CUT_SUMMARY = 'A restart cut this task off and it was not picked up again.'
-
-// How DSH ends a turn a restart cut off: `interrupted` when it repairs the log of a process
-// that died, `aborted`/`disposed` when it stops the turn as it shuts down. Neither means the
-// work is done. An ACP agent whose process took the host's SIGTERM before DSH stopped the turn
-// reports `AGENT_INTERRUPTED` instead (acp-dsh): it was cut the same way.
-// The web self-update stops running turns at the click with UPDATE_CUT (update-hold.js): the same cut, picked up
-// after the supervisor's verdict.
-export const cutByRestart = reason => reason?.kind === 'interrupted'
-  || (reason?.kind === 'aborted' && reason.reason?.kind === 'disposed')
-  || (reason?.kind === 'error' && reason.error?.code === AGENT_INTERRUPTED)
-  || cutByUpdate(reason)
+export { cutByRestart }
 
 export const resumeText = record => [
   record.stoppedBy === 'update'
@@ -76,6 +54,7 @@ export function turnsOf(events) {
     }
     if (event.type === 'user/message') {
       const source = event.data?.source
+      if (source?.kind === 'session-auto-resume') current.nativeResume = true
       if (source?.exchangeId !== undefined) current.took.push(source)
       continue
     }
@@ -114,7 +93,7 @@ function followedTurn(turns, at) {
   // an interrupted draft: texts before the last step/start stay, the rest is a
   // fragment the continuation replaces.
   const finished = turn => turn.texts.slice(0, turn.stepFrom ?? turn.texts.length)
-  while (steerCut(found) && next < turns.length) {
+  while (next < turns.length && (steerCut(found) || (cutByRestart(found.reason) && turns[next].nativeResume))) {
     const follow = turns[next]
     const kept = finished(found)
     found = { ...follow, took: [...found.took, ...follow.took], texts: [...kept, ...follow.texts],
@@ -271,7 +250,7 @@ export function install(rt) {
   let resumingAdopted = false
   rt.resumesDone = new Promise((resolve) => { settle = resolve })
   // Every Session the pass posted a resume to, and every one it sent dropped messages again.
-  const resumed = []
+  const resumed = new Set()
   const resent = new Set()
   const finish = (outcome) => {
     destinationPlan.resolve()
@@ -300,7 +279,7 @@ export function install(rt) {
   // Called right before each resume post, so the owners bind the turn first; `post` is
   // that post, and the Session counts as resumed once it is sent.
   let owners = new Map()
-  const resume = async (sessionId, post) => {
+  const notifyOwners = sessionId => {
     for (const [id, entry] of owners.get(sessionId) ?? []) {
       try {
         entry.onResume?.({ sessionId })
@@ -308,8 +287,11 @@ export function install(rt) {
         rt.warn('ds-bot: resumable %s failed on the resume of %s: %s', id, sessionId, error?.message ?? error)
       }
     }
+  }
+  const resume = async (sessionId, post) => {
+    notifyOwners(sessionId)
     await post()
-    resumed.push(sessionId)
+    resumed.add(sessionId)
   }
 
   /** @type {Record<string, {botId:string, roomId?:string, since:number, trigger?:any, approval?:{tool:string, reason:string}, resumed?:boolean}>} */
@@ -770,6 +752,21 @@ export function install(rt) {
     || Object.values(interrupted.queued).some(list => Array.isArray(list) && list.some(item => item?.args?.resumed === true))
     ? new Map() : undefined
   let startedTurns = firstTurn === undefined ? undefined : new Set()
+  // A native turn can start before our delayed pass, or after a recovery-card
+  // decision. Claim the original Bot route before turns.js processes its opener.
+  const native = new Set()
+  const rememberNative = (id, status) => {
+    native.add(id)
+    if (status !== 'resumed' || resumed.has(id)) return
+    if (!passTook) owners = ownersOf()
+    notifyOwners(id)
+    resumed.add(id)
+  }
+  rt.nativeResumeTrigger = id => {
+    const record = pendingTurns[id] ?? interrupted.turns[id]
+    if (!record || record.stoppedBy === 'update' || record.botId !== rt.selfOf(id)) return
+    return { kind: SOURCE_KIND, role: 'resume', ...record.trigger, resumed: true }
+  }
   ctx.on('session/event', (session, event) => {
     const id = session?.id
     if (id === undefined) return
@@ -780,7 +777,15 @@ export function install(rt) {
       firstTurn.set(id, { type: event.type, turn: event.data?.turn, reason: event.data?.reason })
     }
     const source = event.data?.source
-    if (event.type === 'user/message') rt.retireBotAdmission?.(session, event.data)
+    if (event.type === 'user/message') {
+      if (source?.kind === 'session-auto-resume') rememberNative(id, 'resumed')
+      // A fresh user turn also supersedes an undecided native marker.
+      if (native.has(id) && pendingTurns[id]) {
+        delete pendingTurns[id]
+        persist()
+      }
+      rt.retireBotAdmission?.(session, event.data)
+    }
     const unconsumedReview = event.type === 'user/message' && source?.kind === SOURCE_KIND
       && source.exchangeId && reviewInputNote(source.exchangeId)
     if (event.type === 'user/message' && source?.kind === SOURCE_KIND && source.exchangeId && !unconsumedReview) {
@@ -818,9 +823,14 @@ export function install(rt) {
       cutClaimEnds.delete(id)
       rt.updateTurnEnded?.(id)
     }
-    // Only a Bot's chat and group Sessions are noted. An automation's run Session is
-    // read back from the Session itself (healCutSessions), which posts its resume there.
-    if (!rt.chatOwners.has(id) && !rt.groupOwners.has(id)) return
+    if (!rt.chatOwners.has(id) && !rt.groupOwners.has(id)) {
+      // DSH retires its marker on errors. Remember the one error that means
+      // restart, including for registered Sessions with no task or Bot chat.
+      if (event.type === 'turn/end' && acpCut(event.data?.reason) && rt.updateHealable(id)) {
+        update(id, () => ({ stoppedBy: 'acp', since: event.time ?? Date.now() }))
+      } else if (event.type === 'turn/start' && turns[id]?.stoppedBy === 'acp') update(id, () => undefined)
+      return
+    }
     switch (event.type) {
       case 'turn/start': {
         const owner = rt.groupOwners.get(id)
@@ -849,7 +859,7 @@ export function install(rt) {
         break
       }
       case 'user/message': {
-        if (event.data?.source?.kind !== SOURCE_KIND) break
+        if (source?.kind !== SOURCE_KIND && source?.kind !== 'session-auto-resume') break
         // turns.js, installed earlier, has already claimed the turn's trigger.
         const info = rt.live.get(id)?.info
         update(id, record => (record === undefined || record.trigger !== undefined || info === undefined
@@ -1085,7 +1095,8 @@ export function install(rt) {
   // before waking the destination. A distinct user/message still acknowledges each item.
   async function resendTo(target, items, ownsTeam, recovery) {
     const warn = error => rt.warn('omni-ui: sending again what %s was sent failed: %s', target, error)
-    const started = (item, destination) => startedTurns?.has(item.recordId ?? item.oldId) || startedTurns?.has(destination)
+    const started = (item, destination) => native.has(item.recordId ?? item.oldId) || native.has(destination)
+      || startedTurns?.has(item.recordId ?? item.oldId) || startedTurns?.has(destination)
     const received = item => recovery?.resumed(item.recordId === undefined ? 'delivery' : 'turn',
       item.recordId ?? item.args.exchangeId)
     const ownsDestination = (agent, session, item, destination) => {
@@ -1249,87 +1260,22 @@ export function install(rt) {
     await Promise.all([...staged.map(stage => stage.settled), ...replies])
   }
 
-  // Tasks, DSH bot Sessions, the single-run Sessions of automations and the Sessions other
-  // plugins register are not noted like Bot turns: a restart's cut is read from the Session
-  // itself. Its last turn ended as DSH ends a cut turn and nothing ran since, so it goes on,
-  // with DSH's own repair telling the model which tool calls have unknown outcomes. `skip`:
-  // Sessions already picked up from the notes.
-  function lastTurnOf(agent, scan = EVENTS_SCANNED) {
-    const latest = (agent.session?.seq ?? 0) - 1
-    for (let seq = latest; seq >= Math.max(0, latest - scan); seq -= 1) {
-      const event = agent.session.eventAt?.(seq)
-      if (event?.type === 'turn/end' || event?.type === 'turn/start') return event
-    }
-    return undefined
-  }
-  // `updateCut`: the Sessions the web self-update cut at its click (rt.markUpdateStop), healed by id past the
-  // newest-Sessions window and the daily limit; `onlyUpdate`: the pass after an update that did not happen, which
-  // picks up only those and marks no task stopped.
-  async function healCutSessions(skip, { updateCut = [], onlyUpdate = false, ownsTeam = () => true, recovery } = {}) {
-    const { state } = rt
-    const candidates = new Map()
-    const byUpdate = new Set(updateCut)
-    // The newest Sessions of each DSH bot and of the tasks only: an old one was not running
-    // when DSH went down.
-    for (const agent of Object.values(state.agents ?? {})) for (const id of (agent.sessions ?? []).slice(-TASKS_CHECKED)) candidates.set(id, { kind: 'tasks' })
-    for (const run of state.subscriptionRuns ?? []) if (run.task && run.sessionId && run.status === 'working') candidates.set(run.sessionId, { kind: run.botId ? 'run' : 'tasks', botId: run.botId })
-    // A registered Session the team finds on its own keeps the team's way of resuming it.
-    for (const id of owners.keys()) if (!candidates.has(id)) candidates.set(id, { kind: rt.agentOf?.(id) ? 'tasks' : 'plain' })
-    for (const id of byUpdate) {
-      if (candidates.has(id)) continue
-      const run = (state.subscriptionRuns ?? []).find(item => item.sessionId === id)
-      candidates.set(id, run?.botId ? { kind: 'run', botId: run.botId } : { kind: rt.agentOf?.(id) || state.tasks?.[id] ? 'tasks' : 'plain' })
-    }
-    if (onlyUpdate) for (const id of [...candidates.keys()]) if (!byUpdate.has(id)) candidates.delete(id)
-    const canHeal = (id, botId = state.tasks?.[id]?.from) => {
-      if (!ownsTeam() || rt.shellHoldOf?.(botId) !== undefined) return false
-      try {
-        rt.assertShellChoice?.(id, botId)
-        return true
-      } catch (error) {
-        if (error?.code === 'bot/shell-off-cli') return false
-        throw error
-      }
-    }
-    const resumes = state.restartResumes ??= {}
-    for (const [id, entry] of Object.entries(resumes)) if (!byUpdate.has(id) && Date.now() - entry.at > CUT_KEPT_MS) delete resumes[id]
-    for (const [id, target] of candidates) {
-      const botId = target.botId ?? state.tasks?.[id]?.from
-      // An update's stop does not count toward the daily limit (RFC 0041, "Stopping and resuming work").
-      const updated = byUpdate.has(id)
-      if (skip.has(id) || (!updated && (resumes[id]?.count ?? 0) >= RESUMES_MAX) || !canHeal(id, botId)) continue
-      const agent = await rt.resolveAgent(id).catch(() => undefined)
-      if (agent === undefined || agent.session?.header?.origin === 'subagent' || !canHeal(id, botId)) continue
-      if (agent.status === 'running') {
-        if (!updated) continue
-      } else {
-        const last = lastTurnOf(agent)
-        if (last?.type !== 'turn/end' || !cutByRestart(last.data?.reason) || (!updated && Date.now() - (last.time ?? 0) > CUT_KEPT_MS)) continue
-      }
-      const previous = resumes[id]
-      if (!updated) {
-        resumes[id] = { count: (previous?.count ?? 0) + 1, at: Date.now() }
-        await rt.save()
-      }
-      if (!canHeal(id, botId)) {
-        if (!updated) {
-          if (previous === undefined) delete resumes[id]
-          else resumes[id] = previous
-          await rt.save()
-        }
-        continue
-      }
+  // DSH starts ordinary Sessions itself. Team delivery and the update ledger
+  // only run for cuts the Session pass explicitly hands back.
+  async function healCutSessions(skip, { recovery, ...options }) {
+    const sessions = interruptedSessions(rt, { ...options, skip, native, owners })
+    for await (const { id, agent, runBot, updated, canSend } of sessions) {
       const text = resumeText(updated ? { stoppedBy: 'update' } : {})
       const continuation = { resumed: true, ...(updated ? { resumedByUpdate: true } : {}) }
       try {
         await resume(id, async () => {
-          if (target.kind === 'run' && rt.botOf(target.botId) !== undefined) {
-            const delivered = await rt.deliver({ toId: target.botId, sessionId: id, role: 'resume', ...continuation, text },
-              { shouldSend: () => canHeal(id, botId) })
+          if (runBot && rt.botOf(runBot) !== undefined) {
+            const delivered = await rt.deliver({ toId: runBot, sessionId: id, role: 'resume', ...continuation, text },
+              { shouldSend: canSend })
             if (updated && delivered === undefined) throw new Error('Could not deliver the resumed Session')
           } else {
             // A plain DSH Session receives the continuation as a followup, also when it is already working.
-            if (!canHeal(id, botId)) throw new Error('The team changed before the resumed Session could be sent')
+            if (!canSend()) throw new Error('The team changed before the resumed Session could be sent')
             agent.followup(createUserMessage({ content: [{ type: 'text', text: `${updated ? '[Automagik updated]' : '[DeepSeek Harness restarted]'}\n${text}` }],
               source: { kind: 'user', ...continuation } }))
             if (await ctx.sessions.flush(agent.session) === false) throw new Error('Could not flush the resumed Session')
@@ -1345,24 +1291,7 @@ export function install(rt) {
         cut = cut.filter(value => value !== id)
         persist(true)
       }
-      rt.warn('ds-bot: %s %s was cut off by a %s and goes on', target.kind === 'run' ? 'automation run' : target.kind === 'plain' ? 'Session' : 'task', id, updated ? 'web self-update' : 'restart')
-    }
-    if (onlyUpdate) return
-    // A cut task this pass did not set going stays cut: past TASKS_CHECKED, RESUMES_MAX or
-    // CUT_KEPT_MS nothing runs it again and no turn/end will come, so it would read Working
-    // for ever (#164). It ends as stopped, from when it was cut. Its Bot is not woken for
-    // it: at a start that could be many old tasks at once.
-    for (const [id, task] of Object.entries(state.tasks ?? {})) {
-      if (task.status !== 'working' || byUpdate.has(id) || resumed.includes(id) || !canHeal(id, task.from)) continue
-      const agent = await rt.resolveAgent(id).catch(() => undefined)
-      // Opening a Session takes time: the task may have really ended meanwhile.
-      if (agent === undefined || agent.status === 'running' || agent.session?.header?.origin === 'subagent'
-        || state.tasks[id] !== task || task.status !== 'working' || !canHeal(id, task.from)) continue
-      const last = lastTurnOf(agent)
-      if (last?.type !== 'turn/end' || !cutByRestart(last.data?.reason)) continue
-      Object.assign(task, { status: 'stopped', endedAt: last.time ?? Date.now(), summary: CUT_SUMMARY })
-      rt.endGrants?.(id, 'task')
-      await rt.save()
+      rt.warn('ds-bot: %s %s was cut off by a %s and goes on', runBot ? 'automation run' : 'Session', id, updated ? 'web self-update' : 'restart')
     }
   }
 
@@ -1469,7 +1398,8 @@ export function install(rt) {
     if (switchCutBy(reason)) return void settled()
     // The turn was cut off before it finished: the work is picked up again, as after
     // a restart that cut it off.
-    if (reason === undefined || reason.kind === 'interrupted' || cutByUpdate(reason)) {
+    if (reason === undefined || cutByRestart(reason)) {
+      if (ctx.get?.('sessionAutoResume') && !acpCut(reason) && !cutByUpdate(reason)) return void settled()
       return resumeDelivery(sessionId, record, ownsTeam)
     }
     await settled()
@@ -1590,6 +1520,16 @@ export function install(rt) {
     const ownsTeam = () => !signal.aborted && !stopped && !notesFenced() && rt.lockTerm() === term
       && (locked ? (rt.sameTeam?.(generation) ?? rt.holdsLock()) : (rt.canWriteTeam?.() ?? term === 0))
     if (!ownsTeam()) return defer({ failed: 'The team changed before the restart pass could take its notes' })
+    // One snapshot, never a second restoration queue. Pending decisions and
+    // in-flight restorations belong to DSH just as much as completed ones.
+    const service = ctx.get?.('sessionAutoResume')
+    if (!takeover && service?.watch) {
+      for await (const { items } of service.watch(signal)) {
+        for (const { sessionId, status } of items) rememberNative(sessionId, status)
+        break
+      }
+      if (!ownsTeam()) return defer({ failed: 'The team changed while checking interrupted Sessions' })
+    }
     // A handed-on result and its exchange ID commit together. Reconstruct the
     // same queued reply if publication outlived the inflight note. Consult the
     // recipient's log before replaying even when the state missed its ack.
@@ -1650,8 +1590,13 @@ export function install(rt) {
     const { turns: previous, queued: dropped, cut: cutBefore, readable } = interrupted
     const heldBefore = held
     const noted = { ...previous }
+    const acp = []
     for (const [id, record] of Object.entries(noted)) {
-      if (record.stoppedBy === 'update') {
+      if (record.stoppedBy === 'acp') {
+        if (!takeover && rt.updateHealable(id)) acp.push(id)
+        delete noted[id]
+        delete previous[id]
+      } else if (record.stoppedBy === 'update') {
         updateTurns.set(id, record)
         delete previous[id]
         if (turns[id] === record) delete turns[id]
@@ -1715,7 +1660,7 @@ export function install(rt) {
     try {
       // Healing task Sessions is independent of a reply waiting for a busy Bot.
       const results = await Promise.allSettled([resending, healCutSessions(new Set(Object.keys(noted)), {
-        updateCut: cutBefore, onlyUpdate: takeover, ownsTeam, recovery,
+        acp, updateCut: cutBefore, onlyUpdate: takeover, ownsTeam, recovery,
       })])
       // Input a held step had taken goes after the cut work is picked up.
       await resendHeld(heldBefore, ownsTeam, recovery)
@@ -1802,6 +1747,11 @@ export function install(rt) {
         const args = await resumeDelivery(recordId, record, ownsTeam)
         return args?.sessionId === target ? { ...item, args } : undefined
       }
+      if (native.has(recordId)) {
+        // Keep a waiting sender's route until the native message takes it.
+        if (startedTurns?.has(recordId) || !record.trigger) item.done()
+        return undefined
+      }
       const reconcile = async () => {
         const args = await reconcileEnded(recordId, record, ownsTeam, item.done)
         return args?.sessionId === target ? { ...item, args } : undefined
@@ -1823,6 +1773,13 @@ export function install(rt) {
         update(recordId, () => record)
         item.done()
         return undefined
+      }
+      // A missing marker can mean policy off or a dismissed recovery card.
+      // Only ACP errors bypass native policy. Settle completed Bot work from
+      // the durable log instead of sending the request a second time.
+      if (ctx.get?.('sessionAutoResume')) {
+        const last = agent && lastTurnOf(agent)
+        if (!acpCut(last?.data?.reason)) return reconcile()
       }
       const args = await resumeDelivery(recordId, record, ownsTeam)
       if (record.resumed) item.done()

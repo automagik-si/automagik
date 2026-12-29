@@ -41,9 +41,11 @@ export async function multiuserProbe(port) {
     get(port, CALLER_PROBE, (res, empty) => res.statusCode === 401 && empty,
       { 'x-automagik-caller': 'invalid-probe' }),
     get(port, '/_automagik/__automagik_probe', (res, empty) => res.statusCode === 404 && empty),
-    // The carrier only checks Origin when multiuser is on and its key source is configured.
+    // Use the same-authority https Origin so DSH's isTrustedApiRequest fence admits this anonymous
+    // probe to multiuser-dsh, where strict http:// Origin validation runs only when multiuser is
+    // on and its key source is configured.
     get(port, CALLER_PROBE, (res, empty) => res.statusCode === 403 && empty,
-      { origin: 'http://automagik-probe.invalid' }),
+      { origin: `https://127.0.0.1:${port}` }),
   ])
   return { caller: caller === true && watermark === true && origin === true, reservation: reservation === true }
 }

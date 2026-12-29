@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { AgentRun } from '../src/host/acp.js'
 import { AcpAdapter } from '../src/host/adapter.js'
 import { Backchannel } from '../src/host/backchannel.js'
@@ -61,20 +61,20 @@ const CANCEL_WAIT_MS = 5000
 function host(t, { bridge = false, env = {}, hostStopping = () => false } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-dsh-969-'))
   const trace = join(dir, 'trace.ndjson')
-  const session = Session.create('s1')
+  const session = createSession('s1')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
   const definitions = [{ name: 'bash', description: 'Run a command', parameters: { type: 'object', properties: {} } }]
   const executed = []
   const warned = []
-  const agent = { session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { session, ctx: { tools: { include: () => () => {} } } }
   const ctx = {
     agents: { get: () => agent, turnBoundaryOf: () => ({ lastTurn: 1 }) },
     get: (name) => {
       if (name === 'tools') {
         return {
-          definitions: () => [...definitions, { name: TOOL_NAME, description: 'mirror', parameters: { type: 'object' } }],
-          executable: toolName => definitions.find(definition => definition.name === toolName),
+          getAll: () => [...definitions, { name: TOOL_NAME, description: 'mirror', parameters: { type: 'object' } }],
+          get: toolName => definitions.find(definition => definition.name === toolName),
           execute: async ({ calls }) => {
             executed.push(calls[0].name)
             return { results: [{ callId: calls[0].id, result: { content: [{ type: 'text', text: `ran ${calls[0].name}` }], isError: false } }] }

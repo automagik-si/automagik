@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { roleOf, visibleBotIds } from './src/access.js'
 import { verifyOwner } from './src/assertion.js'
@@ -328,8 +329,8 @@ export async function apply(ctx, config) {
       cleanups.push(wrapMethod(webServer, 'register', reserve))
       cleanups.push(wrapMethod(webServer, 'registerUpgrade', reserve))
       // Keep c's service scope with an independent fiber that stays active during teardown.
-      const Context = c.root.constructor
-      const provider = c.extend({ fiber: new Context().fiber })
+      const RootContext = c[Context.root].constructor
+      const provider = c.extend({ fiber: new RootContext().fiber })
       const removeCaller = provider.provide('automagikCaller', Object.freeze({
         version: 2, multiuser, current: scope.current, roleOf, provide,
         verify(request) {

@@ -46,7 +46,7 @@ const GOOGLE_ACCOUNT_ROUTES = [
   '/api/auth/callback/google', '/api/auth/google/link', '/api/auth/google/unlink',
   '/api/auth/passkey/add/generate-register-options', '/api/auth/passkey/add/verify-registration',
   '/api/auth/passkey/account/list',
-  '/api/id/account/methods',
+  '/api/id/account/methods', '/api/id/locale',
 ];
 const PAGES = ['sign-in', 'consent', 'device', 'signed-in'] as const;
 const digest = (value: string) => createHash('sha256').update(value).digest('base64url');
@@ -71,8 +71,8 @@ describe('pages: files', () => {
     expect(script).toContain(String.raw`/^\/device(?:\?user_code=[A-Za-z0-9-]{1,32})?$/.test(back)`);
   });
 
-  test('the page script stores nothing, logs nothing and writes no markup', async () => {
-    const script = await read('id.js');
+  test.each(['id.js', 'i18n.js'])('the page script %s stores nothing, logs nothing and writes no markup', async file => {
+    const script = await read(file);
     for (const banned of ['localStorage', 'sessionStorage', 'indexedDB', 'document.cookie', 'console.',
       'innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'new Function',
       'redirect_uri', 'http://', 'https://']) {
@@ -89,7 +89,7 @@ describe('pages: files', () => {
       const html = await read(`${page}.html`);
       expect(html, page).toContain(`<body data-page="${page}">`);
       expect(html, page).toMatch(/Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'/);
-      expect(html.match(/<script\b[^>]*>/g), page).toEqual(['<script src="/id.js" defer>']);
+      expect(html.match(/<script\b[^>]*>/g), page).toEqual(['<script src="/i18n.js" defer>', '<script src="/id.js" defer>']);
       expect(/<style\b|\sstyle=|\son[a-z]+=|javascript:/i.test(html), page).toBe(false);
       expect(/type="(email|password)"|autocomplete="[^"]*(email|password)/i.test(html), page).toBe(false);
       // Nothing is typed on these pages, no phone number and no sign-in code: only the device page
@@ -179,7 +179,7 @@ describe('pages: files', () => {
     const brand = /<header class="brand">.*?<\/header>/;
     expect(html.match(meta)?.[0]).toBe(signIn.match(meta)?.[0].replace("img-src 'self';", "img-src 'self' data:;"));
     expect(html.match(brand)?.[0]).toBe(signIn.match(brand)?.[0]);
-    expect(html.match(/<script\b[^>]*>/g)).toEqual(['<script src="/account.js" defer>']);
+    expect(html.match(/<script\b[^>]*>/g)).toEqual(['<script src="/i18n.js" defer>', '<script src="/account.js" defer>']);
     expect(html.match(/<input\b[^>]*>/g)).toEqual([
       '<input type="file" id="avatar-file" accept="image/png,image/jpeg,image/webp" hidden>',
     ]);
@@ -190,7 +190,7 @@ describe('pages: files', () => {
     expect(css).not.toMatch(/@import|url\s*\(/i);
     expect(css).not.toMatch(/\.brand\b/);
     expect([...html.matchAll(/(?:src|href|srcset)="([^"]+)"/g)].map(match => match[1]))
-      .toEqual(['/assets/icon.png', '/id.css', '/account.css', '/account.js',
+      .toEqual(['/assets/icon.png', '/id.css', '/account.css', '/i18n.js', '/account.js',
         '/assets/automagik-lockup-three-colours-cream-header.svg',
         '/assets/automagik-lockup-three-colours-ink-header.svg', '/sign-in?return_to=/account']);
     expect(html + js + css).not.toMatch(
@@ -202,7 +202,7 @@ describe('pages: files', () => {
         '/api/auth/passkey/add/verify-registration',
         '/api/auth/passkey/generate-authenticate-options',
         '/api/auth/passkey/verify-authentication',
-        '/api/auth/sign-out', '/api/id/account/methods', '/api/id/avatar', '/api/id/config']);
+        '/api/auth/sign-out', '/api/id/account/methods', '/api/id/avatar', '/api/id/config', '/api/id/locale']);
   });
 
   // Run the shipped declarations in isolation and give them a controlled clock and timezone.
@@ -217,6 +217,75 @@ describe('pages: files', () => {
     expect(declaration, name).toBeDefined();
     return runInNewContext(`(${declaration!.getText(script)})`, context);
   }
+
+  const ast = async (file: string) =>
+    ts.createSourceFile(file, await read(file), ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  const everyNode = (node: ts.Node, visit: (node: ts.Node) => void) => {
+    visit(node);
+    ts.forEachChild(node, child => everyNode(child, visit));
+  };
+  const dictionary = async () => {
+    let table: ts.ObjectLiteralExpression | undefined;
+    everyNode(await ast('i18n.js'), node => {
+      if (ts.isVariableDeclaration(node) && node.name.getText() === 'PHRASES') table = node.initializer as ts.ObjectLiteralExpression;
+    });
+    const keys = table!.properties.map(entry => (entry.name as ts.StringLiteral).text);
+    return { keys, phrases: runInNewContext(`(${table!.getText()})`) as Record<string, string[]> };
+  };
+
+  test('every phrase on the pages has a Portuguese and a Spanish translation, and none is left over', async () => {
+    const { keys, phrases } = await dictionary();
+    expect(new Set(keys).size, 'a phrase listed twice').toBe(keys.length);
+    const holes = (text: string) => (text.match(/\{\w+\}/g) ?? []).sort();
+    for (const [phrase, translations] of Object.entries(phrases)) {
+      expect(translations, phrase).toHaveLength(2);
+      for (const text of translations) {
+        expect(text.trim(), phrase).toBe(text);
+        expect(text, phrase).not.toBe('');
+        expect(holes(text), `${phrase} -> ${text}`).toEqual(holes(phrase));
+      }
+    }
+    const used = new Set<string>();
+    // What the HTML says itself. Names stay as they are, and each language is called by its own name.
+    const names = ['Automagik', 'Automagik ID', 'English', 'Português', 'Español'];
+    for (const page of [...PAGES, 'account']) {
+      const html = (await read(`${page}.html`)).replace(/<!--[^]*?-->|<noscript>[^]*?<\/noscript>/g, '');
+      const texts = [...html.matchAll(/>([^<>]+)</g), ...html.matchAll(/\s(?:aria-label|alt|title)="([^"]*)"/g)]
+        .map(match => match[1].trim()).filter(text => /\p{L}/u.test(text));
+      expect(texts.length, page).toBeGreaterThan(5);
+      for (const text of texts.filter(text => !names.includes(text))) {
+        expect(keys, `${page}.html`).toContain(text);
+        used.add(text);
+      }
+      // Without JavaScript the pages still say so in the three languages.
+      expect([...(await read(`${page}.html`)).matchAll(/<p lang="([^"]+)">[^<]+<\/p>/g)].map(match => match[1]), page)
+        .toEqual(['en', 'pt-BR', 'es']);
+    }
+    // What the scripts say: always a whole phrase given to `t`, and no prose outside it.
+    // Compared or stored in English: the first name of an account and a passkey's own name.
+    // The rest are browsers, systems and a key on the keyboard.
+    const kept = ['Automagik user', 'Security key or phone', ...names,
+      'Edge', 'Firefox', 'Chrome', 'Safari', 'Android', 'Mac', 'Windows', 'Linux', 'Enter'];
+    for (const file of ['id.js', 'account.js']) {
+      everyNode(await ast(file), node => {
+        if (ts.isCallExpression(node) && node.expression.getText() === 't') {
+          expect(ts.isStringLiteral(node.arguments[0]), `${file}: ${node.getText()}`).toBe(true);
+          const phrase = (node.arguments[0] as ts.StringLiteral).text;
+          expect(keys, file).toContain(phrase);
+          used.add(phrase);
+          return;
+        }
+        const text = ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ||
+          ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node) ? node.text : '';
+        const spoken = ts.isCallExpression(node.parent ?? node) && (node.parent as ts.CallExpression).expression.getText() === 't';
+        // An Error's own message is for the code that catches it; the pages never show one.
+        if (!spoken && !ts.isNewExpression(node.parent ?? node) && /^[A-Z][a-z’]+(?:[ .…!?]|$)|[’…]/.test(text)) {
+          expect(kept, `${file}: prose outside t()`).toContain(text);
+        }
+      });
+    }
+    expect(keys.filter(key => !used.has(key)), 'a phrase no page says').toEqual([]);
+  });
 
   test('first-key guidance uses only the browser backup state', async () => {
     const savedLocation = await calculation('id.js', 'savedLocation');
@@ -243,7 +312,7 @@ describe('pages: files', () => {
     for (const timestamp of [null, '', 'invalid', {}]) expect(freshSession(timestamp, 0, now)).toBe(null);
   });
 
-  test('passkey rows use an English local date and optional device name', async () => {
+  test('passkey rows use a local date in the page\'s language and optional device name', async () => {
     const passkeyDate = await calculation('account.js', 'passkeyDate', { Intl: {
       // A plain function, like the real one: callable with `new` (the page's way) and without.
       DateTimeFormat: function (locale: string, options: Intl.DateTimeFormatOptions) {
@@ -252,6 +321,7 @@ describe('pages: files', () => {
     } });
     const passkeyName = await calculation('account.js', 'passkeyName');
     expect(passkeyDate('2026-12-10T00:30:00Z')).toBe('9 Dec 2026');
+    expect(passkeyDate('2026-12-10T00:30:00Z', 'pt-BR')).toMatch(/^9 .*dez.* 2026$/);
     expect(passkeyDate(null)).toBe('');
     expect(passkeyDate('never')).toBe('');
     expect(passkeyName('cross-platform', 'unknown')).toBe('Security key or phone');
@@ -421,7 +491,7 @@ function expectOnlyContract(seen: { requests: string[] }, origin: string, exits:
     const url = new URL(raw);
     expect(url.origin, entry).toBe(origin);
     const fine = PAGES.some(page => url.pathname === `/${page}`) || url.pathname === '/id.css' ||
-      url.pathname === '/id.js' || url.pathname.startsWith('/assets/') ||
+      url.pathname === '/id.js' || url.pathname === '/i18n.js' || url.pathname.startsWith('/assets/') ||
       /^\/avatars\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(url.pathname) ||
       CONTRACT.includes(url.pathname) ||
       ['/account', '/account.js', '/account.css', ...GOOGLE_ACCOUNT_ROUTES].includes(url.pathname);
@@ -611,7 +681,7 @@ describe('pages: the real Worker and its static files', () => {
         expect(await response.text(), direct).toBe('Not found');
       }
     }
-    for (const file of ['/id.css', '/id.js', '/account.css', '/account.js', '/assets/genie-faces.webp',
+    for (const file of ['/id.css', '/id.js', '/i18n.js', '/account.css', '/account.js', '/assets/genie-faces.webp',
       '/assets/omni-faces.webp', '/assets/manrope-latin.woff2']) {
       expect((await fetch(`${origin}${file}`)).status, file).toBe(200);
     }
@@ -650,7 +720,7 @@ describe('security headers', () => {
       ['/api/id/app?client_id=alex-cli', {}, 200], ['/api/id/app?client_id=FakeBank', {}, 404],
       ['/api/auth/device?user_code=ABCDEFGH', {}, 404], ['/api/id/device/claim', { method: 'POST' }, 403],
       ['/api/auth/device/token', { method: 'POST' }, 404],
-      ['/id.css', {}, 200], ['/id.js', {}, 200], ['/assets/genie-faces.webp', {}, 200],
+      ['/id.css', {}, 200], ['/id.js', {}, 200], ['/i18n.js', {}, 200], ['/assets/genie-faces.webp', {}, 200],
       ['/assets/manrope-latin.woff2', {}, 200], ['/assets/automagik-lockup-three-colours-ink-header.svg', {}, 200],
       ['/sign-in.html', {}, 404], ['/consent.html', {}, 404], ['/assets/missing.png', {}, 404],
       ['/api/auth/get-session', {}, 200], ['/api/auth/jwks', {}, 200], ['/api/id/config', {}, 200],
@@ -981,7 +1051,7 @@ describe('pages: a real browser on the real Worker', () => {
   test('the account page signs in with a real passkey, uploads and removes a profile picture', async ({ skip }) => {
     if (!(await chromium())) return skip();
     const { origin, invite } = await world();
-    const { context, page, check } = await visitor(origin, '192.0.2.29');
+    const { context, page, check } = await visitor(origin, '192.0.2.29', { locale: 'en-GB' });
     // Enroll locally through the invitation flow, then start as a returning visitor.
     const accountUrl = `${origin}/account`;
     try {
@@ -1069,6 +1139,22 @@ describe('pages: a real browser on the real Worker', () => {
         if (type === 'image/webp') dimensions.sort((a, b) => a - b);
         expect(dimensions, name).toEqual([2, 3]);
       }
+      // The browser's own language was noted at sign-in; the choice is kept across a reload.
+      await page.getByRole('button', { name: 'Automatic (English)', exact: true }).waitFor();
+      await page.getByRole('button', { name: 'Português', exact: true }).click();
+      // The page speaks it at once, and the next page arrives in it whatever the browser asks for.
+      await page.getByText('Idioma definido: Português.').waitFor();
+      expect(await heading(page)).toBe('Sua conta');
+      expect(await page.locator('#account-name').innerText()).toBe('Usuário Automagik');
+      expect(await page.title()).toBe('Conta · Automagik ID');
+      await checkLayout();
+      const served = await page.reload();
+      expect(await served!.text()).toContain('<html lang="pt-BR">');
+      await page.locator('#language [data-locale="pt-BR"][aria-pressed=true]').waitFor();
+      expect(await page.locator('html').getAttribute('lang')).toBe('pt-BR');
+      expect(await page.locator('#language-help').innerText()).toContain('Os apps usam isto');
+      await page.locator('#language-auto').click();
+      await page.getByText('Language set to Automatic (English).').waitFor();
       await page.getByRole('button', { name: 'Remove photo' }).click();
       await page.getByText('Profile picture removed.').waitFor();
       expect(await page.locator('#avatar-image').isHidden()).toBe(true);
@@ -1602,6 +1688,19 @@ const workspace = 'https://connections.example/';
 const alternatePhoto = '/avatars/1ebd875d-7e20-4bc5-ab0a-dfa105ce1350';
 const googleOn = { [CONFIG]: { json: { googleEnabled: true } } };
 const linked = { [METHODS]: { json: { googleLinked: true, verifiedDomain: 'northwind.example' } } };
+const LANGUAGE = '/api/id/locale';
+const spoken = (locale: string | null, detectedLocale: string | null) =>
+  sessionReply(0, 'passkey', { ...passkeyAccount.user, locale, detectedLocale } as typeof passkeyAccount.user);
+const pickLanguage = (name: string) => (page: any) => page.getByRole('button', { name, exact: true }).click();
+const expectLanguage = async (page: any, chosen: string, automatic = 'Automatic', name = 'Language') => {
+  const group = page.getByRole('group', { name, exact: true });
+  await expect.poll(() => group.locator('[aria-pressed=true]').allInnerTexts()).toEqual([chosen]);
+  expect(await group.getByRole('button').allInnerTexts()).toEqual([automatic, 'English', 'Português', 'Español']);
+};
+const languageStatus = async (page: any, text: string, error = false) => {
+  await expect.poll(() => textAt(page, '#account-status')).toBe(text);
+  expect(await page.locator('#account-status').getAttribute('data-error')).toBe(error ? '' : null);
+};
 const accountScene = (name: string, say: string, ways: NonNullable<Scene['ways']>, scene: Partial<Scene> = {}): Scene => ({
   name: `account-${name}`, page: 'account', title: 'Your account', view: 'profile', say, ways, passkey: 'ok',
   ...scene,
@@ -1628,7 +1727,9 @@ const showHelp = async (page: any) => {
   const toggle = page.locator('#stuck-toggle');
   await toggle.click();
   await shownHelp(page, true);
-  expect(await page.locator('#stuck-steps li').allInnerTexts()).toEqual(helpSteps);
+  const steps = await page.locator('#stuck-steps li').allInnerTexts();
+  if (await page.locator('html').getAttribute('lang') === 'en') expect(steps).toEqual(helpSteps);
+  else expect(steps).toHaveLength(3);
   expect(await tops()).toEqual(before);
   await toggle.press('Space');
   await shownHelp(page, false);
@@ -2262,7 +2363,7 @@ const scenes: Scene[] = [
     more: async (page, calls) => {
       expect(made(calls, '/api/id/app')).toEqual([]);
       expect(await page.locator('body').innerText()).not.toMatch(/FakeBank|script/i);
-      expect(await page.locator('script').count()).toBe(1);
+      expect(await page.locator('script').count()).toBe(2);
     } },
 
   { name: 'sign-in-42-back-to-the-device-with-a-passkey-session', page: 'sign-in', query: backToDevice, api: deviceSignedIn,
@@ -2402,6 +2503,87 @@ const scenes: Scene[] = [
       expect(await page.locator('#key-plus').isEnabled()).toBe(true);
     },
   }),
+  accountScene('language-01-automatic', oneWay, { count: 1 }, {
+    more: async (page, calls) => {
+      await expectLanguage(page, 'Automatic');
+      const help = await page.locator('#language').getAttribute('aria-describedby');
+      expect(await textAt(page, `#${help}`))
+        .toBe('Apps use this the next time you sign in to them. Automatic follows your browser.');
+      expect(await page.locator('#language button').evaluateAll((buttons: HTMLElement[]) => buttons.map(button => button.lang)))
+        .toEqual(['', 'en', 'pt-BR', 'es']);
+      // The pressed choice is already set: nothing to save.
+      await pickLanguage('Automatic')(page);
+      expect(made(calls, LANGUAGE)).toEqual([]);
+    },
+  }),
+  accountScene('language-02-automatic-names-what-it-means', oneWay, { count: 1 }, {
+    api: { [SESSION]: spoken(null, 'pt-BR') },
+    more: page => expectLanguage(page, 'Automatic (Português)', 'Automatic (Português)'),
+  }),
+  accountScene('language-03-saving', oneWay, { count: 1 }, {
+    api: { [SESSION]: spoken('en', 'es'), [LANGUAGE]: { hang: true } }, act: pickLanguage('Português'),
+    more: async (page, calls) => {
+      await languageStatus(page, 'Saving language…');
+      expect(await page.locator('#language').getAttribute('aria-busy')).toBe('true');
+      expect(await page.locator('#language button:enabled').count()).toBe(0);
+      // Not claimed before the service has it.
+      await expectLanguage(page, 'English', 'Automatic (Español)');
+      expect(made(calls, LANGUAGE)).toHaveLength(1);
+    },
+  }),
+  accountScene('language-04-saved', 'Uma chave de acesso é uma forma de entrar. Vamos adicionar uma reserva.', {}, {
+    title: 'Sua conta',
+    api: { [LANGUAGE]: [{ json: { locale: 'pt-BR' } }, { json: { locale: null } }], [SESSION]: spoken(null, 'es') },
+    act: async page => {
+      // By keyboard: the control keeps its place through the save.
+      await page.locator('#language-auto').focus();
+      for (const key of ['Tab', 'Tab', 'Enter']) await page.keyboard.press(key);
+    },
+    more: async (page, calls) => {
+      await languageStatus(page, 'Idioma definido: Português.');
+      await expectLanguage(page, 'Português', 'Automático (Español)', 'Idioma');
+      expect(await page.locator('html').getAttribute('lang')).toBe('pt-BR');
+      expect(await textAt(page, '#keys-count')).toBe('1 chave de acesso');
+      expect(await page.locator('#language').getAttribute('aria-busy')).toBe(null);
+      expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Português');
+      await pickLanguage('Automático (Español)')(page);
+      // Nobody's choice: the page is the browser's again, here English.
+      await languageStatus(page, 'Language set to Automatic (Español).');
+      await expectLanguage(page, 'Automatic (Español)', 'Automatic (Español)');
+      expect(made(calls, LANGUAGE).map(call => [call.method, call.body]))
+        .toEqual([['PUT', '{"locale":"pt-BR"}'], ['PUT', '{"locale":null}']]);
+    },
+  }),
+  accountScene('language-05-not-saved', oneWay, { count: 1 }, {
+    api: { [SESSION]: spoken('en', null), [LANGUAGE]: [{ status: 500, body: '<b>raw</b>' }, { json: { locale: 'en' } },
+      { status: 429, headers: { 'X-Retry-After': '9' }, json: { code: 'RATE_LIMITED' } }] },
+    act: pickLanguage('Español'), refused: 2,
+    more: async page => {
+      for (const text of ['Could not save your language. Try again.', 'Could not save your language. Try again.',
+        'Too many language changes. Try again in 9 seconds.']) {
+        await languageStatus(page, text, true);
+        await expectLanguage(page, 'English');
+        expect(await page.locator('#language button:enabled').count()).toBe(4);
+        if (text.startsWith('Could')) await pickLanguage('Español')(page);
+      }
+    },
+  }),
+  accountScene('language-06-session-ended', '', { status: endedAccount }, {
+    api: { [LANGUAGE]: { status: 401, json: { code: 'UNAUTHORIZED' } } }, act: pickLanguage('Español'),
+    view: 'signed-out', refused: 1,
+  }),
+  // Nobody is signed in any more: the page and its message are the browser's language again.
+  { name: 'account-language-07-signed-out-of-another-language', page: 'account', title: 'Your account',
+    say: '', view: 'signed-out', ways: { status: 'Signed out.' },
+    api: { [SESSION]: spoken('es', null), [LIST]: { json: rows(1) }, '/api/auth/sign-out': { json: { success: true } } },
+    act: async page => {
+      expect(await heading(page)).toBe('Tu cuenta');
+      await page.getByRole('button', { name: 'Cerrar sesión' }).click();
+    },
+    more: async page => {
+      expect(await page.locator('html').getAttribute('lang')).toBe('en');
+      expect(await textAt(page, '#account-sign-in')).toBe('Sign in');
+    } },
   accountScene('03-two', 'You have 2 ways in.', { count: 2, label: 'Add a passkey', mood: 'wave' }, {
     more: async page => {
       expect(await page.locator('#key-plus').isEnabled()).toBe(true);
@@ -2706,7 +2888,8 @@ const authenticator = (mode: Scene['passkey']) => `(() => {
   });
 })()`;
 
-async function stage(context: any, origin: string, scene: Scene, phone = false) {
+// `mute`: in another language, where the English `say` is not what the host says.
+async function stage(context: any, origin: string, scene: Scene, phone = false, mute = false) {
   if (stopped.has(context)) throw new Error(`${scene.name}: staged in a context whose clock an earlier state paused`);
   const page = await context.newPage();
   const calls: Call[] = [];
@@ -2756,7 +2939,7 @@ async function stage(context: any, origin: string, scene: Scene, phone = false) 
   // The pointer leaves the card, so no button is pictured or measured under it.
   await page.mouse.move(1, 1);
   await viewAt(page, scene.view).waitFor();
-  await expect.poll(() => said(page), { timeout: 10000, message: scene.name }).toBe((phone && scene.sayOnPhone) || scene.say);
+  if (!mute) await expect.poll(() => said(page), { timeout: 10000, message: scene.name }).toBe((phone && scene.sayOnPhone) || scene.say);
   if (scene.ways) {
     const { count, skeletons, status, mood, label, note } = scene.ways;
     if (status) {
@@ -2954,6 +3137,93 @@ describe('pages: every state', () => {
       }
     }
   }, 240000);
+
+  // The same states in the other two languages: nothing left in English, nothing too long for its place.
+  test.for(['pt-BR', 'es'])('each state fits and is whole in %s', { timeout: 600000 }, async (locale, { skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin } = await world();
+    const source = await read('i18n.js');
+    const phrases = runInNewContext(`(${/const PHRASES = (\{[^]*?\n  \});/.exec(source)![1]})`) as Record<string, string[]>;
+    const column = locale === 'es' ? 1 : 0;
+    const english = Object.keys(phrases).filter(phrase => phrases[phrase][column] !== phrase);
+    const options = { viewport: { width: 390, height: 844 }, locale };
+    let context = await browser.newContext(options);
+    // The language states choose their own; they are checked above.
+    for (const scene of chosen.filter(scene => !scene.name.includes('language') && !scene.destination)) {
+      const { page, seen } = await stage(context, origin, { ...scene, say: '', sayOnPhone: undefined, ways: undefined }, false, true);
+      expect(await page.locator('html').getAttribute('lang'), scene.name).toBe(locale);
+      const texts: string[] = await page.evaluate(`(() => {
+        const found = [document.title], walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+        while (walk.nextNode()) {
+          const parent = walk.currentNode.parentElement;
+          if (walk.currentNode.data.trim() && parent.checkVisibility()) found.push(walk.currentNode.data.trim());
+        }
+        return found;
+      })()`);
+      expect(texts.filter(text => english.includes(text)), scene.name).toEqual([]);
+      for (const width of [390, 320]) {
+        await page.setViewportSize({ width, height: 700 });
+        expect(await page.evaluate('document.documentElement.scrollWidth - window.innerWidth'),
+          `${scene.name} at ${width}`).toBeLessThanOrEqual(0);
+        expect(await page.evaluate(`[...document.querySelectorAll(
+          '#card .button, #card .link, #card h1, #say, #wa-code, #ways-in .button, #ways-in .link, #account-session .link, #language button')]
+          .filter(node => node.offsetParent && node.scrollWidth > node.clientWidth + 1).map(node => node.id + node.textContent)`),
+          `${scene.name} at ${width}`).toEqual([]);
+      }
+      expect(seen.errors.filter(error => !/^Failed to load resource/.test(error)), scene.name).toEqual([]);
+      await page.close();
+      context = await unpaused(context, options);
+    }
+    await context.close();
+  });
+
+  test('a page in another language is not seen in English first, and is not lost without its words', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin } = await world();
+    const context = await browser.newContext({ locale: 'pt-BR' });
+    const shown = (page: any) => page.evaluate("getComputedStyle(document.body).visibility");
+    const page = await context.newPage();
+    let release = () => {};
+    const held = new Promise<void>(resolve => { release = resolve; });
+    await page.route(`${origin}/i18n.js`, async (route: Route) => { await held; await route.continue(); });
+    await page.goto(`${origin}/sign-in`, { waitUntil: 'commit' });
+    await page.locator('#use-passkey').waitFor({ state: 'attached' });
+    expect(await page.locator('#lead').textContent()).toBe('Sign in');
+    expect(await shown(page)).toBe('hidden');
+    release();
+    await page.locator('#use-passkey').waitFor();
+    expect(await shown(page)).toBe('visible');
+    expect(await page.title()).toBe('Entrar · Automagik ID');
+    expect(await textAt(page, '#use-passkey')).toBe('Entrar com chave de acesso');
+    // The words never come: the page shows as it is written.
+    const lost = await context.newPage();
+    await lost.route(`${origin}/i18n.js`, (route: Route) => route.abort('failed'));
+    await lost.goto(`${origin}/sign-in`);
+    await expect.poll(() => shown(lost), { timeout: 10000 }).toBe('visible');
+    await context.close();
+    // No scripts at all: one line, in the page's language.
+    const plain = await browser.newContext({ locale: 'es', javaScriptEnabled: false });
+    const still = await plain.newPage();
+    await still.goto(`${origin}/sign-in`);
+    expect(await still.locator('noscript').innerText()).toBe('Activa JavaScript para iniciar sesión.');
+    await plain.close();
+  }, 60000);
+
+  test('the person\'s language wins over the browser\'s once the page knows them', async ({ skip }) => {
+    if (!(await chromium())) return skip();
+    const { origin } = await world();
+    const context = await browser.newContext({ locale: 'pt-BR' });
+    const scene = chosen.find(scene => scene.name.includes('language-02'));
+    if (!scene) return skip();
+    for (const [locale, title] of [['es', 'Tu cuenta'], ['en', 'Your account'], [null, 'Sua conta']] as const) {
+      const { page } = await stage(context, origin, { ...scene, say: '', ways: undefined, more: undefined,
+        api: { ...scene.api, [SESSION]: spoken(locale, 'es') } }, false, true);
+      expect(await heading(page)).toBe(title);
+      expect(await page.locator('html').getAttribute('lang')).toBe(locale ?? 'pt-BR');
+      await page.close();
+    }
+    await context.close();
+  }, 60000);
 
   test('a framed page shows nothing and calls nothing', async ({ skip }) => {
     if (!(await chromium())) return skip();

@@ -554,6 +554,7 @@ test("#1556 restartAtOf: a main bot defaults to 250000, a member has none, a sto
 
 test("#2541 a member with no threshold of its own takes its model's: one row per model", () => {
   const rows = [
+    ["claude-opus-5-6", 160_000],
     ["claude-opus-5-5", 160_000],
     ["gemini-4-carbon", 180_000],
     ["gemini-4-neon", 210_000],
@@ -567,7 +568,7 @@ test("#2541 a member with no threshold of its own takes its model's: one row per
     assert.deepEqual(restartAtSourceOf({ kind: "member" }, model), { value: tokens, source: "model" }, model);
   }
   // The spellings a pane or a settings file carries for those models.
-  for (const [model, tokens] of [["claude-opus-5-5[1m]", 160_000], ["anthropic/claude-sonnet-5-5", 210_000],
+  for (const [model, tokens] of [["claude-opus-5-6[1m]", 160_000], ["claude-opus-5-5[1m]", 160_000], ["anthropic/claude-sonnet-5-5", 210_000],
     ["gemini-4-carbon-high", 180_000], ["Gemini 4 Neon (High)", 210_000], [" GPT-6.2-Sol ", 210_000]]) {
     assert.equal(memberRestartAtFor(model), tokens, model);
   }

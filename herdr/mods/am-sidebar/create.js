@@ -1,4 +1,4 @@
-// The Create / Edit form, the Attach picker, the bot list and a bot row's menu.
+// The Create / Edit form, the Attach picker, the bot list and a bot's rare actions.
 // The pack opens them as Herdr dialogs or popups.
 // (props.form "create" | "edit" | "attach" | "pick" | "menu"). The Create / Edit form is
 // drawn to the owner-approved mockup (A13, mockup/create-form.dc.html): a live character
@@ -29,13 +29,38 @@ import { attachBot, startBot, machineCli, MACHINE_EXEC_MS, runCli, sleepOf, term
 import { botDeletePlan, botHistory, historyLines, menuItems } from "./inspect.js";
 import { attachPath, readAttach } from "./attach.js";
 import { WORKER_OF_LABEL } from "./workers.js";
-import { clickActionOf } from "./rows.js";
-import { openWorkerTab, workerClick } from "./workerTab.js";
 import { coreOkay, TERMINAL } from "./accountsRows.js";
 
 const base = (p) => String(p ?? "").split("/").filter(Boolean).pop() ?? p;
 // The form's dialog size: the mockup's 1000 × 840 (main.js opens it the same way).
 export const FORM_SIZE = { width: 1000, height: 840 };
+
+/**
+ * The pack itself as a dialog: the bot form, or the attach picker, the Bots list and one of a
+ * bot's rare actions as a popup (a popup is as tall as its items; height is only the most). The
+ * Bots list's rows carry Edit / Start / Restart, so it is as wide as the actions.
+ */
+export function openBotForm(form, kind = "dialog") {
+  openOverlay(kind === "popup"
+    ? { mod: "am-sidebar", kind: "popup", width: form.form === "attach" ? 300 : 380, height: form.form === "menu" ? 640 : 360, props: form }
+    : { mod: "am-sidebar", kind: "dialog", modal: true, ...(form.form === "create" || form.form === "edit" ? FORM_SIZE : { width: 560, height: 0.85 }), props: form });
+}
+
+/**
+ * Whether a restart of the bot `p` (props of a menu) waits for the turn in `terminal` to end.
+ * The CLI's queue listing also sweeps old entries. Opening a menu only reads.
+ */
+export async function restartQueued(p, terminal, created) {
+  try {
+    const rows = JSON.parse(await readTextFile(`${appHome()}/automagik-herdr/queued-restarts.json`));
+    return Array.isArray(rows) && rows.some((row) =>
+      row?.project === p.project && row.botId === p.bot && !row.launch && !row.replacement
+      && (row.terminal == null || row.terminal === terminal)
+      && (row.created_ms == null || row.created_ms === created));
+  } catch { return false; }
+}
+// One action of a bot opened by itself from its row's menu (props.view): the rows it draws.
+const VIEW_ROWS = { start: "start", attach: "attach", detach: "detach", "cancel-restart": "cancel-restart", switch: "restart-on", history: "inspect", delete: "delete" };
 // Character pictures: the sidebar's folder under the app home, outside mods/ (a write inside
 // a mod folder reloads it), drawn by the path relative to the app home, as image() takes it.
 const PETS = "am-sidebar-pets";
@@ -98,20 +123,15 @@ export class BotForm {
       this.history = null;
       const terminal = p.live || p.focus;
       const created = p.live ? p.liveCreated : p.focusCreated;
-      if (!this.machine && !p.planned && terminal) cx.spawn(async (cx) => {
-        try {
-          // The CLI's queue listing also sweeps old entries. Opening a menu only reads.
-          const rows = JSON.parse(await readTextFile(`${appHome()}/automagik-herdr/queued-restarts.json`));
-          this.restartQueued = Array.isArray(rows) && rows.some((row) =>
-            row?.project === p.project && row.botId === p.bot && !row.launch && !row.replacement
-            && (row.terminal == null || row.terminal === terminal)
-            && (row.created_ms == null || row.created_ms === created));
-        } catch { this.restartQueued = false; }
+      if (p.view === "cancel-restart") this.restartQueued = true; // the row's menu read it
+      else if (!p.view && !this.machine && !p.planned && terminal) cx.spawn(async (cx) => {
+        this.restartQueued = await restartQueued(p, terminal, created);
         if (this.restartQueued) cx.notify();
       });
       this.swapAgent = this.p.agent ?? "";
       this.swapModel = this.p.model ?? "";
       this.swapAgyMode = agyModeOf(this.p.agyMode);
+      this.openView(cx);
       return;
     }
     if (this.mode === "attach" || this.mode === "pick") {
@@ -162,6 +182,21 @@ export class BotForm {
       this.ensurePets(cx);
       cx.notify();
     });
+  }
+
+  // Opened for one action (props.view): it was picked in the row's menu, so it starts at once.
+  openView(cx) {
+    const project = { key: this.p.project, machine: this.machine }, bot = { id: this.p.bot, name: this.p.name || "The bot" };
+    switch (this.p.view) {
+      case "start": return this.start(project, bot, cx);
+      case "attach": return this.attach(project, bot, cx);
+      case "detach": return this.detach(cx);
+      case "cancel-restart": return this.cancelQueuedRestart(cx);
+      case "switch": return this.toggleSwap(cx);
+      case "history": return this.toggleHistory(cx);
+      case "delete": return this.openDelete(cx);
+      default: return null;
+    }
   }
 
   // The coding agents Herdr can start on `machine` (null: this computer), installed first.
@@ -656,39 +691,6 @@ export class BotForm {
     }
   }
 
-  stop(project, bot, pin, cx, options = {}) {
-    if (this.busy || this.p.stale || !pin) return;
-    const { force, helpers } = options;
-    const args = ["stop", bot.id, ...botTarget(project), "--expect-pane", pin];
-    if (force) args.push("--force");
-    if (helpers) args.push("--confirm-helpers", "--expect-helpers", String(helpers));
-    this.busy = "stop";
-    this.error = null;
-    this.recovery = null;
-    cx.spawn(async (cx) => {
-      const { code, out, interrupted } = await runCli(args, { timeout: MACHINE_EXEC_MS });
-      this.busy = false;
-      if (code === 0 && out?.id === bot.id && (out.stopped === true || out.running === false)) {
-        notify({ title: "Bots", level: "info", body: out.stopped ? `Stopped ${bot.name}.` : `${bot.name} isn't running.` });
-        run("am-sidebar.refresh");
-        closeOverlay(this.p.overlay);
-      } else if (interrupted) {
-        this.error = `Herdr was interrupted while stopping ${bot.name}. Check the panes before retrying from a terminal.`;
-        this.offerCommand(args);
-      } else {
-        this.error = stopRefusal(out ?? undefined);
-        const retry = (id, label, next) => [{ id, label, act: (cx) => this.stop(project, bot, pin, cx, { ...options, ...next }) }];
-        if (out?.paneAction === "stopped") run("am-sidebar.refresh");
-        else if (!force && FORCE_STOP_REFUSALS.includes(out?.refused)) {
-          this.recovery = retry("menu-stop-force", "Stop anyway", { force: true });
-        } else if (out?.refused === "helpers" && Number.isSafeInteger(out.helpers) && out.helpers > 0) {
-          this.recovery = retry("menu-stop-helpers", "Stop with its helpers", { helpers: out.helpers });
-        }
-      }
-      cx.notify();
-    });
-  }
-
   openDelete(cx) {
     if (this.busy || this.p.stale || (this.mode === "edit" && !this.deleteReady)) return;
     this.error = null;
@@ -838,7 +840,10 @@ export class BotForm {
       .when(!blocked && !running, (el) => el.child(approve(d.leads.length ? "delete-reassign" : "delete-confirm",
         d.leads.length ? "Reassign & delete" : "Delete bot", null, true)))
       .child(this.button("delete-cancel", "Cancel", t, (cx) => {
-        if (!this.busy) { this.deleteState = null; cx.notify(); }
+        if (this.busy) return;
+        if (this.p.view) { closeOverlay(this.p.overlay); return; }
+        this.deleteState = null;
+        cx.notify();
       }));
   }
 
@@ -1067,44 +1072,6 @@ export class BotForm {
     });
   }
 
-  // Focus: what a click on the bot's row does (main.js openWorker): its pane when Herdr shows
-  // it; a kept pane without one opens as a tab after its starter's (workerTab.js); else a peek.
-  // props.worker is the row's rowWorker(); without it, the bot's own pane by itself.
-  focusPane(cx) {
-    if (this.busy) return;
-    // #1875: the menu was drawn for one session (props.focusCreated, its generation; older
-    // callers pass only live/liveCreated). Focus only while that pane is still the same
-    // session; a reused address is another pane, so the menu closes with nothing focused.
-    const focus = this.p.focus ?? this.p.live;
-    const focusCreated = this.p.focusCreated ?? this.p.liveCreated;
-    if (focus && Number.isSafeInteger(focusCreated)) {
-      const current = (terminals() ?? []).find((t) => t?.address === focus);
-      if (!current || current.state !== "live"
-        || (Number.isSafeInteger(current.created_ms) && current.created_ms !== focusCreated)) {
-        closeOverlay(this.p.overlay);
-        cx.notify();
-        return;
-      }
-    }
-    const w = this.p.worker?.terminal ? this.p.worker : { terminal: focus, botTerminal: null, name: this.p.name ?? null };
-    const plan = workerClick({ ...w, panes: panes(), spaces: spaces() });
-    if (plan.kind !== "open") {
-      const { command, args } = clickActionOf(w.terminal, panes());
-      run(command, args);
-      closeOverlay(this.p.overlay);
-      return;
-    }
-    this.busy = "focus";
-    cx.spawn(async (cx) => {
-      try { await openWorkerTab(plan, { run, panes, spaces, hc, sleep: sleepOf(cx), notify }); } finally {
-        this.busy = false;
-        closeOverlay(this.p.overlay);
-        cx.notify();
-      }
-    });
-    cx.notify();
-  }
-
   // Detach: the CLI's `detach`, which writes the attach ledger's row and clears the labels.
   detach(cx) {
     if (this.busy) return;
@@ -1175,7 +1142,9 @@ export class BotForm {
           .when(list, (el) => el.child(this.button("bot-cancel", "Cancel", t, () => closeOverlay(this.p.overlay)))))));
   }
 
-  // The bot row's context menu. The Switch and Delete views keep their own controls.
+  // A bot's rare actions; its row's own menu (rowMenuView.js) opens each by itself (props.view).
+  // Open, Restart, New conversation and Stop are that menu's. The Switch and Delete views keep
+  // their own controls.
   menuBody(t) {
     if (this.deleteState) return this.deleteView(t);
     const project = { key: this.p.project, machine: this.machine };
@@ -1186,33 +1155,27 @@ export class BotForm {
     const pane = (terminals() ?? []).find((row) => row?.address === local(this.p.terminal));
     const canLink = pane?.state === "live" && pane.program?.agent
       && !pane.labels?.[BOT_LABEL] && !pane.labels?.[WORKER_OF_LABEL] && !this.p.focusedPaneBound;
-    const items = new Set(menuItems({ planned: Boolean(this.p.planned), live, focus, pane: canLink ? pane.address : null,
-      offline, paired: this.paired, queued: this.restartQueued, canStop: Boolean(this.p.deletePin) }));
+    const shown = menuItems({ planned: Boolean(this.p.planned), live, focus, pane: canLink ? pane.address : null,
+      offline, paired: this.paired, queued: this.restartQueued });
+    const only = VIEW_ROWS[this.p.view] ?? null;
+    const items = new Set(only ? shown.filter((id) => id === only) : shown);
     const item = (id, label, onClick) => h_flex().id(id).h(30).px(10).items_center().rounded(7).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_click((_e, cx) => onClick(cx)).child(label);
     const divider = (id) => div().id(id).h(1).mx(10).my(4).bg(t.border);
     const note = (s) => div().px(10).text_size(12).text_color(t.muted).child(s);
-    const fresh = items.has("restart-fresh") && !(this.error && this.recovery?.some(({ id }) => id === "menu-restart-fresh"));
     const history = item("menu-inspect", `History ${this.historyOpen ? "▾" : "▸"}`, (cx) => this.toggleHistory(cx));
     return v_flex().p(6).gap(2)
       .when(offline, (el) => el.child(note(`${this.machine} is offline. Actions resume when it reconnects.`).id("menu-remote-note")))
-      .when(items.has("focus"), (el) => el.child(item("menu-focus", this.busy === "focus" ? "Opening…" : "Open pane", (cx) => this.focusPane(cx))))
-      .when(items.has("focus"), (el) => el.child(divider("menu-pane-divider")))
       .when(items.has("start"), (el) => el.child(item("menu-start", this.busy === "start" ? "Starting…" : "Start", (cx) => this.start(project, bot, cx))))
-      .when(items.has("restart"), (el) => el.child(item("menu-restart", this.busy === "restart" ? "Restarting…" : "Restart", (cx) => this.restart(project, bot, cx))))
-      .when(Boolean(fresh), (el) => el.child(item("menu-restart-fresh", this.busy === "restart-fresh" ? "Restarting…" : "New conversation",
-        (cx) => this.restart(project, bot, cx, { fresh: true }))))
       .when(items.has("restart-on"), (el) => el.child(item("menu-restart-on", this.busy === "restart-on" ? "Applying…" : `Switch agent / model… ${this.swapOpen ? "▾" : "▸"}`, (cx) => this.toggleSwap(cx))))
       .when(items.has("restart-on") && this.swapOpen, (el) => el.child(this.switchView(project, bot, Boolean(live || focus || this.switchRunning), t, item, note)))
       .when(items.has("attach"), (el) => el.child(item("menu-attach", this.busy === "attach" ? "Linking…" : "Link focused pane", (cx) => this.attach(project, bot, cx))))
       .when(items.has("cancel-restart"), (el) => el.child(item("menu-cancel-restart", this.busy === "cancel-restart" ? "Canceling restart…" : "Cancel queued restart", (cx) => this.cancelQueuedRestart(cx))))
-      .when(items.has("stop"), (el) => el.child(item("menu-stop", this.busy === "stop" ? "Stopping…" : "Stop",
-        (cx) => this.stop(project, bot, this.p.deletePin, cx))))
-      .when(items.has("start") || items.has("restart") || items.has("cancel-restart"), (el) => el.child(divider("menu-edit-divider")))
+      .when(!only && (items.has("start") || items.has("cancel-restart")), (el) => el.child(divider("menu-edit-divider")))
       .when(items.has("configure"), (el) => el.child(item("menu-configure", "Edit bot…", () => this.edit(project, bot))))
-      .child(history)
+      .when(items.has("inspect"), (el) => el.child(history))
       .when(this.historyOpen, (el) => el.child(this.historyView(t, note)))
-      .when(items.has("delete"), (el) => el.child(divider("delete-divider")))
+      .when(!only && items.has("delete"), (el) => el.child(divider("delete-divider")))
       .when(items.has("detach"), (el) => el.child(item("menu-detach", this.busy === "detach" ? "Unlinking…" : "Unlink pane", (cx) => this.detach(cx)).tooltip("Keeps the pane running.")))
       .when(items.has("delete"), (el) => el.child(item("menu-delete", "Delete…", (cx) => this.openDelete(cx)).text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.ansi1))));
   }

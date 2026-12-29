@@ -63,8 +63,8 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import {
-  AUTO_FILE, CATALOG_URL, CHECK_FILE, HELD_FILE, OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_CATALOG_URLS, PACK_KEYS, PACK_KEYS_FILE, PACK_LAYOUT, PACK_NAME, POCKET_LINK, POINTER_SIG_URL,
-  POINTER_URL, RESTORE_FILE, TIMEOUT_MS, V020_LAYOUT_SHA256, autoHold, formatAuto, formatMarker, heldModLine, layoutNeeds, mergeAuto, packOfPointer, parseAuto, parseMarker, parseSums,
+  AUTO_FILE, CATALOG_URL, CHECK_FILE, HELD_FILE, OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_CATALOG_URLS, PACK_KEYS, PACK_KEYS_FILE, PACK_LAYOUT, PACK_MODS, PACK_NAME, POCKET_LINK, POINTER_SIG_URL,
+  POINTER_URL, RESTORE_FILE, TIMEOUT_MS, V020_LAYOUT_SHA256, autoHold, formatAuto, formatMarker, heldLayoutLine, heldModLine, layoutNeeds, mergeAuto, packOfPointer, parseAuto, parseMarker, parseSums,
   pickUpdate, updatesOff,
 } from "./release.js";
 import { ABSORBED, RENAMES, editTarget, own, renamedFrom } from "./migrate.js";
@@ -154,8 +154,8 @@ function saveCheck(modsDir, record) {
 }
 
 /** A previous update's restore or check note says nothing about this one. */
-function clearNotes(modsDir) {
-  for (const name of [RESTORE_FILE, CHECK_FILE]) {
+function clearNotes(modsDir, names = [RESTORE_FILE, CHECK_FILE]) {
+  for (const name of names) {
     try { rmSync(join(stateDirOf(modsDir), name), { force: true }); } catch {}
   }
 }
@@ -172,6 +172,18 @@ export function heldAfterMigration(modsDir, installed, log = () => {}, landingId
   installed.held = [...installed.held, ...gone];
   for (const h of gone) log(heldModLine(h, installed.version));
   try { saveHeld(modsDir, { ...installed, landingId }); } catch (error) { log(`warning: the note about held mods was not saved (${error.message})`); }
+}
+
+/**
+ * placeLayout held the release's layout: the install says so as `layout: "held"`, `layoutHeld:
+ * { missing, off }` and a note (never a warning: the update finished), and HELD_FILE carries the
+ * note to the build Herdr reloads into. A failure to save is a warning in the log only.
+ */
+function heldLayout(modsDir, installed, { missing, off, line }, log = () => {}, landingId = null) {
+  installed.layout = "held";
+  installed.layoutHeld = { missing, off };
+  installed.notes = [...(installed.notes ?? []), line];
+  try { saveHeld(modsDir, { ...installed, landingId }); } catch (error) { log(`warning: the note about the held layout was not saved (${error.message})`); }
 }
 
 /** The pack's auto-update setting and rollback skip (release.js AUTO_FILE), beside the record. */
@@ -527,6 +539,17 @@ function keepLayout(modsDir, dir, warnings) {
   } catch (error) { warnings.push(`the layout was not kept for a rollback (${error.message})`); }
 }
 
+/**
+ * The mods the blocks of layout `body` name that `has(mod)` says are not in mods/ (sorted): Herdr
+ * drops a layout naming one for plain Herdr, the pack's sidebar and its updater with it. Never the
+ * root's `terminal_menu`: Herdr shows its own menu instead. A body that does not parse names none.
+ */
+function layoutMissing(body, has) {
+  let blocks;
+  try { blocks = layoutNeeds(JSON.parse(body.toString("utf8"))).blocks; } catch { return []; }
+  return [...blocks].filter((m) => !has(m)).sort();
+}
+
 /** Why the pack's layout at `live` is the person's to change (#432): it, or layouts/, is a link; else null. */
 const linkedLayout = (live) => (isLink(live) ? "it is a link" : isLink(dirname(live)) ? "layouts/ is a link" : null);
 
@@ -683,10 +706,17 @@ export async function verifyInstall({ tgzPath, version, modsDir = defaultModsDir
 
 /**
  * The pack's automagik.json in a scan of layouts/ for a mod a release retires counts only when
- * placeLayout would keep it: an unedited copy gets the release's (layoutSafe.mjs change() `exclude`).
+ * placeLayout would keep it: an unedited copy gets the release's (layoutSafe.mjs change() `exclude`),
+ * unless the release's (`shipped`) would be held for a mod missing once `moves` are done. Then the
+ * unedited copy stays shown, so it counts and the mods it names stay in mods/ with it.
  */
-const replacedLayout = (modsDir) => {
+const replacedLayout = (modsDir, shipped, moves) => {
   const ref = layoutRefOf(modsDir);
+  const inMods = (path) => dirname(resolve(path)) === resolve(modsDir);
+  const arrives = new Set(moves.filter(([, to]) => inMods(to)).map(([, to]) => basename(to)));
+  const leaves = new Set(moves.filter(([from]) => inMods(from)).map(([from]) => basename(from)));
+  const has = (m) => arrives.has(m) || (!leaves.has(m) && isDir(join(modsDir, m)));
+  if (isFile(shipped) && layoutMissing(readFileSync(shipped), has).length) return () => false;
   return (name, body) => name === basename(PACK_LAYOUT) && ((b) => sha256(b) === V020_LAYOUT_SHA256 || (isFile(ref) && b.equals(readFileSync(ref))))(body());
 };
 
@@ -873,7 +903,7 @@ export async function applyUpdate({ tgzPath, version, sequence = null, modsDir =
     let notes = [];
     try {
       const swap = swapAll(modsDir, moves, rename, {
-        needed: "hold", mods: inMods.map((r) => r.mod), exclude: replacedLayout(modsDir), stranded: strandedLayouts, prepare,
+        needed: "hold", mods: inMods.map((r) => r.mod), exclude: replacedLayout(modsDir, join(staging, PACK_LAYOUT), moves), stranded: strandedLayouts, prepare,
         renamed: Object.fromEntries(inMods.filter((r) => r.renamed).map((r) => [r.mod, r.renamed])),
         // A mod that leaves while a layout that does not parse names it in its text: said (#489).
         unknown: "warn", log,
@@ -949,6 +979,17 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
   // The layout the kept set's pack placed, read before the set moves (null: kept before v0.9).
   let keptLayout = null;
   try { if (isFile(join(prev, KEPT_LAYOUT))) keptLayout = readFileSync(join(prev, KEPT_LAYOUT)); } catch {}
+  // The mods the layout restoreLayout will put back in place of another shows. One of them that is off, now
+  // or when kept, comes back on: Herdr drops a layout whose mod is off, and which one is on screen isn't asked.
+  const shown = new Set();
+  try {
+    const live = join(dirname(resolve(modsDir)), PACK_LAYOUT);
+    const had = keptLayout && !linkedLayout(live) && isFile(live) ? readFileSync(live) : null;
+    if (had && !had.equals(keptLayout) && had.equals(readFileSync(layoutRefOf(modsDir)))) {
+      for (const m of layoutNeeds(JSON.parse(keptLayout.toString("utf8"))).blocks) shown.add(m);
+    }
+  } catch {}
+  const onAgain = [];
   const next = freshPath(stateDirOf(modsDir), ".prev-next-");
   const moves = [];
   const out = [];
@@ -971,16 +1012,18 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
       moves.push([live, join(next, m)]);
       out.push(m);
     } else if (owned.has(m) && exists(off) && !isLink(off)) {
-      // Switched off: the kept copy comes back where it is, still off.
+      // Switched off: the kept copy comes back where it is, still off, unless the layout needs it.
       carries.push([off, join(prev, m)]);
-      moves.push([off, join(next, m)], [join(prev, m), off]);
+      moves.push([off, join(next, m)], [join(prev, m), shown.has(m) ? live : off]);
+      if (shown.has(m)) onAgain.push(m);
       out.push(m);
       outOff.push(m);
       continue;
     } else if (set.off.includes(m)) {
       // Not here now (a release retired it, or this set is older than it), and it was off when
-      // kept: it comes back off.
-      moves.push([join(prev, m), off]);
+      // kept: it comes back off, unless the layout needs it.
+      moves.push([join(prev, m), shown.has(m) ? live : off]);
+      if (shown.has(m)) onAgain.push(m);
       continue;
     } else {
       // Across the rename: the live twin's private paths go back with it (it leaves below).
@@ -1101,6 +1144,7 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
     else warnings.push(`the folders rolled out are in ${next}`);
   }
   let layout = null;
+  for (const m of onAgain) log(`${m} is on again: the automagik layout this rollback puts back shows it, and Herdr drops a layout whose mod is off`);
   try { layout = restoreLayout({ modsDir, body: keptLayout, log }); } catch (error) { warnings.push(`the automagik layout was not put back (${error.message})`); }
   // The migration's edits whose mod left mods/ in this rollback are reverted from the journals
   // (an edit to a mod still installed stays); then the references follow the folders now in
@@ -1116,7 +1160,7 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
       if (gone.length) log(staleLayoutLine(packLayout, gone));
     } catch {}
   }
-  return { pack: modsDir, prev, mods: set.mods, version: set.version, from: record.version ?? null, layout, reverted: reverted.restored, migration, hooks, warnings,
+  return { pack: modsDir, prev, mods: set.mods, version: set.version, from: record.version ?? null, switchedOn: onAgain, layout, reverted: reverted.restored, migration, hooks, warnings,
     ...(notes.length ? { notes } : {}) };
 }
 
@@ -1127,8 +1171,10 @@ function rollbackLocked({ modsDir, rename = renameSync, log = () => {}, binDir =
  * A drop-in it holds back (Herdr's block placed more than once, #387) is said on every run.
  * Returns migrateHome's `{ done, skipped, journal }` and `held`, or null when it failed.
  */
-export function migrateRefs({ modsDir, log = () => {}, warnings = [] }) {
+export function migrateRefs({ modsDir, log = () => {}, warnings = [], heldLayout: held = false }) {
   const home = dirname(resolve(modsDir));
+  const live = join(home, PACK_LAYOUT);
+  const had = held && isFile(live) && !linkedLayout(live) ? readFileSync(live) : null;
   try {
     const p = migrationPlan(home);
     for (const h of p.held) log(`left: ${h.item} (${h.reason})`);
@@ -1148,6 +1194,9 @@ export function migrateRefs({ modsDir, log = () => {}, warnings = [] }) {
     const r = applyMigration(p, { backupDir: join(backupOf(modsDir), backupName(modsDir, "layouts")), onJournal });
     for (const line of r.done) log(line);
     for (const s of r.skipped) log(`left: ${s.item} (${s.reason})`);
+    // The migration's edit is not the person's: a held layout stays the pack's own, so a later
+    // update still replaces it.
+    if (had && isFile(live) && !readFileSync(live).equals(had)) writeFileSync(layoutRefOf(modsDir), readFileSync(live));
     return { ...r, held: p.held, stranded: p.stranded };
   } catch (error) {
     warnings.push(`layouts and keys were not migrated to the new names (${error.message}); the backups so far are in ${backupOf(modsDir)}`);
@@ -1281,10 +1330,10 @@ export function mergePackKeys(appHome, log = () => {}) {
 /**
  * install.sh's part after the folders land: free keys only (after native initialization),
  * the mod manager's catalog.json, the layout (added when absent; replaced only when byte-identical
- * to v0.2.x's or to the last pack's, D8; otherwise kept with a note) and `herdr-app check` on
- * every installed mod. Returns the mods whose check failed.
+ * to v0.2.x's or to the last pack's, D8; otherwise kept with a note; `onHeld`: placeLayout's) and
+ * `herdr-app check` on every installed mod (checkPack). Returns the mods whose check failed.
  */
-export function setupHome({ modsDir, tgzDir, record, log = () => {}, herdrApp = "herdr-app" }) {
+export function setupHome({ modsDir, tgzDir, record, log = () => {}, herdrApp = "herdr-app", onHeld, version }) {
   const appHome = dirname(resolve(modsDir));
   mergePackKeys(appHome, log);
   // The mod manager's catalog: it reads data/am-mods/catalog.json, then the one in its data folder
@@ -1312,17 +1361,25 @@ export function setupHome({ modsDir, tgzDir, record, log = () => {}, herdrApp = 
     writeFileSync(catalogs[0], JSON.stringify({ url: CATALOG_URL }, null, 2) + "\n");
   }
 
-  placeLayout({ modsDir, tgzDir, record, log });
-  return checkMods({ modsDir, mods: toCheck(modsDir, record.mods), log, herdrApp }).failed;
+  placeLayout({ modsDir, tgzDir, record, log, onHeld });
+  return checkPack({ modsDir, record, version, log, herdrApp }).failed;
 }
 
 /**
  * The pack's layout (D8): added when absent; replaced only when byte-identical to v0.2.x's or to
  * the last pack's; otherwise kept with a note. Records it and keeps the pack's copy as the
- * reference. Returns "added", "replaced", "kept", "same", "removed" (the record says the person
- * uninstalled it: `layout=removed`, left out) or null (the tarball has none).
+ * reference. Returns "added", "replaced", "kept", "same", "held", "removed" (the record says the
+ * person uninstalled it: `layout=removed`, left out) or null (the tarball has none).
+ *
+ * "held": a block of the release's layout names a mod that is not in mods/ (this Herdr is older than
+ * the layout needs, or the person switched it off, so it is in mods-disabled/). Herdr would drop that
+ * layout for plain Herdr, so nothing is written: the layout there stays, and so does the reference,
+ * or the next run would read the old layout as one the person edited and never replace it.
+ * `onHeld({ missing, off, line })` gets the names. An app home Herdr has not run in yet (no
+ * installed.json, the list of its own mods) holds none of them so far, and shows no layout to
+ * protect: a missing layout is added there as before.
  */
-export function placeLayout({ modsDir, tgzDir, record, log = () => {} }) {
+export function placeLayout({ modsDir, tgzDir, record, log = () => {}, onHeld = () => {} }) {
   const appHome = dirname(resolve(modsDir));
   const shipped = join(tgzDir, PACK_LAYOUT);
   const ref = join(stateDirOf(modsDir), "automagik.json");
@@ -1345,6 +1402,16 @@ export function placeLayout({ modsDir, tgzDir, record, log = () => {} }) {
     } else if (!had || sha256(had) === V020_LAYOUT_SHA256 || (lastPack && had.equals(lastPack))) {
       placed = "same";
       if (!had || !had.equals(body)) {
+        const judged = had || isFile(join(appHome, "installed.json"));
+        const missing = judged ? layoutMissing(body, (m) => isDir(join(modsDir, m))) : [];
+        if (missing.length) {
+          const off = missing.filter((m) => isDir(join(offDirOf(modsDir), m)));
+          const line = heldLayoutLine({ missing, off }, record.version);
+          log(line);
+          writeMarker(modsDir, record);
+          onHeld({ missing, off, line });
+          return "held";
+        }
         mkdirSync(dirname(live), { recursive: true });
         writeFileSync(live, body);
         log(had ? `replaced the automagik layout (${live}): it was the one an older release shipped` : `added the automagik layout (${live})`);
@@ -1415,6 +1482,22 @@ export function checkMods({ modsDir, mods, log = () => {}, herdrApp = "herdr-app
     }
   }
   return { failed, checked: haveHerdr && mods.length > 0, unavailable };
+}
+
+/**
+ * install.sh's check of the record's mods. The note that `version` did not load goes only when every mod
+ * of this release in mods/, whoever owns it, was checked and loads. The release's own updater runs here,
+ * so PACK_MODS is its list; a mod switched off is not in mods/.
+ */
+function checkPack({ modsDir, record, version, log, herdrApp }) {
+  const mods = toCheck(modsDir, record.mods), checks = checkMods({ modsDir, mods, log, herdrApp });
+  const here = PACK_MODS.filter((m) => exists(join(modsDir, m)));
+  if (!checks.checked || checks.failed.length || !here.length || !here.every((m) => mods.includes(m))) return checks;
+  try {
+    const note = JSON.parse(readFileSync(join(stateDirOf(modsDir), RESTORE_FILE), "utf8"));
+    if (note.error && note.version === version) clearNotes(modsDir, [RESTORE_FILE]);
+  } catch {}
+  return checks;
 }
 
 /**
@@ -1790,9 +1873,9 @@ async function downloadAndApply(found, { fetch, modsDir, log, binDir, window, he
     try {
       mkdirSync(tgzDir);
       await run("tar", ["-xzf", resolve(tgzPath), "-C", tgzDir, PACK_LAYOUT]).catch(() => {});
-      installed.layout = placeLayout({ modsDir, tgzDir, record: readMarker(modsDir), log });
+      installed.layout = placeLayout({ modsDir, tgzDir, record: readMarker(modsDir), log, onHeld: (h) => heldLayout(modsDir, installed, h, log, landingId) });
     } catch (error) { installed.warnings.push(`the automagik layout was not placed (${error.message})`); }
-    installed.migration = migrateRefs({ modsDir, log, warnings: installed.warnings });
+    installed.migration = migrateRefs({ modsDir, log, warnings: installed.warnings, heldLayout: installed.layout === "held" });
     heldAfterMigration(modsDir, installed, log, landingId);
     installed.hooks = moveHooks({ modsDir, log, warnings: installed.warnings, binDir, window, crossed: crossedRename(modsDir, before), warnLedgers: false });
     return { ...found, installed };
@@ -1806,7 +1889,7 @@ async function downloadAndApply(found, { fetch, modsDir, log, binDir, window, he
  * (verifyInstall), reinstalls each missing or damaged folder (applyUpdate's repair: the damaged
  * copy to backup/, the kept set untouched), puts back a missing automagik layout (placeLayout), then
  * runs `herdr-app check` on every pack mod and the rename migration (migrateRefs, with its #387
- * drop-ins). `{ version, repaired, layout, checkFailed, checked, changed, migration }`
+ * drop-ins). `{ version, repaired, layout, layoutHeld?, checkFailed, checked, changed, migration }`
  * (`checked` false: herdr-app is not on PATH, so no mod was checked);
  * `changed` is false only when every file matched the release and no folder or layout was put
  * back or rewritten (the layout's reference copy and the record are rewritten as on every install).
@@ -1824,18 +1907,19 @@ export async function repairInstall({ tgzPath, version, modsDir = defaultModsDir
   try {
     await run("tar", ["-xzf", resolve(tgzPath), "-C", tgzDir, PACK_LAYOUT]).catch(() => {});
     const record = readMarker(modsDir);
-    const layout = placeLayout({ modsDir, tgzDir, record, log });
+    let layoutHeld = null;
+    const layout = placeLayout({ modsDir, tgzDir, record, log, onHeld: ({ missing, off }) => { layoutHeld = { missing, off }; } });
     const keysAdded = mergePackKeys(dirname(resolve(modsDir)), log);
     // A mod switched off (in mods-disabled/, not mods/) has no folder here to check.
-    const { failed: checkFailed, checked } = checkMods({ modsDir, mods: toCheck(modsDir, record.mods), log, herdrApp });
+    const { failed: checkFailed, checked } = checkPack({ modsDir, record, version, log, herdrApp });
     const warnings = repaired?.warnings ?? [];
     // The person's layouts too, as on an install: one edited since (or kept) that still places
     // Herdr's workspace-status gets am-status (#387); a second run finds nothing to do.
-    const migration = migrateRefs({ modsDir, log, warnings });
+    const migration = migrateRefs({ modsDir, log, warnings, heldLayout: layout === "held" });
     const changed = Boolean(repaired) || layout === "added" || layout === "replaced" || Boolean(migration?.journal) || keysAdded > 0;
     // The hooks too, so a rerun moves those of a project opened (or listed) since the install.
     const hooks = moveHooks({ modsDir, log, warnings, window, warnLedgers: !repaired });
-    return { version, repaired: found.repair, layout, checkFailed, checked, changed, migration, hooks, warnings };
+    return { version, repaired: found.repair, layout, ...(layoutHeld ? { layoutHeld } : {}), checkFailed, checked, changed, migration, hooks, warnings };
   } finally {
     rmSync(tgzDir, { recursive: true, force: true });
   }
@@ -1959,9 +2043,9 @@ async function main(argv) {
   const tgzDir = mkdtempSync(join(tmpdir(), "automagik-herdr-layout-"));
   try {
     await run("tar", ["-xzf", resolve(opts.from), "-C", tgzDir, PACK_LAYOUT]).catch(() => {});
-    const failed = setupHome({ modsDir, tgzDir, record: readMarker(modsDir), log });
+    const failed = setupHome({ modsDir, tgzDir, record: readMarker(modsDir), log, onHeld: (h) => heldLayout(modsDir, installed, h, log), version: opts.version });
     // After setupHome: the pack's own layout is placed first, so only the person's are migrated.
-    installed.migration = migrateRefs({ modsDir, log, warnings: installed.warnings });
+    installed.migration = migrateRefs({ modsDir, log, warnings: installed.warnings, heldLayout: installed.layout === "held" });
     heldAfterMigration(modsDir, installed, log);
     installed.hooks = moveHooks({ modsDir, log, warnings: installed.warnings, window: host.window, crossed: crossed(), warnLedgers: false });
     notice(installed.hooks?.hooks);

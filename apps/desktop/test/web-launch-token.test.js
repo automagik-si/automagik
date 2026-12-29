@@ -1,7 +1,8 @@
+import { browserAuth } from './browser-auth.mjs'
 // The launch-token recovery contract (issue #361), tested against the real pinned packages
 // rather than stand-ins: fixtures/web-launch-token/index.js is the unmodified lib/index.js of
-// @deepseek-ai/dsh-web-app 0.2.2-rc.2, and fixtures/client-connection-cookie-lax/index.js is
-// the unmodified lib/index.js of @deepseek-ai/dsh-client-connection 0.2.2-rc.2 (MIT; LICENSE
+// @deepseek-ai/dsh-web-app 0.3.0-rc.2, and fixtures/client-connection-cookie-lax/index.js is
+// the unmodified lib/index.js of @deepseek-ai/dsh-host-authentication-token 0.3.0-rc.2 (MIT; LICENSE
 // beside each). Their sha256 must be the `before` hash in runtime/patches/patches.json, so
 // these tests apply the carried patches to the bytes npm actually installs, import the patched
 // modules, and drive their real apply()/authorizeIndex: the real web app records the launch URL
@@ -37,11 +38,11 @@ const APP = dirname(HERE)
 const PATCHES = join(APP, 'runtime', 'patches')
 const WEB_FIXTURE = join(HERE, 'fixtures', 'web-launch-token')
 const CONNECTION_FIXTURE = join(HERE, 'fixtures', 'client-connection-cookie-lax', 'index.js')
-const DSH = '0.2.2-rc.2'
+const DSH = '0.3.0-rc.2'
 const PATCH = 'web-launch-token-persistence.patch'
 const COOKIE_PATCH = 'client-connection-cookie-lax.patch'
 const WEB_APP = '@deepseek-ai/dsh-web-app'
-const CONNECTION = '@deepseek-ai/dsh-client-connection'
+const CONNECTION = '@deepseek-ai/dsh-host-authentication-token'
 const FILE = 'lib/index.js'
 
 const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
@@ -73,28 +74,7 @@ const STUBS = {
     '}',
     '',
   ].join('\n'),
-  '@deepseek-ai/dsh-credentials': [
-    'export const credentialKey = (namespace, key) => `${namespace}:${key}`',
-    '',
-  ].join('\n'),
-  '@deepseek-ai/cordis': [
-    'export class Service {',
-    '  constructor(ctx, name) {',
-    '    this.ctx = ctx',
-    '    if (name !== undefined) ctx[name] = this',
-    '  }',
-    '}',
-    '',
-  ].join('\n'),
-  '@deepseek-ai/dsh-scope': [
-    'export const createScope = (owner, key) => ({ ctx: owner, dispose: async () => {} })',
-    '',
-  ].join('\n'),
-  'zod': [
-    'const chain = new Proxy(function () {}, { get: () => chain, apply: () => chain })',
-    'export const z = chain',
-    '',
-  ].join('\n'),
+  '@deepseek-ai/cordis': 'export const Context = { root: Symbol.for("cordis.root") }',
   '@deepseek-ai/dsh-app-boot': 'export const auditStartupEntries = async () => {}\n',
   '@deepseek-ai/dsh-host-frontend-static': 'export const apply = () => {}\n',
   '@deepseek-ai/dsh-host-webserver': [
@@ -183,13 +163,12 @@ function openWebApp(apply, token) {
       disposers.push(dispose)
       return dispose
     },
-    inject(names, callback) {
-      if (!names.includes('connection')) return
-      callback({
-        root: {},
-        get: () => undefined,
-        connection: { authenticatedUrl: base => `${base}/?token=${token}` },
-      })
+    [Symbol.for('cordis.root')]: {},
+    get(name) { return name === 'webServer' ? ctx.webServer : undefined },
+    emit(server, event, base, entries) {
+      assert.equal(server, ctx.webServer)
+      assert.equal(event, 'webserver/entry-url')
+      entries.push({ label: 'dsh web', url: `${base}/?token=${token}`, open: true })
     },
   }
   apply(ctx, { openBrowser: false, printUrl: true, surfaceContext: false })
@@ -232,7 +211,7 @@ test('patches.json pins the new web app patch and the connection 401 path', () =
   const pinned = readFileSync(join(WEB_FIXTURE, 'index.js'), 'utf8')
   assert.equal(sha256(pinned), file.before)
   assert.match(readFileSync(join(WEB_FIXTURE, 'LICENSE'), 'utf8'), /^MIT License\n/)
-  assert.match(pinned, /console\.log\(`dsh web: \$\{authenticatedUrl\}`\)/)
+  assert.ok(pinned.includes('console.log(`${entry.label}: ${entry.url}`)'))
   const text = readFileSync(join(PATCHES, PATCH), 'utf8')
   assert.ok(
     text.startsWith(`--- a/${WEB_APP}/${FILE}\n+++ b/${WEB_APP}/${FILE}\n`),
@@ -297,9 +276,9 @@ test('the patched web app records the launch URL owner-only, then removes it', a
   const second = openWebApp(apply, 'second')
   const secondUrl = 'http://127.0.0.1:43123/?token=second'
   assert.equal(readFileSync(file, 'utf8'), `${secondUrl}\n`)
-  first[0]()
+  for (const dispose of first) await dispose()
   assert.equal(readFileSync(file, 'utf8'), `${secondUrl}\n`)
-  second[0]()
+  for (const dispose of second) await dispose()
   assert.equal(existsSync(file), false)
 })
 
@@ -331,7 +310,7 @@ test('a malformed DSH_HOME reports the write failure and still prints the launch
   if (process.platform !== 'win32') assert.match(errored[0], /ENOTDIR/, errored[0])
   assert.equal(existsSync(file), false)
   // recordLaunchUrl returned null: shutdown has nothing to remove, and its effect does not throw.
-  assert.equal(disposers.length, 1)
+  assert.equal(disposers.length, 2)
   for (const dispose of disposers) assert.doesNotThrow(dispose)
 })
 
@@ -359,7 +338,7 @@ test('a launch URL that cannot be written to a read-only DSH_HOME is reported, n
     assert.ok(errored[0].includes(`could not save the launch URL in ${file}`), errored[0])
     assert.match(errored[0], /EACCES/, errored[0])
     assert.equal(existsSync(file), false)
-    assert.equal(disposers.length, 1)
+    assert.equal(disposers.length, 2)
     for (const dispose of disposers) assert.doesNotThrow(dispose)
   } finally {
     chmodSync(home, 0o700)
@@ -369,18 +348,7 @@ test('a launch URL that cannot be written to a read-only DSH_HOME is reported, n
 test('the connection 401 names the launch URL file, resolved from DSH_HOME', async (t) => {
   const runtime = makeRuntime(t)
   patchRuntime(runtime.modules, runtime.patches)
-  const { apply } = await import(pathToFileURL(runtime.connectionFile).href)
-  const webServer = { protocol: 'http:', host: '127.0.0.1:43123', register() {} }
-  const ctx = {
-    root: {},
-    credentials: { async modifyRecord(key, modify) { return await modify(undefined) } },
-    get(name) { return name === 'webServer' ? webServer : undefined },
-    effect() { return () => {} },
-    inject() {},
-    on() {},
-  }
-  await apply(ctx, {})
-  const { connection } = ctx
+  const connection = browserAuth(readFileSync(runtime.connectionFile, 'utf8'))
   const home = join(runtime.root, 'dsh')
   const previousHome = process.env.DSH_HOME
   process.env.DSH_HOME = home

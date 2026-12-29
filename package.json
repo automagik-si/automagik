@@ -1,6 +1,6 @@
 {
   "name": "automagik",
-  "version": "3.203.4",
+  "version": "3.214.0",
   "private": true,
   "description": "Automagik for DeepSeek Harness: the Bot team, the welcome, and the Automagik desktop app",
   "license": "Apache-2.0",
@@ -18,7 +18,7 @@
     "version:next": "bun scripts/version.ts next"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-plugin-market-index": "0.2.2-rc.2",
+    "@deepseek-ai/dsh-plugin-market-index": "0.3.0-rc.2",
     "playwright-core": "1.58.2"
   }
 }

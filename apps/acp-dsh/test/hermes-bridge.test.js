@@ -1,3 +1,5 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 // Hermes (`hermes acp`) gets DSH's tool bridge (agents.js `bridge: true`), and no other native
 // agent does. The agent here is the fake ACP agent behind a fake `hermes` CLI, through the
 // plugin's real wiring, real stdio and the real bridge process; it calls the bridge exactly as
@@ -13,9 +15,9 @@ import { pathToFileURL } from 'node:url'
 import { createAssistantMessage, createToolResultMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import { apply } from '../index.js'
 import { AGENTS, isNative, NATIVE_ACP_CLIS } from '../src/host/agents.js'
@@ -56,7 +58,6 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
   // The Stop of the mirror call now running (stopOnAsk: DSH's dialog is up when the turn stops).
   let stopMirror
   const dir = mkdtempSync(join(tmpdir(), 'hermes-bridge-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const trace = join(dir, 'trace.ndjson')
   const agents = new Map()
   const approvals = []
@@ -84,8 +85,8 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
     },
     sandboxPolicy: { defaultMode: 'workspace-write', resolve: () => ({ mode: 'workspace-write' }) },
     tools: {
-      definitions: () => offered(),
-      executable: name => offered().find(tool => tool.name === name),
+      getAll: () => offered(),
+      get: name => offered().find(tool => tool.name === name),
       async execute({ calls: [call] }) {
         if (!offered().some(tool => tool.name === call.name)) {
           return { results: [{ callId: call.id, result: { content: [{ type: 'text', text: `no tool ${call.name}` }], isError: true } }] }
@@ -121,7 +122,10 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
     find: name => clis[name],
     signedIn: async () => undefined,
   })
-  t.after(() => { for (const dispose of disposers) dispose?.() })
+  t.after(async () => {
+    for (const dispose of disposers) await dispose?.()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
   const events = (event) => {
     let rows
     try { rows = readFileSync(trace, 'utf8').trim().split('\n').filter(Boolean).map(line => JSON.parse(line)) } catch (error) { if (error.code === 'ENOENT') return []; throw error }
@@ -131,6 +135,8 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
   async function realTools() {
     const harness = new Context()
     t.after(() => harness.fiber.dispose())
+    await harness.plugin(MemorySessionDataService)
+    await harness.plugin(SessionProjectionRegistry)
     await harness.plugin(SystemPrompt)
     await harness.plugin(ToolRuntime)
     await harness.plugin({ apply: applyExecutor, inject: executorInject })
@@ -142,10 +148,10 @@ function world(t, { deny = [], policy = 'never', answer = () => 'allowed-once', 
     return harness
   }
   function chat(id = 'bot-chat') {
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: dir })
     session.append('turn/start', { turn: 1 })
     session.append('step/start', { turn: 1, step: 1 })
-    const agent = { session, ctx: { tools: { register: () => () => {} } } }
+    const agent = { session, ctx: { tools: { include: () => () => {} } } }
     scopeAgent?.(agent)
     agents.set(id, agent)
     const history = []

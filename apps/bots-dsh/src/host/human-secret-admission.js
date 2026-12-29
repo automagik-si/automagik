@@ -2,7 +2,8 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { closeSync, constants, fstatSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, pluginRecordOf } from '@deepseek-ai/dsh-session-store'
+import { browserLogin } from './grant-ticket.js'
 import { hasOnlyHostPublicationLinks, publishHostFile } from './files.js'
 
 const original = Symbol.for('cordis.original')
@@ -333,7 +334,7 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
       const request = args[0]
       const invocation = this.ctx?.invocation
       const peer = invocation?.peer
-      const current = () => live && peer !== undefined && peer === connection.browserPeer && !peer.signal.aborted
+      const current = () => live && browserLogin(connection, peer)
         && !invocation.signal.aborted && concrete(sub.get?.(service) ?? sub[service]) === host
         && concrete(sub.get?.('connection') ?? sub.connection) === connection
       const run = () => Reflect.apply(saved, this, args)
@@ -363,7 +364,7 @@ export function installHumanSecretAdmission(rt, copyIdentities) {
     browserPeer(connection, request) {
       const host = concrete(connection)
       const peer = host?.admit?.(request)?.peer
-      return peer !== undefined && peer === host.browserPeer && !peer.signal.aborted ? peer : undefined
+      return browserLogin(host, peer) ? peer : undefined
     },
   }
 }

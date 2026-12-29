@@ -124,7 +124,7 @@ export async function mountHost(t, home, { beforeTeam, afterTeam, noSelection = 
   root.llm.registerAdapter(['fixture'], new FakeMember())
   const harness = await mountAgentLoopTestHarness(root)
   await root.plugin(SessionTitle, { fallbackMaxWords: 8, fallbackMaxBytes: 200, maxTitleBytes: 256 })
-  await root.plugin(SessionController, { nativeOpen: false })
+  await root.plugin(SessionController)
   const persistence = root.get('sessionPersistence')
   const controller = root.get('sessionController')
   const teamDir = join(home, 'team')

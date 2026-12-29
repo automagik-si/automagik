@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto'
-import { symbols } from '@deepseek-ai/cordis'
 import { boundContextSummary, createSystemMessage, createUserMessage, isAgentLoopRequest, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import { scopeOf } from '@deepseek-ai/dsh-scope'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { defineTool, RUN_CODE_NAME } from '@deepseek-ai/dsh-tools'
 import { AUTOMATIC_SKILL_MODE } from '../shared/skill-mode.js'
 import { routeOf } from '../shared/routes.js'
@@ -13,7 +12,7 @@ import { GROUP_MEMORY_SOURCE, MEMORY_RECALL_SOURCE, MEMORY_UPDATE_SOURCE } from 
 import { freezeLoopRequest } from './secrets.js'
 import { carryPrefixReusableCompaction } from './cache-prefix.js'
 import { skillName } from './skill-library-rules.js'
-import { isTrustedToolRegistration } from './tool-registrations.js'
+import { teamBinding } from './services.js'
 
 import { AGY_OFF_SKILLS_NOTICE, personParts, skillText, SKILL_SOURCE, SKILL_NOTICE, SKILL_TOOL } from './skill-message.js'
 export { SKILL_TOOL } from './skill-message.js'
@@ -69,7 +68,7 @@ function nestedDelegationId(session) {
     const event = session.eventAt?.(seq)
     if (!event || session.isOwnSeq?.(seq) !== true) return
     if (event.type === 'subagent/descriptor') described = true
-    if (event.type !== 'user/message' || event.data.source?.kind !== 'user') continue
+    if (event.type !== 'user/message' || !['user', 'agent-message'].includes(event.data.source?.kind)) continue
     if (described && event.surfaceOp === 'append') return event.data.id
     return
   }
@@ -100,7 +99,7 @@ function permitsWorkerLoad(rt, owner, agent) {
     const live = (agent?.session?.id ?? agent?.id) === id ? agent : agents?.get?.(id)
     // DSH exempts own-scope tools from restrict(). A worker registration
     // must still respect the intersection of its profile and Session masks.
-    if (live && tools?.layers?.chainLayers?.(live).some(layer => !layer.admits(SKILL_TOOL))) return false
+    if (live && teamBinding(live, SKILL_TOOL) && !(rt.workerSkillDefinition ? rt.workerSkillDefinition(live) : tools?.get?.(SKILL_TOOL, live))) return false
   }
   return true
 }
@@ -480,11 +479,9 @@ export function loadSkill(rt, sessionId, name) {
 function skillBinding(rt, agent) {
   const tools = rt.ctx.get?.('tools') ?? rt.ctx.tools
   const definition = rt.teamTools?.find(tool => tool.name === SKILL_TOOL)
-  const registration = tools?.view?.(agent)?.registrations?.get(SKILL_TOOL)
-  const service = tools?.[symbols.original] ?? tools
+  const registration = teamBinding(agent, SKILL_TOOL)
   if (definition !== undefined && registration?.definition === definition &&
-      tools?.executable?.(SKILL_TOOL, agent) === definition && isTrustedToolRegistration(registration) &&
-      scopeOf(agent.ctx) === agent && service?.layers?.peek?.(agent)?.tools?.get(SKILL_TOOL) === registration) {
+      tools?.get?.(SKILL_TOOL, agent) === definition && scopeOf(agent.ctx) === agent) {
     return { definition, registration }
   }
 }
@@ -612,11 +609,11 @@ export function install(rt) {
       const logged = state?.rows.get(row.id)
       let ordinary = projectLegacyContent(row.content, legacyRefusal)
       if (skillRoomLines?.length) ordinary = projectRoomContent(ordinary, skillRoomLines, current)
-      // DSH gives delegated prompts a user source. Both provider input and
+      // DSH logs delegated prompts as agent-message (user in older logs). Both provider input and
       // ACP replay omit gestures on the child's own Bot-authored rows.
       const delegated = owner?.kind === 'subagent' && (!logged || session?.isOwnSeq?.(logged.seq) !== false) ||
         detachedDelegation !== undefined && row.id === detachedDelegation
-      if (delegated && row.source?.kind === 'user') {
+      if (delegated && ['user', 'agent-message'].includes(row.source?.kind)) {
         const names = new Set(requestedSkills(ordinary).map(({ name }) => name))
         if (names.size > 0) {
           ordinary = ordinary.map(part => part.type === 'text' && !marker(part)

@@ -1,9 +1,10 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The welcome's real TeamStep in a browser, with its shipped styles and a fake welcome host.
 // At 320px the grid has 236px left: its cards and Continue must stay on screen (#1165), asleep
 // and on the team, in both themes. React is the pinned DSH's own.
 // WELCOME_TEAM_SHOTS=<folder> saves screenshots there.
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
+import { mkdirSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { test } from 'node:test'
@@ -13,14 +14,9 @@ import { browserGuard } from './browser-guard.js'
 const plugin = dirname(dirname(fileURLToPath(import.meta.url)))
 const harness = join(process.env.DSH_HARNESS, 'node_modules/@deepseek-ai')
 const assets = join(harness, 'dsh-web-frontend/dist/assets')
-const entry = readdirSync(assets).find(name => /^index-.*\.js$/.test(name))
-const frontend = readFileSync(join(assets, entry), 'utf8')
-const seedFactory = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seedFactory, 'pinned DSH supplies the React seed factory')
 const seeds = await build({
   stdin: {
-    contents: frontend.slice(0, seedFactory.index + seedFactory[0].length)
-      + `; window.nativeSeeds = ${seedFactory[1]}();`,
+    contents: `window.nativeSeeds = ${reactSource};`,
     resolveDir: assets,
   },
   bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',

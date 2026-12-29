@@ -1,6 +1,6 @@
-// Settings > Apps lists Automagik's products, official role providers and ACP coding agents.
-// The page also draws upstream catalog tiles whose ids are on the allow-list here, so
-// catalog.js can merge upstream updates as-is.
+// Settings > Apps lists Automagik's products, official connectors, official role providers and
+// ACP coding agents. The page also draws upstream catalog tiles whose ids are on the allow-list
+// here, so catalog.js can merge upstream updates as-is.
 
 export const OFFICIAL_APPS = Object.freeze([
   Object.freeze({
@@ -17,6 +17,43 @@ export const OFFICIAL_APPS = Object.freeze([
     mark: 'genie',
     about: 'Plans, works, and reports on wishes',
   }),
+])
+
+// Automagik's own connectors: catalog entries in catalog.js's shape that the connectors engine
+// serves beside the upstream ones, and Settings > Apps always shows. None names a static OAuth
+// client: each signs in through MCP OAuth discovery like an upstream remote server.
+export const OFFICIAL_CONNECTORS = Object.freeze([
+  Object.freeze({
+    id: 'workit',
+    name: 'Workit',
+    category: 'work',
+    about: 'Google Workspace, Microsoft 365, and live DOCX editing',
+    remote: Object.freeze({ url: 'https://workit.automagik.si/mcp' }),
+    auth: Object.freeze({ kind: 'oauth' }),
+  }),
+])
+
+export const OFFICIAL_CONNECTOR_IDS = Object.freeze(OFFICIAL_CONNECTORS.map(connector => connector.id))
+
+// Settings > Apps shows a connector by the services people know it for. Each tile is one of
+// those services; every tile names the one connector (`connectorId`) that serves it, so one
+// sign-in and one mcp__<id>__* mount stand behind all of them. `mark` is a connector-marks.js
+// mark; `keywords` are what search also matches.
+const workitApp = (id, name, mark, about, keywords) => Object.freeze({
+  id, connectorId: 'workit', name, mark, about, keywords: Object.freeze(['workit', ...keywords]),
+})
+const GOOGLE = ['google', 'google workspace']
+const MICROSOFT = ['microsoft', 'microsoft 365', 'office']
+
+export const OFFICIAL_CONNECTOR_APPS = Object.freeze([
+  workitApp('workit-gmail', 'Gmail', 'mail-gmail', 'Search, read, and send email', [...GOOGLE, 'mail', 'email']),
+  workitApp('workit-drive', 'Google Drive', 'google-drive', 'Browse, search, and read files', [...GOOGLE, 'drive', 'files']),
+  workitApp('workit-docs', 'Google Docs', 'google-docs', 'Read and edit documents', [...GOOGLE, 'docs', 'documents']),
+  workitApp('workit-sheets', 'Google Sheets', 'google-sheets', 'Read and update spreadsheets', [...GOOGLE, 'sheets', 'spreadsheets']),
+  workitApp('workit-slides', 'Google Slides', 'google-slides', 'Read and edit presentations', [...GOOGLE, 'slides', 'presentations']),
+  workitApp('workit-calendar', 'Google Calendar', 'google-calendar', 'Check your schedule and create events', [...GOOGLE, 'calendar']),
+  workitApp('workit-microsoft-365', 'Microsoft 365', 'microsoft-365', 'Outlook mail and Calendar', [...MICROSOFT, 'outlook', 'mail', 'email', 'calendar']),
+  workitApp('workit-word', 'Word (.docx)', 'word-docx', 'Edit Word documents with tracked changes', [...MICROSOFT, 'word', 'docx', 'documents']),
 ])
 
 export const CODING_AGENTS = Object.freeze([

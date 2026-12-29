@@ -1,4 +1,5 @@
-import { Session, SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -34,12 +35,9 @@ function bench({ served = SERVED, scoped = [] } = {}) {
   }
   let created = 0
   ctx.logger.warn = (...args) => warnings.push(args.map(value => String(value)).join(' '))
-  // `schemas()` is the visible surface: a restriction hides what it denies.
-  ctx.tools.schemas = agent => (agent === undefined ? served : served.filter(name => !hiddenNames(agent).has(name)))
+  // `getAll()` is the visible surface: a restriction hides what it denies.
+  ctx.tools.getAll = agent => (agent === undefined ? served : [...served, ...scoped].filter(name => !hiddenNames(agent).has(name)))
     .map(name => ({ name }))
-  // `view().restrictableNames` is what `restrict()` accepts: the surface before restrictions.
-  // A capability mounted on the agent's own scope is known but not restrictable.
-  ctx.tools.view = () => ({ restrictableNames: new Set(served), knownNames: new Set([...served, ...scoped]) })
   Object.assign(ctx, {
     workspaceRegistry: {
       get: () => undefined,
@@ -113,6 +111,17 @@ test('cleanDenyTools trims, deduplicates and drops empty names', () => {
   assert.throws(() => cleanDenyTools(['bash', 7]), /is a tool name/)
   assert.throws(() => cleanDenyTools(Array.from({ length: DENY_MAX + 1 }, (_, index) => `t${index}`)), /at most/)
   assert.throws(() => cleanDenyTools(['x'.repeat(DENY_NAME_MAX + 1)]), /at most/)
+})
+
+test('stored Office denials still restrict renamed document tools without changing the saved names', async t => {
+  const served = ['document_convert', 'document_recalculate', 'document_render']
+  const { ctx, restricted } = team(t, { served })
+  const rt = ctx.provided.get('omniTeam')
+  const denyTools = ['office_convert', 'office_recalculate', 'office_render']
+  const bot = await rt.createBot({ name: 'Reader', denyTools, pickModel: true, instructions: 'Read only.' })
+  await flush()
+  assert.deepEqual(bot.denyTools, denyTools)
+  assert.deepEqual(restricted.findLast(entry => entry.sessionId === bot.id).deny.sort(), served)
 })
 
 test('a Bot created with a deny list keeps it, and the list is enforced on its Session', async (t) => {
@@ -408,10 +417,10 @@ test('a subagent child of a restricted Bot is restricted and refused by the guar
   // Real child Sessions: DSH records the parent and the subagent origin in the header.
   const childId = 'child-run-1'
   const grandchildId = 'grandchild-run-1'
-  sessions.set(childId, Session.create(childId, [], {
+  sessions.set(childId, createSession(childId, [], {
     version: SESSION_FORMAT_VERSION, id: childId, createdAt: Date.now(), cwd: '/tmp', parentSession: bot.id, origin: 'subagent', isSeeded: false,
   }))
-  sessions.set(grandchildId, Session.create(grandchildId, [], {
+  sessions.set(grandchildId, createSession(grandchildId, [], {
     version: SESSION_FORMAT_VERSION, id: grandchildId, createdAt: Date.now(), cwd: '/tmp', parentSession: childId, origin: 'subagent', isSeeded: false,
   }))
   for (const sessionId of [childId, grandchildId]) {

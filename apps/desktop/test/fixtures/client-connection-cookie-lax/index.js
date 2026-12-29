@@ -1,273 +1,13 @@
+import { Context } from "@deepseek-ai/cordis";
 import z from "@deepseek-ai/schemastery";
-import { Readable } from "node:stream";
-import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { CONNECT_PATH } from "@deepseek-ai/dsh-client-connection";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { BROWSER_DEVICE_HINTS, readBrowserDeviceDetails } from "@deepseek-ai/dsh-device-hub/identity";
+import { HarnessError } from "@deepseek-ai/dsh-error";
 import { credentialKey } from "@deepseek-ai/dsh-credentials";
-import { Service } from "@deepseek-ai/cordis";
+import { brandString } from "@deepseek-ai/dsh-brand";
+import { Socket } from "node:net";
 import { z as z$1 } from "zod";
-import { createScope } from "@deepseek-ai/dsh-scope";
-//#region lib/types/api-path.js
-/**
-* The /api URL prefix — single source for both halves of the web transport.
-* The node half registers this prefix on the web server.
-*/
-/** Route prefix owning every api request (`/api` and `/api/<anything>`). */
-const API_PATH = "/api";
-//#endregion
-//#region lib/types/connect-protocol.js
-/** API connection inputs shared by the Host and its clients. */
-/** Launch-token exchange route for API clients. */
-const CONNECT_PATH = "/connect";
-//#endregion
-//#region lib/types/http-bridge.js
-/**
-* node:http ↔ WHATWG fetch bridge for the /api transport (host side of the
-* web carrier; the fetch-shaped handler itself is transport-agnostic).
-*/
-/** Default carrier cap for all HTTP RPC bodies: sized for the default
-* aggregate image limit (200 MiB) after base64 expansion plus envelope
-* headroom (~267.7 MiB required), rounded up for slack. The bridge buffers
-* each body in memory, so this cap is also the per-request resident bound. */
-const DEFAULT_MAX_REQUEST_BODY_BYTES = 300 * 1024 * 1024;
-/**
-* Bridge one node:http request to the fetch-shaped handler (client close
-* aborts; response writes respect backpressure and stop on disconnect).
-* @param req - incoming node:http request.
-* @param res - node:http response the bridge writes and owns to completion.
-* @param apiHandler - fetch-shaped API carrier the request is dispatched to.
-* @param peer - Peer the carrier admitted the request as.
-* @param maxRequestBodyBytes - maximum bytes buffered for a buffered route.
-*/
-async function bridge(req, res, apiHandler, peer, maxRequestBodyBytes = DEFAULT_MAX_REQUEST_BODY_BYTES) {
-	const abort = new AbortController();
-	res.on("close", () => {
-		if (!res.writableEnded) abort.abort();
-	});
-	/* v8 ignore next 2 -- node:http always sets url/method on server requests. */
-	const url = new URL(req.url ?? "/", "http://dsh.internal");
-	const method = req.method ?? "GET";
-	const headers = Object.fromEntries(Object.entries(req.headers).filter(([, value]) => typeof value === "string"));
-	const bodyMode = apiHandler.requestBodyMode({
-		method,
-		url
-	});
-	let request;
-	if (bodyMode === "buffered") {
-		const declaredLength = req.headers["content-length"];
-		if (declaredLength !== void 0 && Number(declaredLength) > maxRequestBodyBytes) {
-			res.writeHead(413, { connection: "close" });
-			res.end();
-			req.destroy();
-			return;
-		}
-		const chunks = [];
-		let received = 0;
-		for await (const chunk of req) {
-			const buffer = chunk;
-			received += buffer.byteLength;
-			if (received > maxRequestBodyBytes) {
-				res.writeHead(413, { connection: "close" });
-				res.end();
-				req.destroy();
-				return;
-			}
-			chunks.push(buffer);
-		}
-		request = new Request(url, {
-			method,
-			headers,
-			...chunks.length > 0 ? { body: Buffer.concat(chunks) } : {},
-			signal: abort.signal
-		});
-	} else request = new Request(url, {
-		method,
-		headers,
-		body: Readable.toWeb(req),
-		signal: abort.signal,
-		duplex: "half"
-	});
-	const response = await apiHandler.fetch(request, peer);
-	const requestUnread = bodyMode === "streaming" && !req.readableEnded;
-	const responseHeaders = Object.fromEntries(response.headers.entries());
-	res.writeHead(response.status, requestUnread ? {
-		...responseHeaders,
-		connection: "close"
-	} : responseHeaders);
-	if (response.body === null) {
-		res.end();
-		if (requestUnread) req.destroy();
-		return;
-	}
-	for await (const chunk of response.body) {
-		if (abort.signal.aborted) continue;
-		if (!res.write(chunk) && !res.destroyed) await new Promise((resolve) => {
-			const done = () => {
-				res.off("drain", done);
-				res.off("close", done);
-				resolve();
-			};
-			res.once("drain", done);
-			res.once("close", done);
-		});
-	}
-	res.end();
-	if (requestUnread) req.destroy();
-}
-//#endregion
-//#region lib/types/loopback-hostname.js
-/**
-* Browser-safe, zero-dependency loopback classification shared by the `/api`
-* Host fence and the package's `ctx.connection` state. The predicate stays
-* package-internal; client plugins consume the derived state through Cordis.
-*/
-/**
-* Whether a normalized URL hostname names the local loopback authority.
-* @param hostname - WHATWG URL hostname (IPv6 literals retain brackets).
-* @returns true for localhost, IPv6 loopback, or any IPv4 address in 127/8.
-*/
-function isLoopbackHostname(hostname) {
-	if (hostname === "localhost" || hostname === "[::1]") return true;
-	const parts = hostname.split(".");
-	return parts.length === 4 && parts[0] === "127" && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
-}
-//#endregion
-//#region lib/types/api-request-trust.js
-/**
-* Browser-trust fence for every /api request. Defends the two confused-deputy
-* paths a browser opens against a local HTTP API — DNS rebinding (Host names
-* the attacker's domain while the socket reaches this server) and cross-site
-* requests fired from a malicious page. The Host fence binds every request,
-* browser-looking or not: over plain HTTP a browser attaches neither Origin
-* nor Fetch-Metadata to reads (images and navigations — those headers go only
-* to trustworthy destinations), so an unmarked request may still be a rebound
-* browser read and Host is the one header rebinding cannot forge. Non-browser
-* and remote clients pass the same fence via loopback, the listener's bind IP
-* literal, or a declared `trustedHosts` authority. Binding policy belongs to
-* the webserver config; this fence never establishes identity.
-*/
-function header$1(headers, name) {
-	if (headers instanceof Headers) return headers.get(name) ?? void 0;
-	const value = headers[name];
-	return typeof value === "string" ? value : void 0;
-}
-/**
-* Normalized URL of a bare authority (hostname lowercased, default port
-* stripped, IPv6 bracketed), or undefined when unparsable.
-* @param authority - `host` or `host:port` text.
-* @param scheme - special scheme to parse under; its default port is the one stripped.
-*/
-function parseAuthority(authority, scheme = "http:") {
-	try {
-		return new URL(`${scheme}//${authority}`);
-	} catch {
-		return;
-	}
-}
-/**
-* Assert one configured `trustedHosts` entry is a bare authority (`host` or
-* `host:port`) in canonical form: it must survive WHATWG parsing unchanged
-* (case aside). Anything parsing would silently rewrite is refused as a typo
-* that must fail the load loudly instead of being ignored until requests 403
-* or quietly changing the grant: URL parts beyond the authority
-* (`harness.internal/path`, `user@harness.internal` — which would authorize
-* the embedded hostname), stripped whitespace, a dangling colon or
-* zero-padded port (which would broaden an intended exact-port grant to every
-* port), and non-canonical host spellings (`0x7f.0.0.1`, percent-encoding,
-* unbracketed IPv6; IDN hosts are declared in punycode, the form the wire
-* carries).
-* @param entry - the configured value, verbatim.
-*/
-function assertTrustedAuthority(entry) {
-	const entryUrl = parseAuthority(entry);
-	if (entryUrl !== void 0 && canonicalAuthority(entry, entryUrl) === entry.toLowerCase()) return;
-	throw new Error(`client-connection: trustedHosts entry ${JSON.stringify(entry)} is not a bare host[:port] authority`);
-}
-/**
-* Canonical form of a parsed authority: `hostname` when no port was written,
-* else `hostname:port`. The port is judged from URL parses under both special
-* schemes (their default ports differ, so `:80` and `:443` still count as
-* explicit), never from the raw string, where WHATWG trimming would misread
-* shapes like `host:port ` as port-less.
-*/
-function canonicalAuthority(entry, entryUrl) {
-	const port = entryUrl.port !== "" ? entryUrl.port : new URL(`${entryUrl.protocol === "http:" ? "https:" : "http:"}//${entry}`).port;
-	return port === "" ? entryUrl.hostname : `${entryUrl.hostname}:${port}`;
-}
-/**
-* Whether the request authority matches a `trustedHosts` entry. An entry with
-* an explicit port matches that exact authority; a port-less entry matches the
-* hostname on any port. Both sides compare through WHATWG normalization,
-* so case and a redundant scheme-default port never decide trust.
-*/
-function isTrustedAuthority(hostUrl, trustedHosts, protocol) {
-	return trustedHosts.some((entry) => {
-		const entryUrl = parseAuthority(entry, protocol);
-		if (entryUrl === void 0) return false;
-		return canonicalAuthority(entry, entryUrl) === entryUrl.hostname ? entryUrl.hostname === hostUrl.hostname : entryUrl.host === hostUrl.host;
-	});
-}
-/**
-* Classify an authority already accepted by {@link assertTrustedAuthority}.
-* @param entry - the configured authority, verbatim.
-* @returns true unless the entry parses as a loopback hostname.
-*/
-function isRemoteAuthority(entry) {
-	const url = parseAuthority(entry);
-	return url === void 0 || !isLoopbackHostname(url.hostname);
-}
-/**
-* Whether a parsed authority names the deployment's own bind address. A browser
-* dialing that literal sends it as Host, and accepting it grants nothing
-* further: the literal is no rebinding target, the Origin and cross-site checks
-* still apply, and it stays outside `trustedHosts`. Matching ignores the port,
-* like a port-less entry, and any `%zone` id (an interface selector, not
-* address text).
-*/
-function isBindAddressAuthority(hostUrl, bindHost) {
-	if (bindHost === void 0) return false;
-	const zoneAt = bindHost.indexOf("%");
-	const address = zoneAt === -1 ? bindHost : bindHost.slice(0, zoneAt);
-	const bindUrl = parseAuthority(address.includes(":") ? `[${address}]` : address);
-	return bindUrl !== void 0 && bindUrl.hostname === hostUrl.hostname;
-}
-/**
-* Decide whether one /api request may reach the RPC bridge.
-* @param request - Node HTTP or Fetch request facts (headers).
-* @param trustedHosts - non-loopback authorities this deployment serves: exact `host:port`, or port-less `host` matching any port.
-* @param bindHost - the listener's own bind IP literal, accepted on any port independently of `trustedHosts`.
-* @param protocol - listener protocol for default Host ports; HTTP when no Web carrier is mounted.
-* @returns true when the Host is ours (loopback, the bind address, or trusted) and any attached browser markers are same-origin.
-*/
-function isTrustedApiRequest(request, trustedHosts, bindHost, protocol = "http:") {
-	const host = header$1(request.headers, "host");
-	if (host === void 0) return false;
-	const hostUrl = parseAuthority(host, protocol);
-	if (hostUrl === void 0) return false;
-	if (!isLoopbackHostname(hostUrl.hostname) && !isTrustedAuthority(hostUrl, trustedHosts, protocol) && !isBindAddressAuthority(hostUrl, bindHost)) return false;
-	if (header$1(request.headers, "sec-fetch-site") === "cross-site") return false;
-	const origin = header$1(request.headers, "origin");
-	if (origin === void 0) return true;
-	return isSameAuthorityOrigin(origin, host);
-}
-/**
-* Compare Host under the Origin's HTTP(S) scheme so default ports normalize
-* consistently. The transport may remain HTTP behind an HTTPS proxy.
-* @param origin - verbatim Origin header value.
-* @param host - verbatim Host header value already accepted by the Host fence.
-* @returns true only when the Origin is this listener's own `http(s)` authority.
-*/
-function isSameAuthorityOrigin(origin, host) {
-	let originUrl;
-	try {
-		originUrl = new URL(origin);
-	} catch {
-		return false;
-	}
-	const scheme = originUrl.protocol === "https:" ? "https:" : originUrl.protocol === "http:" ? "http:" : void 0;
-	if (scheme === void 0) return false;
-	const hostUrl = parseAuthority(host, scheme);
-	return hostUrl !== void 0 && originUrl.host === hostUrl.host;
-}
-//#endregion
 //#region lib/types/browser-auth.js
 /** Browser-session authentication for the Host Connection carrier. */
 const AUTH_RECORD_KEY = credentialKey("client-connection", "browser-session");
@@ -275,7 +15,16 @@ const DAY_MILLISECONDS = 1440 * 60 * 1e3;
 const SECRET_BYTES = 32;
 const TOKEN_QUERY = "token";
 const COOKIE_PREFIX = "dsh-auth-";
+/** Exactly the names `cookieName` generates: the prefix and an unpadded base64url SHA-256 digest. */
+const GENERATED_COOKIE_NAME = new RegExp(`^${COOKIE_PREFIX}[A-Za-z0-9_-]{43}$`, "u");
+/**
+* Other authorities' cookies a browser sign-in leaves in place. Browsers send one hostname's
+* cookies to every port. Retaining at most sixteen other sign-ins leaves room for
+* application cookies under Node's default 16KiB request-header limit.
+*/
+const RETAINED_OTHER_COOKIES = 16;
 const COOKIE_PAYLOAD_VERSION = 1;
+const BROWSER_NONCE_BYTES = 16;
 const STORED_SECRET_VERSION = 1;
 const BASE64URL_PATTERN = /^[A-Za-z0-9_-]*$/;
 const PROCESS_LAUNCH_TOKENS = /* @__PURE__ */ new WeakMap();
@@ -303,10 +52,29 @@ function header(headers, name) {
 	const value = headers[name];
 	return typeof value === "string" ? value : void 0;
 }
+/**
+* Build the directory entry when a verified browser login is admitted.
+* @param browser - verified login credential and its provisional device ID.
+* @param request - carrier supplying display hints for the current browser.
+* @param secure - whether the receiving listener uses TLS.
+* @returns the signed-in device with the display details advertised by this request.
+*/
+function browserDeviceIdentity(browser, request, secure) {
+	const { model, ...details } = readBrowserDeviceDetails(request.headers);
+	return {
+		...details,
+		id: browser.deviceId,
+		kind: browser.deviceKind,
+		secure,
+		...browser.lastKnownDeviceId === void 0 ? {} : { lastKnownDeviceId: browser.lastKnownDeviceId },
+		...details.platform === "android" && model !== void 0 ? { model } : {},
+		...browser.loginAt === void 0 ? {} : { loginAt: browser.loginAt }
+	};
+}
 /** Protocol-scoped cookie audience; HTTP retains its existing authority-only spelling. */
 function requestAudience(headers, secure) {
 	const host = header(headers, "host");
-	if (host === void 0) return void 0;
+	if (!host || /[\s/\\?#@]/u.test(host)) return void 0;
 	try {
 		const url = new URL(`${secure ? "https:" : "http:"}//${host}`);
 		return secure ? url.origin : url.host;
@@ -322,9 +90,9 @@ function canonicalSecret(value) {
 }
 function storedSecret(record) {
 	if (record === void 0) return void 0;
-	if (record.kind !== "grant" || !isRecord(record.payload) || record.payload.version !== STORED_SECRET_VERSION) throw new Error("client-connection: browser-session credential record has an unsupported format");
+	if (record.kind !== "grant" || !isRecord(record.payload) || record.payload.version !== STORED_SECRET_VERSION) throw new Error("host-authentication-token: browser-session credential record has an unsupported format");
 	const secret = canonicalSecret(record.payload.secret);
-	if (secret === void 0) throw new Error("client-connection: browser-session credential record has an invalid secret");
+	if (secret === void 0) throw new Error("host-authentication-token: browser-session credential record has an invalid secret");
 	return secret;
 }
 function tokenMatches(actual, expected) {
@@ -335,15 +103,49 @@ function tokenMatches(actual, expected) {
 function cookieName(authority) {
 	return COOKIE_PREFIX + encodeBase64Url(createHash("sha256").update(authority).digest());
 }
-/** Read the exact generated cookie without implementing general Cookie decoding. */
-function cookieValue(headerValue, name) {
+/** Split a Cookie header into name and value pairs without implementing general Cookie decoding. */
+function cookiePairs(headerValue) {
+	const pairs = [];
 	for (const segment of headerValue.split(";")) {
 		const at = segment.indexOf("=");
-		if (at === -1 || segment.slice(0, at).trim() !== name) continue;
-		return segment.slice(at + 1).trim();
+		if (at !== -1) pairs.push([segment.slice(0, at).trim(), segment.slice(at + 1).trim()]);
+	}
+	return pairs;
+}
+/** Read the exact generated cookie; the first pair of that name wins. */
+function cookieValue(headerValue, name) {
+	return cookiePairs(headerValue).find(([candidate]) => candidate === name)?.[1];
+}
+/**
+* Issue time a cookie value claims, read without checking its signature: another Harness home
+* signs with a secret this process does not hold. The result only orders cookies for expiry and
+* never authenticates. An unreadable value counts as issued at time zero.
+*/
+function claimedIssuedAt(value) {
+	const body = decodeBase64Url(value.split(".")[1] ?? "");
+	if (body === void 0) return 0;
+	try {
+		const decoded = JSON.parse(body.toString("utf8"));
+		return isRecord(decoded) && typeof decoded.issuedAt === "number" && Number.isSafeInteger(decoded.issuedAt) ? decoded.issuedAt : 0;
+	} catch {
+		return 0;
 	}
 }
-/** Serialize the fixed browser-session attributes; generated names and values are cookie-safe base64url. */
+/**
+* Select the other authorities' cookies a sign-in expires: every generated-name cookie in the
+* request except `ownName` and the `RETAINED_OTHER_COOKIES` with the latest claimed issue time.
+* Equal times keep request order.
+*/
+function supersededCookieNames(headerValue, ownName) {
+	if (headerValue === void 0) return [];
+	const issued = /* @__PURE__ */ new Map();
+	for (const [name, value] of cookiePairs(headerValue)) if (name !== ownName && GENERATED_COOKIE_NAME.test(name)) issued.set(name, claimedIssuedAt(value));
+	return [...issued].sort(([, left], [, right]) => right - left).slice(RETAINED_OTHER_COOKIES).map(([name]) => name);
+}
+/**
+* Serialize the fixed browser-session attributes; generated names and values are cookie-safe
+* base64url. An empty value with a zero lifetime makes the browser delete the cookie of that name.
+*/
 function sessionCookie(name, value, expiresAt, maxAgeSeconds, secure) {
 	const attributes = `${name}=${value}; Max-Age=${String(maxAgeSeconds)}; Path=/; Expires=${new Date(expiresAt).toUTCString()}; HttpOnly; SameSite=Strict`;
 	return secure ? `${attributes}; Secure` : attributes;
@@ -377,10 +179,21 @@ function decodeCookie(value, secret) {
 		issuedAt: decoded.issuedAt,
 		expiresAt: decoded.expiresAt
 	};
-	if (decoded.version === COOKIE_PAYLOAD_VERSION) return {
-		version: COOKIE_PAYLOAD_VERSION,
-		...payload
-	};
+	if (decoded.version === COOKIE_PAYLOAD_VERSION) {
+		const deviceKind = decoded.deviceKind === void 0 ? "unknown" : decoded.deviceKind;
+		if (deviceKind !== "browser" && deviceKind !== "phone" && deviceKind !== "desktop" && deviceKind !== "unknown") return void 0;
+		if (decoded.nonce !== void 0 && (typeof decoded.nonce !== "string" || decodeBase64Url(decoded.nonce)?.byteLength !== BROWSER_NONCE_BYTES)) return void 0;
+		const loginAt = decoded.loginAt;
+		if (loginAt !== void 0 && (typeof loginAt !== "number" || !Number.isSafeInteger(loginAt) || loginAt < 0)) return void 0;
+		const nonce = decoded.nonce ?? encodeBase64Url(createHash("sha256").update("dsh-host-authentication-token/legacy-nonce\0").update(actualSignature).digest().subarray(0, BROWSER_NONCE_BYTES));
+		return {
+			version: COOKIE_PAYLOAD_VERSION,
+			...payload,
+			deviceKind,
+			nonce,
+			...loginAt === void 0 ? {} : { loginAt }
+		};
+	}
 	if (typeof decoded.id !== "string" || decoded.id.length === 0) return void 0;
 	return {
 		version: 2,
@@ -403,34 +216,45 @@ async function initializeSecret(credentials) {
 			payload: generated
 		});
 	}));
-	if (secret === void 0) throw new Error("client-connection: browser-session credential record was not created");
+	if (secret === void 0) throw new Error("host-authentication-token: browser-session credential record was not created");
 	return secret;
 }
 /**
 * Process launch-token exchange and persistent signed-cookie verification.
-* Connection loads the credential provider's signing secret during activation
+* The Token plugin loads the credential provider's signing secret during activation
 * and retains it for synchronous request authentication.
 */
 var BrowserAuth = class BrowserAuth {
 	secret;
 	launchToken;
 	maxAgeMilliseconds;
+	ledger;
 	constructor(processOwner, secret, maxAgeDays) {
 		this.secret = secret;
 		this.launchToken = processLaunchToken(processOwner);
 		this.maxAgeMilliseconds = maxAgeDays * DAY_MILLISECONDS;
-		if (!Number.isSafeInteger(this.maxAgeMilliseconds) || !Number.isSafeInteger(Date.now() + this.maxAgeMilliseconds)) throw new Error("client-connection: cookieMaxAgeDays exceeds the safe timestamp range");
+		if (!Number.isSafeInteger(this.maxAgeMilliseconds) || !Number.isSafeInteger(Date.now() + this.maxAgeMilliseconds)) throw new Error("host-authentication-token: cookieMaxAgeDays exceeds the safe timestamp range");
 	}
 	/**
 	* Initialize browser authentication and create its durable signing secret
 	* when this Harness home has none.
-	* @param processOwner - root application context retaining one token across Connection reloads.
+	* @param processOwner - root application context retaining one token across Token plugin reloads.
 	* @param credentials - persistent credential provider for the Web profile.
 	* @param maxAgeDays - positive absolute browser-cookie lifetime in days.
 	* @returns initialized authentication owner with the process owner's launch token.
 	*/
 	static async create(processOwner, credentials, maxAgeDays) {
 		return new BrowserAuth(processOwner, await initializeSecret(credentials), maxAgeDays);
+	}
+	/**
+	* Load Token's logout decisions for this signing key before registering request handlers.
+	* @param open - opens a ledger scoped to a non-secret fingerprint of this signing key.
+	* @returns the active ledger for this Token instance.
+	*/
+	async manageLogins(open) {
+		const ledger = await open(encodeBase64Url(signature(this.secret, "dsh-host-authentication-token/login-realm")));
+		this.ledger = ledger;
+		return ledger;
 	}
 	/**
 	* Add this process's launch token to the caller's application URL.
@@ -444,56 +268,88 @@ var BrowserAuth = class BrowserAuth {
 	}
 	/**
 	* Authenticate an index request. A valid root query token mints the cookie
-	* and redirects to the directory-relative clean `./`; a valid cookie lets
-	* the caller serve the index; every other request receives the same minimal
-	* 401 response.
+	* and renews an existing browser login for this authority. It redirects to
+	* the directory-relative clean `./`; a valid cookie lets
+	* the caller serve the index. Pending verification returns 503 and invalid
+	* credentials return 401. The minting response also expires the other authorities'
+	* generated-name cookies its request carries, except the
+	* `RETAINED_OTHER_COOKIES` with the latest claimed issue time, so one
+	* browser's `Cookie` header stays bounded.
 	* @param req - incoming root or configured-index request.
 	* @param res - response owned when this method returns false.
 	* @param secure - whether the listener receiving this request serves TLS; the
 	* minted cookie carries `Secure` when it does. Only that listener's own
 	* protocol decides, never a `publicUrl` announcement or a forwarded header:
 	* those describe a hop this process does not terminate.
-	* @returns true only when the caller may serve index.html.
+	* @returns true only when the caller may serve index.html. A token exchange completes after its logout check.
 	*/
 	authorizeIndex(req, res, secure = false) {
 		/* v8 ignore next -- node:http always supplies url on server requests. */
 		const url = new URL(req.url ?? "/", "http://dsh.invalid");
 		const tokens = url.searchParams.getAll(TOKEN_QUERY);
-		if (tokens.length > 0) {
-			const authority = requestAudience(req.headers, secure);
-			if (req.method === "GET" && url.pathname === "/" && tokens.length === 1 && authority !== void 0 && tokenMatches(tokens.join(""), this.launchToken)) {
-				const issuedAt = Date.now();
-				const expiresAt = issuedAt + this.maxAgeMilliseconds;
-				const value = encodeCookie({
-					version: COOKIE_PAYLOAD_VERSION,
-					authority,
-					issuedAt,
-					expiresAt
-				}, this.secret);
-				res.writeHead(303, {
-					"cache-control": "no-store",
-					"location": "./",
-					"referrer-policy": "no-referrer",
-					"set-cookie": sessionCookie(cookieName(authority), value, expiresAt, Math.floor(this.maxAgeMilliseconds / 1e3), secure)
-				});
-				res.end();
-				return false;
-			}
-			if (req.method === "GET" && url.pathname === "/" && this.isAuthenticated(req, secure)) {
-				res.writeHead(303, {
-					"cache-control": "no-store",
-					"location": "./",
-					"referrer-policy": "no-referrer"
-				});
-				res.end();
-				return false;
-			}
+		if (tokens.length && (req.method !== "GET" || url.pathname !== "/")) {
 			this.writeUnauthorized(req, res);
 			return false;
 		}
-		if (this.isAuthenticated(req, secure)) return true;
+		const browser = this.verifiedBrowser(req, secure);
+		if (browser?.state === "unavailable") return this.writeUnavailable(req, res);
+		const authority = requestAudience(req.headers, secure);
+		if (authority !== void 0 && tokens.length === 1 && tokenMatches(tokens.join(""), this.launchToken)) {
+			const renewal = browser?.state === "allowed" ? browser : void 0;
+			return this.exchange(req, res, secure, authority, renewal);
+		}
+		if (browser?.state === "allowed") {
+			if (!tokens.length) return true;
+			res.writeHead(303, {
+				"cache-control": "no-store",
+				"location": "./",
+				"referrer-policy": "no-referrer"
+			});
+			res.end();
+			return false;
+		}
 		this.writeUnauthorized(req, res);
 		return false;
+	}
+	exchange(req, res, secure, authority, renewal) {
+		const issuedAt = Date.now();
+		const loginAt = renewal === void 0 ? issuedAt : renewal.credential.loginAt;
+		const payload = {
+			version: COOKIE_PAYLOAD_VERSION,
+			deviceKind: readBrowserDeviceDetails(req.headers).kind,
+			nonce: renewal?.nonce ?? encodeBase64Url(randomBytes(BROWSER_NONCE_BYTES)),
+			...loginAt === void 0 ? {} : { loginAt },
+			authority,
+			issuedAt,
+			expiresAt: issuedAt + this.maxAgeMilliseconds
+		};
+		const send = () => {
+			const value = encodeCookie(payload, this.secret);
+			const name = cookieName(authority);
+			const minted = sessionCookie(name, value, payload.expiresAt, Math.floor(this.maxAgeMilliseconds / 1e3), secure);
+			const superseded = supersededCookieNames(header(req.headers, "cookie"), name).map((other) => sessionCookie(other, "", 0, 0, secure));
+			res.writeHead(303, {
+				"accept-ch": BROWSER_DEVICE_HINTS,
+				"cache-control": "no-store",
+				"location": "./",
+				"referrer-policy": "no-referrer",
+				"set-cookie": superseded.length === 0 ? minted : [minted, ...superseded]
+			});
+			res.end();
+			return false;
+		};
+		const ledger = this.ledger;
+		if (!ledger) return send();
+		const credential = this.credential(payload);
+		return ledger.issue(credential).then((issued) => {
+			if (req.signal?.aborted || req.socket?.destroyed) return false;
+			const admission = issued.state === "allowed" ? ledger.admit(credential) : issued;
+			if (admission.state === "allowed") return send();
+			if (admission.state === "unavailable") return this.writeUnavailable(req, res);
+			if (renewal !== void 0) return this.exchange(req, res, secure, authority, void 0);
+			this.writeUnauthorized(req, res);
+			return false;
+		});
 	}
 	/**
 	* Exchange the launch token for an independent API operator; omitted interactions default to none.
@@ -516,7 +372,7 @@ var BrowserAuth = class BrowserAuth {
 		}
 		const tokens = url.searchParams.getAll(TOKEN_QUERY);
 		const authority = requestAudience(req.headers, secure);
-		if (req.method !== "GET" || url.pathname !== "/connect" || tokens.length !== 1 || authority === void 0 || !tokenMatches(tokens.join(""), this.launchToken)) {
+		if (req.method !== "GET" || url.pathname !== CONNECT_PATH || tokens.length !== 1 || authority === void 0 || !tokenMatches(tokens.join(""), this.launchToken)) {
 			this.writeUnauthorized(req, res);
 			return;
 		}
@@ -538,13 +394,46 @@ var BrowserAuth = class BrowserAuth {
 		res.end();
 	}
 	/**
-	* Verify the authority-bound browser cookie on a Host request.
-	* @param request - request headers carrying Host and Cookie.
-	* @param secure - whether the receiving listener uses TLS, including its default port.
-	* @returns true only for an unexpired cookie signed by this activation's loaded secret.
+	* Identify a browser session from its signed credential, including earlier v1 logins.
+	* @param request - incoming authority and Cookie headers.
+	* @param secure - whether the receiving listener uses TLS.
+	* @returns the admitted login or undefined for an invalid, revoked or API credential.
+	* @throws HarnessError while this login's state cannot be confirmed.
 	*/
-	isAuthenticated(request, secure = false) {
-		return this.authenticate(request, secure)?.version === COOKIE_PAYLOAD_VERSION;
+	authenticateBrowser(request, secure) {
+		const browser = this.verifiedBrowser(request, secure);
+		if (browser?.state === "unavailable") throw new HarnessError("Browser login temporarily unavailable.", "TOKEN_LOGIN_UNAVAILABLE");
+		return browser?.state === "allowed" ? browser.credential : void 0;
+	}
+	verifiedBrowser(request, secure) {
+		const payload = this.authenticate(request, secure);
+		if (payload?.version !== COOKIE_PAYLOAD_VERSION) return void 0;
+		const credential = this.credential(payload);
+		const admission = this.ledger?.admit(credential);
+		if (admission && admission.state !== "allowed") return admission;
+		const lastKnownDeviceId = admission?.lastKnownDeviceId;
+		return {
+			state: "allowed",
+			nonce: payload.nonce,
+			credential: lastKnownDeviceId === void 0 ? credential : {
+				...credential,
+				lastKnownDeviceId
+			}
+		};
+	}
+	credential(payload) {
+		const { nonce, ...browser } = payload;
+		const fingerprint = encodeBase64Url(signature(this.secret, `dsh-host-authentication-token/browser-login\0${browser.authority}\0${nonce}`));
+		const digest = createHash("sha256").update("dsh-device-hub/legacy-device-id\0").update(fingerprint).digest();
+		digest[6] = digest.readUInt8(6) & 15 | 128;
+		digest[8] = digest.readUInt8(8) & 63 | 128;
+		const hex = digest.toString("hex", 0, 16);
+		const deviceId = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+		return {
+			...browser,
+			deviceId,
+			fingerprint
+		};
 	}
 	/**
 	* Verify an API credential without creating or reviving its operator.
@@ -575,498 +464,796 @@ var BrowserAuth = class BrowserAuth {
 		});
 		res.end(req.method === "HEAD" ? void 0 : "dsh web authentication required; reopen the URL printed by dsh web.\n");
 	}
+	writeUnavailable(req, res) {
+		res.writeHead(503, {
+			"cache-control": "no-store",
+			"content-type": "text/plain; charset=utf-8"
+		});
+		res.end(req.method === "HEAD" ? void 0 : "Browser login temporarily unavailable. Retry the request.\n");
+		return false;
+	}
 };
 //#endregion
-//#region lib/types/rpc.js
-/** Generic unary RPC contracts shared by the Host and Client Connection halves. */
-/**
-* Brand one validated string as a Connection correlation id.
-* @param id - validated wire identity.
-* @returns the same string with the correlation-id brand.
-*/
-function RpcId(id) {
-	return id;
-}
-/**
-* Convert a rejected transport operation into a generic failure result.
-* @param error - rejected transport value.
-* @returns an `internal` failure preserving the available message.
-*/
-function transportError(error) {
-	return {
-		ok: false,
-		error: {
-			code: "gateway/internal",
-			message: error instanceof Error ? error.message : String(error),
-			details: {}
+//#region lib/types/login-management.js
+/** Admission and device-wide revocation of Token's own signed browser credentials. */
+/** Records the device recognized for a browser credential and enforces committed revocations. */
+var TokenLogins = class {
+	store;
+	options;
+	observed = /* @__PURE__ */ new Map();
+	revoking = /* @__PURE__ */ new Map();
+	saving = /* @__PURE__ */ new Map();
+	writes = /* @__PURE__ */ new Set();
+	nextExpiry = Infinity;
+	closed = false;
+	/** @param store - durable bindings and revoked credentials for this signer.
+	* @param options - Token's transports, Hub notification and diagnostics.
+	*/
+	constructor(store, options) {
+		this.store = store;
+		this.options = options;
+	}
+	admit(credential) {
+		if (this.closed || !this.store.available()) return { state: "unavailable" };
+		this.pruneExpired(Date.now());
+		const { fingerprint } = credential;
+		const saved = this.store.get(fingerprint);
+		if (saved?.revoked) return { state: "revoked" };
+		const prior = this.observed.get(fingerprint);
+		const deviceId = prior?.deviceId ?? (saved ? brandString(saved.deviceId) : credential.deviceId);
+		if (this.revoking.has(deviceId)) return { state: "unavailable" };
+		const expiresAt = Math.max(credential.expiresAt, prior?.expiresAt ?? 0, saved?.expiresAt ?? 0);
+		if (!prior || prior.expiresAt !== expiresAt) {
+			this.observed.set(fingerprint, {
+				deviceId,
+				expiresAt
+			});
+			this.nextExpiry = Math.min(this.nextExpiry, expiresAt);
 		}
+		this.save(fingerprint);
+		return {
+			state: "allowed",
+			...deviceId === credential.deviceId ? {} : { lastKnownDeviceId: deviceId }
+		};
+	}
+	pruneExpired(now) {
+		if (now < this.nextExpiry) return;
+		this.nextExpiry = Infinity;
+		for (const [fingerprint, binding] of this.observed) if (binding.expiresAt > now) this.nextExpiry = Math.min(this.nextExpiry, binding.expiresAt);
+		else if (!this.options.hasPeer(fingerprint)) this.observed.delete(fingerprint);
+	}
+	async issue(credential) {
+		const current = this.admit(credential);
+		if (current.state !== "allowed") return current;
+		try {
+			await this.store.ensureLifetime(credential.expiresAt - credential.issuedAt);
+		} catch {
+			this.options.onDiagnostic("TOKEN_LOGIN_LIFETIME_UNAVAILABLE");
+			return { state: "unavailable" };
+		}
+		await Promise.all(this.writes);
+		return this.admit(credential);
+	}
+	/** Associate a verified credential with the device recognized for its authenticated Peer.
+	* @param fingerprint - fingerprint of the verified credential for the Peer.
+	* @param deviceId - device identified by the directory.
+	*/
+	identifyDevice(fingerprint, deviceId) {
+		const binding = this.observed.get(fingerprint);
+		if (!binding) return;
+		if (binding.deviceId !== deviceId) {
+			this.observed.set(fingerprint, {
+				...binding,
+				deviceId
+			});
+			this.options.onBinding(deviceId);
+		}
+		this.save(fingerprint);
+	}
+	save(fingerprint) {
+		if (!this.store.available()) return;
+		const binding = this.observed.get(fingerprint);
+		if (!binding || this.saving.get(fingerprint) === binding) return;
+		const saved = this.store.get(fingerprint);
+		if (saved && (saved.revoked || saved.deviceId === binding.deviceId && saved.expiresAt >= binding.expiresAt)) return;
+		this.saving.set(fingerprint, binding);
+		const write = this.store.bind(fingerprint, binding).catch(() => {
+			this.options.onDiagnostic("TOKEN_LOGIN_WRITE_UNAVAILABLE");
+		}).finally(() => {
+			this.writes.delete(write);
+			if (this.saving.get(fingerprint) === binding) this.saving.delete(fingerprint);
+		});
+		this.writes.add(write);
+	}
+	/**
+	* Look up unexpired browser credentials and expired ones still carrying an authenticated connection.
+	* @param deviceId - device selected from the directory.
+	* @returns whether Token knows an effective credential for that device.
+	*/
+	ownsDevice(deviceId) {
+		const now = Date.now();
+		this.pruneExpired(now);
+		for (const [fingerprint, binding] of this.observed) {
+			if (binding.deviceId !== deviceId) continue;
+			if (this.options.hasPeer(fingerprint) || binding.expiresAt > now && !this.store.get(fingerprint)?.revoked) return true;
+		}
+		for (const [fingerprint, binding] of this.store.entries()) {
+			if (this.observed.has(fingerprint) || binding.deviceId !== deviceId) continue;
+			if (this.options.hasPeer(fingerprint) || binding.expiresAt > now && !binding.revoked) return true;
+		}
+		return false;
+	}
+	/** Commit all matching credentials together, then close only their active transports.
+	* @param deviceId - confirmed browser device.
+	* @returns whether all affected Peers closed after credential revocation was confirmed.
+	*/
+	async revokeDevice(deviceId) {
+		const active = this.revoking.get(deviceId) ?? { count: 0 };
+		active.count++;
+		this.revoking.set(deviceId, active);
+		try {
+			const fingerprints = await this.store.revokeDevice(deviceId, this.observed);
+			const closed = await Promise.allSettled(fingerprints.map(async (fingerprint) => {
+				await this.options.disconnect(fingerprint);
+				this.observed.delete(fingerprint);
+			}));
+			for (const result of closed) if (result.status === "rejected") this.options.onCloseError(result.reason);
+			return { state: closed.every((result) => result.status === "fulfilled") ? "revoked" : "partial" };
+		} finally {
+			if (--active.count === 0) this.revoking.delete(deviceId);
+		}
+	}
+	/** Finish advisory publications before releasing the signer data. */
+	async close() {
+		this.closed = true;
+		await Promise.all(this.writes);
+		await this.store.close();
+	}
+};
+//#endregion
+//#region lib/types/login-peers.js
+/** Token's live browser logins, their directory bindings and accepted connections. */
+const MAX_TIMER_DELAY = 2147483647;
+function mergeDisplay(current, reported) {
+	const platform = reported.platform ?? current.platform;
+	const platformVersion = reported.platformVersion ?? (platform === current.platform ? current.platformVersion : void 0);
+	const model = reported.model ?? current.model;
+	const name = reported.browser?.name ?? current.browser?.name;
+	const knownVersion = name === current.browser?.name ? current.browser?.version : void 0;
+	const reportedVersion = reported.browser?.version;
+	const version = reportedVersion === void 0 || knownVersion?.startsWith(`${reportedVersion}.`) ? knownVersion : reportedVersion;
+	if (platform === current.platform && platformVersion === current.platformVersion && model === current.model && name === current.browser?.name && version === current.browser?.version) return current;
+	const { id, kind, secure, loginAt, lastKnownDeviceId } = current;
+	let browser;
+	if (name !== void 0) browser = {
+		name,
+		...version === void 0 ? {} : { version }
+	};
+	return {
+		id,
+		kind,
+		secure,
+		...loginAt === void 0 ? {} : { loginAt },
+		...lastKnownDeviceId === void 0 ? {} : { lastKnownDeviceId },
+		...platform === void 0 ? {} : { platform },
+		...platformVersion === void 0 ? {} : { platformVersion },
+		...model === void 0 ? {} : { model },
+		...browser === void 0 ? {} : { browser }
 	};
 }
-//#endregion
-//#region lib/types/rpc-schema.js
-/** Runtime validation for Connection RPC envelopes. */
-/** Correlation id after wire validation. */
-const rpcIdSchema = z$1.string();
-/** Generic endpoint failure carried in a response envelope. */
-const rpcErrorSchema = z$1.object({
-	code: z$1.string(),
-	message: z$1.string(),
-	details: z$1.record(z$1.string(), z$1.unknown())
-});
-/**
-* Build the result parser for one endpoint value parser.
-* @param value - endpoint-owned success-value parser.
-* @returns parser for either a success value or generic failure.
-*/
-function rpcResultSchema(value) {
-	return z$1.union([z$1.object({
-		ok: z$1.literal(true),
-		value
-	}), z$1.object({
-		ok: z$1.literal(false),
-		error: rpcErrorSchema
-	})]);
-}
-/** Client request envelope; endpoint payload validation belongs to its owner. */
-const clientRequestSchema = z$1.object({
-	type: z$1.literal("client-request"),
-	rpcId: rpcIdSchema,
-	method: z$1.string(),
-	payload: z$1.unknown()
-});
-/** Server response envelope; endpoint value validation belongs to its caller. */
-const serverResponseSchema = z$1.object({
-	type: z$1.literal("server-response"),
-	rpcId: rpcIdSchema,
-	result: rpcResultSchema(z$1.unknown().optional())
-});
-/** Either Connection RPC envelope direction. */
-const rpcMessageSchema = z$1.discriminatedUnion("type", [clientRequestSchema, serverResponseSchema]);
-//#endregion
-//#region lib/types/peer.js
-/**
-* The Peer: one party admitted to this Host. Its creator fixes the principal
-* it speaks for and owns its lifetime; Gateway hands it to each Remote call as
-* `invocation.peer`.
-* @module @deepseek-ai/dsh-client-connection/src/peer
-*/
-/**
-* One Peer's scope. The instance is its own scope key, so `scopeOf(peer.ctx)`
-* returns it and events dispatched with `scopeTarget(subject, peer)` reach
-* listeners registered through `peer.ctx` and nobody else.
-*/
-var Peer = class {
-	id = randomUUID();
+/** Owns one live Peer for each admitted Token browser login. */
+var TokenLoginPeers = class {
 	ctx;
-	principal;
-	interactions;
-	signal;
-	scope;
+	closeTimeoutMs;
+	logins = /* @__PURE__ */ new Map();
+	owned = /* @__PURE__ */ new WeakMap();
 	/**
-	* @param owner - Context the scope fiber hangs under; disposing it disposes the Peer.
-	* @param options - the principal fixed for this Peer's lifetime.
+	* Join outstanding browser transport shutdown when Token unloads.
+	* @param ctx - Token's activation, which owns its browser Peers.
+	* @param closeTimeoutMs - time allowed for graceful and forced transport shutdown respectively.
 	*/
-	constructor(owner, options) {
-		this.principal = options.principal;
-		this.interactions = options.interactions ?? "answer";
-		this.scope = createScope(owner, this);
-		this.ctx = this.scope.ctx;
-		const lifetime = new AbortController();
-		this.signal = lifetime.signal;
-		this.ctx.effect(() => () => {
-			lifetime.abort(/* @__PURE__ */ new Error(`Peer ${this.id} was disposed`));
-		}, "client-connection: Peer lifetime");
-	}
-	/** Tear down every connection-lifetime registration; racing calls share one completion. */
-	dispose() {
-		return this.scope.dispose();
-	}
-};
-//#endregion
-//#region lib/types/rpc-host.js
-/** Host registry and HTTP adapter for generic Connection RPC channels. */
-const INVALID_REQUEST_RPC_ID = RpcId("invalid-request");
-const CHANNEL_PATTERN = /^\/[A-Za-z0-9._~-]+$/;
-const ENDPOINT_SEGMENT_PATTERN = /^[A-Za-z0-9_$.-]+$/;
-/** Host Connection service whose channel registrations belong to the caller fiber. */
-var HostConnectionService = class extends Service {
-	trustedHosts;
-	browserAuth;
-	/** The Peer every authenticated browser connection shares. */
-	browserPeer;
-	peers = /* @__PURE__ */ new Map();
-	owner;
-	disposed = false;
-	interceptors = /* @__PURE__ */ new Map();
-	fetchRoutes = /* @__PURE__ */ new Map();
-	allowsRemoteAuthorities;
-	/**
-	* Provide the Host half over the active HTTP server.
-	* @param ctx - owning Connection plugin context.
-	* @param trustedHosts - deployment authorities accepted by the Host/Origin fence.
-	* @param browserAuth - process token and persistent browser-session owner.
-	*/
-	constructor(ctx, trustedHosts, browserAuth) {
-		super(ctx, "connection");
-		this.trustedHosts = trustedHosts;
-		this.browserAuth = browserAuth;
-		this.owner = ctx;
-		this.browserPeer = new Peer(ctx, { principal: { kind: "owner" } });
+	constructor(ctx, closeTimeoutMs) {
+		this.ctx = ctx;
+		this.closeTimeoutMs = closeTimeoutMs;
 		ctx.effect(() => async () => {
-			this.disposed = true;
-			const peers = [this.browserPeer, ...Array.from(this.peers.values(), (record) => record.peer)];
-			this.peers.clear();
-			await Promise.all(peers.map((peer) => peer.dispose()));
-		}, "client-connection: Peer scopes");
-		this.allowsRemoteAuthorities = trustedHosts.some(isRemoteAuthority);
-	}
-	/** Generic channel registry scoped to the Context reading this service. */
-	get rpc() {
-		const owner = this.ctx;
-		return {
-			handle: (channel, handler) => this.register(owner, channel, handler),
-			intercept: (channel, matches, handler) => this.registerInterceptor(owner, channel, matches, handler)
-		};
-	}
-	/** Exact Fetch-route registry scoped to the Context reading this service. */
-	get fetch() {
-		const owner = this.ctx;
-		return { register: (route) => this.registerFetchRoute(owner, route) };
-	}
-	/** Apply the Host/Origin fence and require an authenticated live Peer. */
-	requestRejection(request) {
-		const admission = this.admit(request);
-		return "rejection" in admission ? admission.rejection : void 0;
-	}
-	/** Browser requests share an owner Peer; API HTTP does not depend on an attached socket. */
-	admit(request) {
-		if (!this.isTrusted(request)) return { rejection: 403 };
-		if (this.disposed) return { rejection: 401 };
-		const secure = this.owner.get("webServer")?.protocol === "https:";
-		if (this.browserAuth.isAuthenticated(request, secure)) return { peer: this.browserPeer };
-		const id = this.browserAuth.authenticateApi(request, secure);
-		const record = id === void 0 ? void 0 : this.peers.get(id);
-		return record === void 0 ? { rejection: 401 } : { peer: record.peer };
-	}
-	/** Create one in-process Peer owned by the Context that read this service. */
-	createPeer(options) {
-		return new Peer(this.ctx, options);
-	}
-	/** Claim API socket ownership synchronously; callers release on termination or failed upgrade. */
-	admitConnection(request) {
-		const admission = this.admit(request);
-		if ("rejection" in admission) return admission;
-		const record = this.peers.get(admission.peer.id);
-		if (record === void 0) return {
-			...admission,
-			release: () => Promise.resolve()
-		};
-		if (record.ownsSocket) return { rejection: 409 };
-		record.ownsSocket = true;
-		let released;
-		return {
-			peer: record.peer,
-			release: () => {
-				if (released !== void 0) return released;
-				this.peers.delete(record.peer.id);
-				released = record.peer.dispose();
-				return released;
-			}
-		};
-	}
-	isTrusted(request) {
-		const carrier = this.owner.get("webServer");
-		return isTrustedApiRequest(request, this.trustedHosts, carrier?.host, carrier?.protocol ?? "http:");
-	}
-	publishPeer(interactions) {
-		const peer = new Peer(this.owner, {
-			principal: { kind: "owner" },
-			interactions
-		});
-		this.peers.set(peer.id, {
-			peer,
-			ownsSocket: false
-		});
-		return peer.id;
+			await Promise.all(Array.from(this.logins.keys(), (key) => this.disconnect(key)));
+		}, "authentication-token: browser Peers");
 	}
 	/**
-	* Authenticate and publish a credential before sending the connect redirect.
-	* @param request - launch-token request on /connect.
-	* @param response - response owned to completion.
+	* Register existing live Peers when the directory mounts and follow their identified devices.
+	* @param scope - optional Hub activation receiving the current set of admitted logins.
+	* @param identified - records the directory's identified device against its Token credential.
 	*/
-	authorizeConnect(request, response) {
-		if (!this.isTrusted(request) || this.disposed) {
-			response.writeHead(this.disposed ? 401 : 403);
-			response.end(this.disposed ? "unauthorized" : "forbidden");
+	attachHub(scope, identified) {
+		const hub = this.ctx.reflect.trace(scope.deviceHub);
+		for (const login of this.logins.values()) if (!login.peer.signal.aborted && !login.closing) hub.bindLogin(login.peer, login.device);
+		const remember = (login, deviceId) => {
+			login.device = {
+				...login.device,
+				lastKnownDeviceId: deviceId
+			};
+			identified(login.fingerprint, deviceId);
+		};
+		scope.deviceHub.observeLifecycle((event) => {
+			if (event.type === "identified") {
+				for (const login of this.logins.values()) if (login.peer.id === event.peerId) {
+					remember(login, event.deviceId);
+					break;
+				}
+			} else if (event.type === "snapshot") {
+				const devices = new Map(event.bindings.map((binding) => [binding.peerId, binding.deviceId]));
+				for (const login of this.logins.values()) {
+					const id = devices.get(login.peer.id);
+					if (id && id !== login.device.id) remember(login, id);
+				}
+			}
+		});
+	}
+	/**
+	* Select the verified login’s Peer and expose it to the directory before accepting its carrier.
+	* @param request - request that supplied the verified Cookie.
+	* @param credential - verified browser credential accepted by Token's logout ledger.
+	* @param device - directory registration from the admitted credential and request headers.
+	* @returns the Peer for this login, or undefined if the admission ended before registration.
+	*/
+	admit(request, credential, device) {
+		const unavailable = () => request.signal?.aborted || request.socket?.destroyed || credential.expiresAt <= Date.now();
+		if (unavailable() || this.ctx.fiber.uid === null || this.ctx.fiber.state === 5) return;
+		const { fingerprint, expiresAt } = credential;
+		const previous = this.logins.get(fingerprint);
+		if (previous?.closing || previous?.peer.signal.aborted) return;
+		const login = previous ?? this.create(fingerprint, device, expiresAt);
+		const current = login.device;
+		const enriched = previous ? mergeDisplay(current, device) : device;
+		let accepted = false;
+		try {
+			if (!previous || enriched !== current) {
+				this.ctx.get("deviceHub")?.bindLogin(login.peer, enriched);
+				login.device = login.device === current ? enriched : mergeDisplay(login.device, enriched);
+			}
+			if (login.closing || login.peer.signal.aborted || unavailable()) return;
+			login.expiresAt = Math.max(login.expiresAt, expiresAt);
+			if (request.socket instanceof Socket) this.hold(login, request.socket);
+			else if (request.signal) this.holdRequest(login, request.signal);
+			else if (!login.expiry && !login.carriers.size) this.scheduleExpiry(login);
+			accepted = true;
+			return login.peer;
+		} finally {
+			if (!accepted && !previous) this.release(login);
+		}
+	}
+	/**
+	* Verify Token's browser upgrade and keep its socket revocable through dispatch and protocol use.
+	* @param socket - transport passed to the WebServer upgrade listener.
+	* @param peer - admitted Peer, when the route requires one.
+	* @param verify - recheck the presented browser Cookie against Token’s logout ledger.
+	* @param next - remaining upgrade listeners and protocol handler.
+	*/
+	async upgrade(socket, peer, verify, next) {
+		const login = peer && this.owned.get(peer);
+		if (!login) {
+			await next();
 			return;
 		}
-		this.browserAuth.authorizeConnect(request, response, this.owner.get("webServer")?.protocol === "https:", (interactions) => this.publishPeer(interactions));
+		if (login.peer.signal.aborted || login.closing || socket.destroyed || verify()?.fingerprint !== login.fingerprint) {
+			socket.destroy();
+			return;
+		}
+		const closed = Promise.withResolvers();
+		const upgrade = {
+			closed: closed.promise,
+			dispatching: true
+		};
+		login.upgrades.set(socket, upgrade);
+		socket.once("close", () => {
+			login.upgrades.delete(socket);
+			closed.resolve(void 0);
+			this.release(login);
+		});
+		try {
+			await next();
+		} finally {
+			upgrade.dispatching = false;
+		}
 	}
 	/**
-	* Authenticate an index request; native TLS listeners mint Secure cookies.
+	* Keep an expired or revoked login manageable while its Peer still needs shutdown.
+	* @param fingerprint - verified Token login key.
+	* @returns whether this Token instance still owns the Peer.
 	*/
-	authorizeIndex(request, response) {
-		return this.browserAuth.authorizeIndex(request, response, this.ctx.get("webServer")?.protocol === "https:");
-	}
-	/** Add this process's launch token to the clean application URL. */
-	authenticatedUrl(baseUrl) {
-		return this.browserAuth.authenticatedUrl(baseUrl);
+	hasPeer(fingerprint) {
+		return this.logins.has(fingerprint);
 	}
 	/**
-	* Compose one shared-channel Fetch handler from exact routes and its interceptor.
-	* @param channel - shared channel mounted by Connection.
-	* @returns Fetch handler that selects one owner or returns 404.
+	* Release a revoked login and confirm its accepted connections have closed.
+	* @param fingerprint - login whose revoked Cookie is already ineligible for admission.
+	* @returns after the Peer and each upgraded transport close. Failed shutdown can be retried.
 	*/
-	createSharedFetchHandler(channel) {
-		return {
-			requestBodyMode: ({ method, url }) => {
-				const route = this.fetchRoutes.get(url.pathname);
-				return route?.methods.has(method) === true ? route.requestBody : "buffered";
-			},
-			fetch: (request, peer) => {
-				const pathname = new URL(request.url).pathname;
-				const route = this.fetchRoutes.get(pathname);
-				if (route?.methods.has(request.method) === true) {
-					if (peer.principal.kind !== "owner") return Promise.resolve(new Response("forbidden", { status: 403 }));
-					return route.fetch(request);
-				}
-				const endpoint = endpointFromPath(channel, pathname);
-				const interceptor = this.interceptors.get(channel);
-				if (endpoint === void 0 || interceptor === void 0 || !interceptor.matches(endpoint)) return Promise.resolve(new Response("not found", { status: 404 }));
-				return interceptor.fetchHandler.fetch(request, peer);
-			}
-		};
+	async disconnect(fingerprint) {
+		const login = this.logins.get(fingerprint);
+		if (!login) return;
+		login.closing ??= Promise.resolve().then(() => this.close(login)).then(() => {
+			this.logins.delete(fingerprint);
+		}).finally(() => {
+			delete login.closing;
+		});
+		for (const [socket, upgrade] of login.upgrades) if (upgrade.dispatching) socket.destroy();
+		await login.closing;
 	}
-	registerFetchRoute(owner, route) {
-		assertFetchRoute(route);
-		const registered = {
-			methods: new Set(route.methods),
-			requestBody: route.requestBody,
-			fetch: route.fetch
+	create(fingerprint, device, expiresAt) {
+		const peer = this.ctx.connection.createPeer({ principal: { kind: "owner" } });
+		const login = {
+			peer,
+			fingerprint,
+			device,
+			expiresAt,
+			carriers: /* @__PURE__ */ new Map(),
+			requests: /* @__PURE__ */ new Set(),
+			upgrades: /* @__PURE__ */ new Map()
 		};
-		return owner.effect(() => {
-			if (this.fetchRoutes.has(route.path)) throw new Error(`connection: exact Fetch route ${JSON.stringify(route.path)} is already registered`);
-			this.fetchRoutes.set(route.path, registered);
-			return () => {
-				this.fetchRoutes.delete(route.path);
-			};
-		}, `client-connection: ${route.path} Fetch route`);
+		this.logins.set(fingerprint, login);
+		this.owned.set(peer, login);
+		peer.signal.addEventListener("abort", () => {
+			clearTimeout(login.expiry);
+			for (const [socket, close] of login.carriers) socket.off("close", close);
+			login.carriers.clear();
+			login.requests.clear();
+			if (login.closing || this.logins.get(fingerprint) !== login) return;
+			if (login.upgrades.size) this.disconnect(fingerprint).catch((error) => {
+				this.ctx.logger.warn("Token browser transport shutdown failed", error);
+			});
+			else this.logins.delete(fingerprint);
+		}, { once: true });
+		return login;
 	}
-	register(owner, channel, handler) {
-		assertChannel(channel);
-		const fetchHandler = rpcFetchHandler(channel, handler);
-		const route = {
-			kind: "prefix",
-			path: channel,
-			handler: async (req, res) => {
-				const admission = this.admit(req);
-				if ("rejection" in admission) {
-					res.writeHead(admission.rejection);
-					res.end(admission.rejection === 401 ? "unauthorized" : "forbidden");
-					return;
-				}
-				await bridge(req, res, fetchHandler, admission.peer);
-			}
+	hold(login, socket) {
+		if (login.carriers.has(socket)) return;
+		clearTimeout(login.expiry);
+		delete login.expiry;
+		const close = () => {
+			login.carriers.delete(socket);
+			this.release(login);
 		};
-		return owner.effect(() => owner.webServer.register(route), `client-connection: ${channel} rpc channel`);
+		login.carriers.set(socket, close);
+		socket.once("close", close);
 	}
-	registerInterceptor(owner, channel, matches, handler) {
-		if (channel !== "/api") throw new Error(`connection: invalid shared RPC channel ${JSON.stringify(channel)}`);
-		const interceptor = {
-			matches,
-			fetchHandler: rpcFetchHandler(channel, handler)
-		};
-		return owner.effect(() => {
-			if (this.interceptors.has(channel)) throw new Error(`connection: shared RPC channel ${JSON.stringify(channel)} already has an interceptor`);
-			this.interceptors.set(channel, interceptor);
-			return () => {
-				this.interceptors.delete(channel);
-			};
-		}, `client-connection: ${channel} rpc interceptor`);
+	holdRequest(login, signal) {
+		if (login.requests.has(signal)) return;
+		login.requests.add(signal);
+		signal.addEventListener("abort", () => {
+			login.requests.delete(signal);
+			this.release(login);
+		}, {
+			once: true,
+			signal: login.peer.signal
+		});
+	}
+	scheduleExpiry(login) {
+		const remaining = login.expiresAt - Date.now();
+		if (remaining <= 0) {
+			delete login.expiry;
+			this.release(login);
+		} else login.expiry = setTimeout(() => {
+			this.scheduleExpiry(login);
+		}, Math.min(remaining, MAX_TIMER_DELAY)).unref();
+	}
+	release(login) {
+		if (login.carriers.size || login.requests.size || login.upgrades.size || login.expiry) return;
+		if (login.closing || this.logins.get(login.fingerprint) !== login) return;
+		this.logins.delete(login.fingerprint);
+		login.peer.dispose().catch((error) => {
+			this.ctx.logger.warn("Token browser Peer disposal failed", error);
+		});
+	}
+	async close(login) {
+		let force;
+		let deadline;
+		const timeout = new Promise((_, reject) => {
+			force = setTimeout(() => {
+				for (const socket of login.upgrades.keys()) socket.destroy();
+				deadline = setTimeout(() => {
+					reject(new HarnessError("Token could not confirm browser transport shutdown.", "TOKEN_LOGIN_CLOSE_FAILED"));
+				}, this.closeTimeoutMs);
+			}, this.closeTimeoutMs);
+		});
+		try {
+			const [disposed] = await Promise.race([Promise.allSettled([login.peer.dispose(), ...Array.from(login.upgrades.values(), (upgrade) => upgrade.closed)]), timeout]);
+			if (disposed.status === "rejected") throw disposed.reason;
+		} finally {
+			clearTimeout(force);
+			clearTimeout(deadline);
+		}
 	}
 };
-function rpcFetchHandler(channel, handler) {
-	return {
-		requestBodyMode: () => "buffered",
-		async fetch(request, peer) {
-			const endpoint = endpointFromPath(channel, new URL(request.url).pathname);
-			if (request.method !== "POST" || endpoint === void 0) return new Response("not found", { status: 404 });
-			if (request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !== "application/json") return new Response("content type must be application/json", { status: 415 });
-			let body;
-			try {
-				body = await request.json();
-			} catch {
-				return new Response("body is not JSON", { status: 400 });
-			}
-			const envelope = clientRequestSchema.safeParse(body);
-			if (!envelope.success) return invalidEnvelopeResponse(body, envelope.error.issues);
-			const message = envelope.data;
-			if (message.method !== endpoint) return errorResponse(message.rpcId, {
-				code: "gateway/bad-request",
-				message: `method ${JSON.stringify(message.method)} does not match endpoint ${JSON.stringify(endpoint)}`,
-				details: { issues: [] }
-			});
-			try {
-				const result = await handler(endpoint, message.payload, request.signal, peer);
-				return fullResponse(message.rpcId, result);
-			} catch (error) {
-				return new Response(`handler failure: ${String(error)}`, { status: 500 });
-			}
-		}
-	};
-}
-function invalidEnvelopeResponse(body, issues) {
-	const rawId = body?.rpcId;
-	return errorResponse(typeof rawId === "string" ? RpcId(rawId) : INVALID_REQUEST_RPC_ID, {
-		code: "gateway/bad-request",
-		message: "invalid client-request message",
-		details: { issues }
-	});
-}
-function endpointFromPath(channel, pathname) {
-	if (!pathname.startsWith(`${channel}/`)) return void 0;
-	const endpoint = pathname.slice(channel.length + 1);
-	if (endpoint.split("/").some((segment) => segment === "" || segment === "." || segment === ".." || !ENDPOINT_SEGMENT_PATTERN.test(segment))) return;
-	return endpoint;
-}
-function errorResponse(rpcId, error) {
-	return fullResponse(rpcId, {
-		ok: false,
-		error
-	});
-}
-function fullResponse(rpcId, result) {
-	if (!result.ok) {
-		const body = {
-			type: "server-response",
-			rpcId,
-			result
-		};
-		return Response.json(body);
-	}
-	const { attachments, ...success } = result;
-	const body = {
-		type: "server-response",
-		rpcId,
-		result: success
-	};
-	if (attachments === void 0 || attachments.length === 0) return Response.json(body);
-	const parts = new FormData();
-	const attachmentMetadata = attachments.map((attachment, index) => {
-		const part = `bytes-${index}`;
-		parts.set(part, new Blob([new Uint8Array(attachment.bytes)]));
-		return {
-			path: [...attachment.path],
-			codec: "bytes",
-			part
-		};
-	});
-	parts.set("metadata", JSON.stringify({
-		...body,
-		attachments: attachmentMetadata
-	}));
-	return new Response(parts);
-}
-function assertChannel(channel) {
-	if (!CHANNEL_PATTERN.test(channel) || channel === "/api") throw new Error(`connection: invalid or reserved RPC channel ${JSON.stringify(channel)}`);
-}
-function assertFetchRoute(route) {
-	if (endpointFromPath("/api", route.path) === void 0) throw new Error(`connection: invalid exact Fetch route ${JSON.stringify(route.path)}`);
-	if (route.methods.length === 0) throw new Error(`connection: exact Fetch route ${JSON.stringify(route.path)} declares no methods`);
-	if (new Set(route.methods).size !== route.methods.length) throw new Error(`connection: exact Fetch route ${JSON.stringify(route.path)} repeats a method`);
-}
 //#endregion
-//#region lib/types/recovery-config.js
-/** Shared validation for Host-configured and browser-local connection recovery. */
-const MAX_TIMER_MS = 2147483647;
-/** Schema shared by the Host plugin and the Client's recovery input parser. */
-const ConnectionRecoveryConfigSchema = z.object({
-	backoffBaseMs: z.natural().min(1).max(MAX_TIMER_MS).default(500),
-	backoffFactor: z.number().min(1).max(Number.MAX_VALUE).default(2),
-	backoffMaxMs: z.natural().min(1).max(MAX_TIMER_MS).default(1e4),
-	generationReadyWarnMs: z.natural().min(1).max(MAX_TIMER_MS).default(3e3),
-	generationReadyTimeoutMs: z.natural().min(1).max(MAX_TIMER_MS).default(15e3)
+//#region lib/types/login-store.js
+/** Token's durable browser credential bindings and committed revocations. */
+const fingerprintSchema = z$1.hash("sha256", { enc: "base64url" });
+const binding = z$1.object({
+	deviceId: z$1.uuid(),
+	expiresAt: z$1.int().positive()
+});
+const journal = z$1.object({
+	version: z$1.literal(1),
+	maxLifetimeMs: z$1.int().nonnegative(),
+	credentials: z$1.record(fingerprintSchema, binding.extend({
+		directory: z$1.string(),
+		revoked: z$1.boolean()
+	}))
 });
 /**
-* Validate recovery input and supply every timing default before starting work.
-* @param config - Host configuration, page bootstrap data, or direct loop options.
-* @returns validated, complete recovery timing.
+* Open the browser signer's credential decisions and synchronize revocations with other Token instances.
+* @param ctx - owner of the signing credential store.
+* @param realm - non-secret digest identifying the signing key.
+* @param directory - local listener's management scope.
+* @param onRestricted - close transports restricted by another writer.
+* @returns synchronous admission data and serialized durable writes.
+* @throws HarnessError when the persisted journal is malformed or its version is unsupported.
 */
-function resolveConnectionConfig(config = {}) {
-	const resolved = ConnectionRecoveryConfigSchema(config);
-	if (!Number.isFinite(resolved.backoffFactor)) throw new RangeError("connection recovery backoffFactor must be finite");
-	return resolved;
+async function openLoginStore(ctx, realm, directory, onRestricted) {
+	const key = credentialKey("host-authentication-token", "device-credentials-" + createHash("sha256").update(realm).digest("hex"));
+	let rows = decode(void 0);
+	let trusted = true;
+	let closed = false;
+	let recovery;
+	let tail = Promise.resolve();
+	function decode(record) {
+		if (!record) return {
+			version: 1,
+			maxLifetimeMs: 0,
+			credentials: {}
+		};
+		const parsed = record.kind === "grant" && journal.safeParse(record.payload);
+		if (!parsed || !parsed.success) throw new HarnessError(`Token device credential record ${key} has an unsupported format. Restore a compatible record before reloading Token.`, "TOKEN_LOGIN_INVALID_RECORD");
+		return parsed.data;
+	}
+	function run(action) {
+		const result = tail.then(action);
+		tail = result.then(() => {}, () => {});
+		return result;
+	}
+	function available() {
+		if (closed) return false;
+		if (!trusted) reopen().catch(() => {});
+		return trusted;
+	}
+	function confirmed() {
+		if (!available()) throw new HarnessError("Browser logout decisions are unavailable.", "TOKEN_LOGIN_UNAVAILABLE");
+		return rows;
+	}
+	function invalidate(error) {
+		if (trusted) ctx.logger.warn("Token could not refresh browser logout decisions", error);
+		trusted = false;
+	}
+	function accept(latest, local = []) {
+		if (closed) return;
+		const before = rows;
+		rows = latest;
+		trusted = true;
+		for (const [fingerprint, row] of Object.entries(latest.credentials)) if (row.revoked && !before.credentials[fingerprint]?.revoked && !local.includes(fingerprint)) onRestricted(fingerprint).catch((error) => {
+			ctx.logger.warn("Token could not close a revoked browser transport", error);
+		});
+	}
+	async function refresh() {
+		try {
+			accept(decode(await ctx.credentials.modifyRecord(key, () => Promise.resolve(void 0))));
+		} catch (error) {
+			invalidate(error);
+			throw error;
+		}
+	}
+	function reopen() {
+		if (closed) return Promise.reject(new HarnessError("Browser logout store is closed.", "TOKEN_LOGIN_UNAVAILABLE"));
+		return recovery ??= run(refresh).finally(() => {
+			recovery = void 0;
+		});
+	}
+	const release = ctx.on("credentials/record-updated", (changed) => {
+		if (changed !== key) return;
+		run(async () => {
+			try {
+				accept(decode(await ctx.credentials.readRecord(key)));
+			} catch (error) {
+				invalidate(error);
+			}
+		});
+	});
+	async function close() {
+		closed = true;
+		release();
+		await tail;
+	}
+	try {
+		await reopen();
+	} catch (cause) {
+		if (cause instanceof HarnessError && cause.code === "TOKEN_LOGIN_INVALID_RECORD") {
+			await close();
+			throw cause;
+		}
+	}
+	function write(mutate, verify) {
+		return run(async () => {
+			confirmed();
+			let restricted;
+			try {
+				const saved = await ctx.credentials.modifyRecord(key, (current) => {
+					const latest = decode(current);
+					const now = Date.now();
+					for (const [fingerprint, row] of Object.entries(latest.credentials)) if (row.expiresAt <= now) Reflect.deleteProperty(latest.credentials, fingerprint);
+					restricted = mutate(latest);
+					return Promise.resolve({
+						kind: "grant",
+						payload: latest
+					});
+				});
+				const latest = decode(saved);
+				if (!saved || !restricted || !verify(latest, restricted)) throw new HarnessError("Token credential write was not confirmed.", "TOKEN_LOGIN_WRITE_FAILED");
+				accept(latest, restricted);
+				return restricted;
+			} catch (error) {
+				await refresh().catch(() => {});
+				throw error;
+			}
+		});
+	}
+	return {
+		available,
+		get: (fingerprint) => confirmed().credentials[fingerprint],
+		*entries() {
+			for (const [fingerprint, row] of Object.entries(confirmed().credentials)) if (row.directory === directory()) yield [fingerprint, row];
+		},
+		async ensureLifetime(milliseconds) {
+			if (confirmed().maxLifetimeMs >= milliseconds) return;
+			await write((latest) => {
+				latest.maxLifetimeMs = Math.max(latest.maxLifetimeMs, milliseconds);
+				return [];
+			}, (latest) => latest.maxLifetimeMs >= milliseconds);
+		},
+		async bind(fingerprint, binding) {
+			const scope = directory();
+			await write((latest) => {
+				const prior = latest.credentials[fingerprint];
+				if (!prior?.revoked) {
+					const expiresAt = Math.max(binding.expiresAt, prior?.expiresAt ?? 0);
+					latest.credentials[fingerprint] = {
+						...binding,
+						expiresAt,
+						directory: scope,
+						revoked: false
+					};
+				}
+				return [];
+			}, (latest) => {
+				const row = latest.credentials[fingerprint];
+				return !!row && (row.revoked || row.deviceId === binding.deviceId && row.expiresAt >= binding.expiresAt);
+			});
+		},
+		revokeDevice(deviceId, observed) {
+			const scope = directory();
+			return write((latest) => {
+				for (const [fingerprint, binding] of observed) {
+					if (binding.deviceId !== deviceId || latest.credentials[fingerprint]?.revoked) continue;
+					latest.credentials[fingerprint] = {
+						...binding,
+						directory: scope,
+						revoked: false
+					};
+				}
+				const restricted = [];
+				for (const [fingerprint, row] of Object.entries(latest.credentials)) {
+					if (row.directory !== scope || row.deviceId !== deviceId) continue;
+					if (!row.revoked) {
+						row.revoked = true;
+						row.expiresAt = Math.max(row.expiresAt, Date.now() + latest.maxLifetimeMs);
+					}
+					restricted.push(fingerprint);
+				}
+				return restricted;
+			}, (latest, restricted) => restricted.every((fingerprint) => latest.credentials[fingerprint]?.revoked));
+		},
+		reopen,
+		close
+	};
 }
 //#endregion
 //#region lib/types/index.js
-/** Stable Cordis plugin name. */
-const name = "client-connection";
-/** Headroom for RPC JSON fields around aggregate base64 image payloads. */
-const REQUEST_ENVELOPE_HEADROOM_BYTES = 1024 * 1024;
-function assertImageBodyCapacity(ctx, maxRequestBodyBytes) {
-	const attachments = ctx.get("attachments");
-	if (attachments === void 0) return;
-	const requiredImageBodyBytes = Math.ceil(attachments.imageLimits.maxMessageImageBytes * 4 / 3) + REQUEST_ENVELOPE_HEADROOM_BYTES;
-	if (maxRequestBodyBytes < requiredImageBodyBytes) throw new Error(`client-connection maxRequestBodyBytes (${String(maxRequestBodyBytes)}) must be at least ${String(requiredImageBodyBytes)} for the configured aggregate image limit`);
-}
-/** Services required before providing Connection. */
-const inject = ["credentials"];
+/** Default token authentication, HTTP exchanges, and entry URL contribution. */
+/** Stable plugin name. */
+const name = "host-authentication-token";
+/** Services owning request admission and the persistent signing key. */
+const inject = [
+	"connection",
+	"connection.authentication",
+	"credentials"
+];
+/** Validate Cookie lifetime, logout policy and transport deadlines. */
 const Config = z.object({
-	recovery: ConnectionRecoveryConfigSchema.default({}),
-	trustedHosts: z.array(String).default([]),
 	cookieMaxAgeDays: z.natural().min(1).default(30),
-	maxRequestBodyBytes: z.natural().min(1).default(DEFAULT_MAX_REQUEST_BODY_BYTES)
+	browserLogout: z.union(["none", "revoke"]).default("revoke"),
+	logoutRealm: z.string().min(1),
+	logoutCloseTimeoutMs: z.natural().min(1).max(2147483647).default(3e3)
 });
 /**
-* Provides carrier-neutral RPC and Fetch registries. When `webServer` is
-* present, the plugin also mounts the `/api` browser transport with Host/Origin
-* checks and persistent browser authentication.
-* @param ctx - Host plugin context.
-* @param config - resolved plugin config (schema defaults applied).
+* Register the token provider and its optional Web transport integration.
+* @param ctx - plugin scope owning browser and API Peers and registrations.
+* @param config - validated browser and API cookie lifetime.
 */
 async function apply(ctx, config) {
-	const recovery = resolveConnectionConfig(config?.recovery);
-	const trustedHosts = config?.trustedHosts ?? [];
-	const cookieMaxAgeDays = config?.cookieMaxAgeDays ?? 30;
-	const maxRequestBodyBytes = config?.maxRequestBodyBytes ?? 314572800;
-	for (const entry of trustedHosts) assertTrustedAuthority(entry);
-	assertImageBodyCapacity(ctx, maxRequestBodyBytes);
-	const connection = new HostConnectionService(ctx, trustedHosts, await BrowserAuth.create(ctx.root, ctx.credentials, cookieMaxAgeDays));
-	ctx.inject(["webServer"], (webCtx) => {
-		assertImageBodyCapacity(webCtx, maxRequestBodyBytes);
-		webCtx.on("webserver/index-inject", (table) => {
-			table.push({
-				kind: "global",
-				name: "__DSH_CONNECTION_RECOVERY__",
-				value: recovery
-			});
-		});
-		const fetchHandler = connection.createSharedFetchHandler(API_PATH);
-		const route = {
-			kind: "prefix",
-			path: API_PATH,
-			handler: async (req, res) => {
-				const admission = connection.admit(req);
-				if ("rejection" in admission) {
-					res.writeHead(admission.rejection);
-					res.end(admission.rejection === 401 ? "unauthorized" : "forbidden");
-					return;
-				}
-				await webCtx.waterfall("connection/request", req, res, () => bridge(req, res, fetchHandler, admission.peer, maxRequestBodyBytes));
+	const resolved = Config(config);
+	const auth = await BrowserAuth.create(ctx[Context.root], ctx.credentials, resolved.cookieMaxAgeDays);
+	const apiPeers = /* @__PURE__ */ new Map();
+	const peers = new TokenLoginPeers(ctx, resolved.logoutCloseTimeoutMs);
+	const directory = () => {
+		const web = ctx.get("webServer");
+		return resolved.logoutRealm ?? (web?.port === void 0 ? "local" : web.protocol + String(web.port));
+	};
+	const onLogoutFailed = (failure) => {
+		ctx.logger.warn("Browser logout failed", failure);
+	};
+	const ledger = await auth.manageLogins(async (realm) => {
+		const disconnect = (fingerprint) => peers.disconnect(fingerprint);
+		return new TokenLogins(await openLoginStore(ctx, realm, directory, disconnect), {
+			hasPeer: (fingerprint) => peers.hasPeer(fingerprint),
+			disconnect,
+			onBinding: (deviceId) => ctx.get("deviceHub")?.notifyDeviceCredentialsChanged(name, deviceId),
+			onDiagnostic: (code) => {
+				ctx.logger.warn("Browser login storage unavailable", code);
+			},
+			onCloseError: (cause) => {
+				ctx.logger.warn("Token could not close a revoked browser transport", cause);
 			}
-		};
-		webCtx.effect(() => webCtx.webServer.register(route), "client-connection: /api route");
+		});
+	});
+	ctx.effect(() => () => ledger.close(), "authentication-token: browser logins");
+	ctx.inject(["deviceHub"], (scope) => {
+		peers.attachHub(scope, (fingerprint, deviceId) => {
+			ledger.identifyDevice(fingerprint, deviceId);
+		});
+		scope.deviceHub.registerLogoutProvider(name, {
+			mode: resolved.browserLogout,
+			ownsDevice: (deviceId) => ledger.ownsDevice(deviceId),
+			revokeDevice: (deviceId) => ledger.revokeDevice(deviceId),
+			onLogoutFailed
+		});
+	});
+	ctx.connection.authentication.register({ authenticate(request) {
+		const secure = ctx.get("webServer")?.protocol === "https:";
+		const browser = auth.authenticateBrowser(request, secure);
+		if (browser !== void 0) return peers.admit(request, browser, browserDeviceIdentity(browser, request, secure));
+		const id = auth.authenticateApi(request, secure);
+		return id === void 0 ? void 0 : apiPeers.get(id);
+	} });
+	ctx.inject(["webServer"], (webCtx) => {
+		let active = true;
+		const sockets = /* @__PURE__ */ new Map();
+		webCtx.effect(() => async () => {
+			active = false;
+			apiPeers.clear();
+			await Promise.all([...sockets.values()].map((release) => release()));
+		}, "host-authentication-token: API sockets");
+		webCtx.on("webserver/request", async (request, response, next) => {
+			const facts = request;
+			if (facts.socket?.destroyed || response.destroyed || facts.signal?.aborted) return;
+			const url = new URL(request.url ?? "/", "http://dsh.invalid");
+			if (url.pathname !== "/" || !url.searchParams.has("token")) {
+				await next();
+				return;
+			}
+			const secure = webCtx.webServer.protocol === "https:";
+			await auth.authorizeIndex(request, response, secure);
+		});
 		webCtx.effect(() => webCtx.webServer.register({
 			kind: "exact",
 			path: CONNECT_PATH,
-			handler: (req, res) => {
-				connection.authorizeConnect(req, res);
+			auth: "anonymous",
+			handler(request, response) {
+				const facts = request;
+				if (facts.socket?.destroyed || response.destroyed || facts.signal?.aborted) return;
+				if (!active) {
+					response.writeHead(401);
+					response.end("unauthorized");
+					return;
+				}
+				auth.authorizeConnect(request, response, webCtx.webServer.protocol === "https:", (interactions) => {
+					const apiPeer = webCtx.connection.createPeer({
+						principal: { kind: "owner" },
+						interactions
+					});
+					apiPeers.set(apiPeer.id, apiPeer);
+					apiPeer.ctx.effect(() => () => {
+						apiPeers.delete(apiPeer.id);
+					}, "authentication-token: API credential");
+					return apiPeer.id;
+				});
 			}
-		}), "client-connection: /connect route");
+		}), "host-authentication-token: API connect");
+		webCtx.on("webserver/upgrade", (request, socket, _head, peer, next) => peers.upgrade(socket, peer, () => auth.authenticateBrowser(request, webCtx.webServer.protocol === "https:"), next));
+		webCtx.on("webserver/upgrade", async (request, socket, _head, admittedPeer, next) => {
+			if (admittedPeer === void 0) {
+				await next();
+				return;
+			}
+			if (new URL(request.url ?? "/", "http://dsh.invalid").pathname !== "/api/remote.mux") {
+				await next();
+				return;
+			}
+			if (apiPeers.get(admittedPeer.id) !== admittedPeer) {
+				if (auth.authenticateApi(request, webCtx.webServer.protocol === "https:") === admittedPeer.id) {
+					socket.destroy();
+					return;
+				}
+				await next();
+				return;
+			}
+			if (!active || admittedPeer.signal.aborted) {
+				socket.destroy();
+				return;
+			}
+			if (sockets.has(admittedPeer)) {
+				socket.end([
+					"HTTP/1.1 409 Conflict",
+					"Connection: close",
+					"Content-Type: text/plain; charset=utf-8",
+					"Content-Length: 8",
+					"",
+					"conflict"
+				].join("\r\n"));
+				return;
+			}
+			const closed = Promise.withResolvers();
+			let released;
+			const release = () => {
+				if (released !== void 0) return released;
+				apiPeers.delete(admittedPeer.id);
+				socket.destroy();
+				released = Promise.all([closed.promise, admittedPeer.dispose().catch((error) => {
+					console.error("[host-authentication-token] Peer release failed:", error);
+				})]).then(() => {
+					sockets.delete(admittedPeer);
+					disposeSocket();
+				});
+				return released;
+			};
+			const failed = () => {
+				release();
+			};
+			const finish = () => {
+				socket.removeListener("error", failed);
+				socket.removeListener("close", finish);
+				closed.resolve(void 0);
+				release();
+			};
+			sockets.set(admittedPeer, release);
+			const disposeSocket = webCtx.effect(() => release, "host-authentication-token: owned API socket");
+			admittedPeer.ctx.effect(() => {
+				socket.on("error", failed);
+				socket.once("close", finish);
+				return async () => {
+					apiPeers.delete(admittedPeer.id);
+					socket.destroy();
+					await closed.promise;
+				};
+			}, "host-authentication-token: API socket");
+			if (socket.closed) finish();
+			if (socket.destroyed) {
+				await release();
+				return;
+			}
+			try {
+				await next();
+			} catch (error) {
+				await release();
+				throw error;
+			}
+		});
 	});
-	ctx.inject(["attachments"], (attachmentCtx) => {
-		assertImageBodyCapacity(attachmentCtx, maxRequestBodyBytes);
+	ctx.on("webserver/entry-url", (baseUrl, entries) => {
+		entries.push({
+			label: "dsh web",
+			url: auth.authenticatedUrl(baseUrl),
+			open: true
+		});
 	});
 }
 //#endregion
-export { API_PATH, CONNECT_PATH, Config, HostConnectionService, Peer, RpcId, apply, clientRequestSchema, inject, name, rpcErrorSchema, rpcIdSchema, rpcMessageSchema, rpcResultSchema, serverResponseSchema, transportError };
+export { Config, apply, inject, name };

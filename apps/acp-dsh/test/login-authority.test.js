@@ -39,7 +39,7 @@ function fixture(t) {
   }
   const ctx = {
     logger: { info() {}, warn() {} },
-    agents: { list: () => [], get: () => ({ status: 'idle', ctx: { tools: { register: () => () => {} } }, session: { header: {} } }) },
+    agents: { list: () => [], get: () => ({ status: 'idle', ctx: { tools: { include: () => () => {} } }, session: { header: {} } }) },
     llm: { registerAdapter: () => () => {}, listProviders: () => [], listModels: () => new Promise(() => {}) },
     on() {}, get() {}, provide(name, value) { if (name === SERVICE) service = value },
     effect(setup) { cleanups.push(setup()) }, emit(name, value) { events.push(name); bus.emit(name, value) },

@@ -8,7 +8,7 @@ import test from 'node:test'
 import {
   createAssistantMessage, createToolResultMessage, markAgentLoopRequest,
 } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { SYNTHETIC_KIND } from '../src/host/names.js'
 import { TOOL_NAME } from '../src/host/tool.js'
@@ -33,7 +33,7 @@ async function until(check, what) {
 function host(t) {
   const dir = mkdtempSync(join(tmpdir(), 'acp-dsh-1293-'))
   const trace = join(dir, 'trace.ndjson')
-  const session = Session.create('bridge-step-start', undefined, {
+  const session = createSession('bridge-step-start', undefined, {
     version: 4, id: 'bridge-step-start', createdAt: 0, isSeeded: false, cwd: dir,
   })
   session.append('turn/start', { turn: 1 })
@@ -52,7 +52,8 @@ function host(t) {
     model: { current: () => ({ provider: 'acp-fake', model: 'default' }) },
     options: { provider: 'acp-fake' },
     status: 'idle',
-    ctx: { tools: { register: def => {
+    ctx: { tools: { include: registry => {
+      const [def] = registry.getAll()
       toolsMap.set(def.name, def)
       return () => toolsMap.delete(def.name)
     } } },
@@ -65,8 +66,8 @@ function host(t) {
     agents: { get: id => id === session.id ? agent : undefined, list: () => [agent] },
     get: name => {
       if (name === 'tools') return {
-        definitions: () => TOOLS,
-        executable: name => TOOLS.find(tool => tool.name === name),
+        getAll: () => TOOLS,
+        get: name => TOOLS.find(tool => tool.name === name),
         execute: async ({ calls }) => {
           executing = true
           await execution.promise

@@ -19,7 +19,7 @@ const TIMEOUT_MS = 20_000
 export const FIXED_CALLBACK_PORT = 38517
 export const CIMD_CLIENT_ID = process.env.AUTOMAGIK_OAUTH_CLIENT_METADATA_URL?.trim() || undefined
 
-const timed = (request = fetch) => (url, init) => request(url, { ...init, signal: init?.signal ?? AbortSignal.timeout(TIMEOUT_MS) })
+const timed = (request = fetch) => (url, init) => request(url, { ...init, redirect: 'error', signal: init?.signal ?? AbortSignal.timeout(TIMEOUT_MS) })
 
 const authorizationServerMetadata = async (authorizationServerUrl, send) => {
   try {

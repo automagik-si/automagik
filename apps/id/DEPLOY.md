@@ -219,6 +219,95 @@ sign in. A fresh signed Google Workspace domain can accompany such a sign-in whi
 Google verifies the person's membership. Other new users need an invitation.
 Keep real domain configuration private and supply it at runtime.
 
+## Per-origin Omni Connect resources
+
+Omni Connect grants `alex-cli` short-lived (300-second) `EdDSA` `at+jwt` access
+tokens carrying `omni:connect`, `omni:instances:read`, `omni:messages:send` and
+`omni:webhooks:write`, audience-bound to one exact canonical HTTPS Omni origin.
+Register each Omni origin at runtime from `apps/id` using `wrangler.local.toml`
+(use `--local` for local D1 and `--remote` for the approved deployment):
+
+```sh
+bun scripts/omni-resource.ts --local add https://omni.example.com
+bun scripts/omni-resource.ts --local list
+bun scripts/omni-resource.ts --local disable https://omni.example.com
+bun scripts/omni-resource.ts --local unlink https://omni.example.com alex-cli
+```
+
+`add` validates a canonical lowercase HTTPS origin with a dotted DNS hostname
+(refusing paths, queries, fragments, default `:443`, userinfo, IP literals,
+loopback/reserved hosts and collisions with ID or managed resources), upserts
+the `op:omni:<origin>` row without modifying any `seed:*` resource, and links
+`alex-cli` (pass `--client alex-cli` explicitly if desired). Re-running
+`scripts/seed-clients.ts` preserves all `op:omni:*` resources and links.
+
+Omni Connect pairing is supported on the canonical issuer
+`https://id.automagik.si/api/auth`: `apps/id` fixes the passkey claim URI at
+`https://id.automagik.si/sign_in_method` per RFC 0032, which matches Omni's
+`<issuer-origin>/sign_in_method` check only on the canonical issuer.
+
+In `scripts/omni-resource.ts`, `--id-origin <origin>` and shell
+`BETTER_AUTH_URL` are hostname-collision checks only — they prevent registering
+a staging or preview issuer host under `automagik.si` as an Omni resource, and
+do not enable Omni Connect pairing on a non-canonical issuer.
+`scripts/configure.ts` maps `ID_WORKER_ORIGIN` (which must be `automagik.si` or
+a subdomain of it) to `BETTER_AUTH_URL` inside `wrangler.local.toml`, whereas
+`scripts/omni-resource.ts` validates inputs before launching Wrangler by reading
+`--id-origin` (or shell `BETTER_AUTH_URL` when `--id-origin` is omitted) while
+always reserving `https://id.automagik.si` and managed resources.
+Collision-check example only (for a staging subdomain under `automagik.si`):
+
+```sh
+# Collision-check example only (staging issuer host under automagik.si):
+bun scripts/omni-resource.ts --remote add https://omni.example.com --id-origin https://id-staging.automagik.si
+```
+
+### Initial device authorization request for Omni pairing
+
+Omni's one-time passkey-proven pairing flow starts RFC 8628 device authorization
+with **one** canonical Omni origin and the exact four `omni:*` scopes:
+
+```sh
+curl -X POST https://id.automagik.si/api/auth/device/code \
+  -H 'content-type: application/x-www-form-urlencoded' \
+  --data-urlencode 'client_id=alex-cli' \
+  --data-urlencode 'resource=https://omni.example.com' \
+  --data-urlencode 'scope=omni:connect omni:instances:read omni:messages:send omni:webhooks:write'
+```
+
+Requests carrying any `omni:*` scope require exactly one distinct registered,
+enabled, client-linked Omni resource (multiple distinct origins and explicit
+`/oauth2/userinfo` are rejected with `invalid_target`). Omit both `openid`
+(which appends `${issuer}/oauth2/userinfo` and turns `aud` into an array instead
+of the scalar `aud` Omni's verifier requires) and `offline_access` (which adds a
+fifth scope, and refreshed tokens omit passkey proof).
+
+## Omni Cloud MCP for CIMD clients
+
+The client seed (`scripts/seed-clients.ts`) also writes the Omni Cloud MCP
+resource, `https://omni.automagik.si/mcp` (row `seed:https://omni.automagik.si/mcp`,
+300-second tokens, `omni:attachments:read` and `omni:attachments:write` only).
+MCP clients reach it with a Client ID Metadata Document (README.md); no client
+is reviewed for it in `clients.json`. Each re-seed restores its name, lifetime and
+scopes and enables it again, and keeps every link a CIMD client made; a CIMD
+client stored before the resource existed gets its link on its next authorization
+request, with no fetch. It does not
+collide with the bare-origin Omni Connect resource: `scripts/omni-resource.ts`
+manages only `op:omni:*` rows, so `add https://omni.automagik.si` still works.
+
+To stop CIMD clients using it until the next seed, disable the resource; no code
+or token is issued for a disabled resource:
+
+```sh
+bun x wrangler d1 execute DB --remote --config wrangler.local.toml \
+  --command "UPDATE oauthResource SET disabled = 1 WHERE identifier = 'https://omni.automagik.si/mcp'"
+```
+
+To stop one CIMD client, set `disabled = 1` on its `oauthClient` row (its
+`clientId` is its document URL); it is never re-enabled by a later fetch. The
+Worker fetches documents with its runtime's `fetch`, which on Cloudflare reaches
+only the public internet; the CIMD host checks are the application's own limit.
+
 ## Admission keys for sign-up and recovery
 
 Except for enabled Google Workspace domains, sign-up is invite only (RFC 0032, Decided 9).
@@ -385,6 +474,16 @@ provider credentials follow their own expiry and verifier caches. Provider
 trust can be revoked at the STS. Keep assertions, tokens and private keys out
 of logs and shared records.
 
+## Language
+
+Apply `0013_user_locale.sql` with the normal D1 migration command **before** deploying the
+Worker version that reads it. It adds two nullable columns to `user`: `locale`, the
+person's choice, and `detectedLocale`, the language their browser asked for at the last
+sign-in. Existing accounts start with both empty. The earlier Worker ignores the
+columns, so the migration can go first and can stay applied after a rollback. The other
+order is an outage: Better Auth reads both columns with every account, so the new Worker
+without them answers 500 to every sign-in.
+
 ## Scheduled cleanup
 
 `wrangler.toml` carries one cron trigger (`17 * * * *`, hourly) that the deploy
@@ -424,8 +523,9 @@ issuer/audience/nonce checks in each client, and WhatsApp-disabled behavior. App
 `0002_whatsapp.sql`, `0003_admission.sql`, `0004_session_sign_in_method.sql`,
 `0005_staff_recovery.sql`, `0006_strict_oauth_grants.sql`,
 `0007_whatsapp_admission_name.sql`, `0008_user_avatar.sql`,
-`0009_device_authorization.sql` and `0010_google_enterprise_domain.sql`
-before enabling the new configuration.
+`0009_device_authorization.sql`, `0010_google_enterprise_domain.sql`,
+`0011_workload_identity.sql`, `0012_google_linked_domain.sql` and
+`0013_user_locale.sql` before enabling the new configuration.
 Sessions issued before `0004` carry no sign-in method, so they can never add or delete a passkey;
 a new passkey sign-in can. Existing phone-account
 fields remain intact; the service does not migrate or link identities automatically. Never

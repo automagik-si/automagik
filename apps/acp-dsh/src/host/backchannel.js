@@ -14,7 +14,8 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { createAssistantMessage, createDeveloperMessage, createToolResultMessage, HarnessError } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { TOOL_ABORTED_BEFORE_DISPATCH } from '@deepseek-ai/dsh-tools'
 import { HISTORY_TOOL_NAME, SYNTHETIC_KIND } from './names.js'
 import { bridgeImages, nestedPlaceholder, readMsOf, readStoredImage, refMediaType } from './bridge-image.js'
@@ -289,15 +290,11 @@ export function presetOf(ctx, session) {
  */
 export function offeredTools(ctx, agent, { native = false, skillOnly = false, only = skillOnly ? new Set(['load_skill']) : undefined } = {}) {
   const tools = ctx?.get?.('tools')
-  if (tools?.definitions === undefined || agent === undefined) return []
+  if (tools?.getAll === undefined || agent === undefined) return []
   const level = levelOf(ctx?.get?.('approval'), agent.session, ctx?.get?.('sandboxPolicy'), ctx?.get?.('permissionPresets'))
-  return tools.definitions(agent)
+  return tools.getAll(agent)
     .filter((definition) => definition.name !== TOOL_NAME)
     .filter((definition) => only === undefined || only.has(definition.name))
-    // A conditional tool (step admission via `when`) has no call outside a model step; DSH's
-    // own tools here run outside the agent's loop, so only unconditionally executable ones are
-    // offered.
-    .filter((definition) => typeof tools.executable !== 'function' || tools.executable(definition.name, agent) !== undefined)
     .filter((definition) => level.sandbox !== 'read-only' || !READ_ONLY_DENIED_TOOLS.has(definition.name))
     .filter((definition) => native !== true || !NATIVE_TWIN_TOOLS.has(definition.name))
     .map((definition) => ({
@@ -554,6 +551,16 @@ function skillLoadName(args) {
   if (keys.length === 1 && keys[0] === 'name' && typeof args.name === 'string') return args.name
 }
 
+// Keep DSH's captured definition. The pipeline checks declares() again at
+// body entry, after every asynchronous tools/execute listener has resumed.
+function checkedStep(agent, definition, check) {
+  const step = ToolStep.capture({ getAll: () => [definition] }, agent)
+  return {
+    agent, declarations: step.declarations,
+    declares: entry => step.declares(entry) && check(),
+  }
+}
+
 function reviewedSkillLoad(ctx, record, session, id, skill, name, args) {
   if (skill === undefined || name !== 'load_skill') return
   const requested = skillLoadName(args)
@@ -575,21 +582,29 @@ function reviewedSkillLoad(ctx, record, session, id, skill, name, args) {
       try { return sameSession() && proof.current() === true && sameSession() }
       catch { return false }
     }
-    const wrapped = { ...definition, execute(loadArgs, exec) {
-      if (!open || entered || exec?.agent !== agent || exec.callId !== id || exec.name !== name ||
-          exec.parent !== undefined || exec.signal?.aborted || skillLoadName(loadArgs) !== requested || !current()) {
+    let execution
+    const remove = ctx.on?.('tools/execute', (exec, next) => {
+      if (exec.agent !== agent || exec.callId !== id || exec.parent !== undefined) return next()
+      if (execution || exec.definition !== definition || exec.name !== name ||
+          skillLoadName(exec.arguments) !== requested || exec.signal.aborted) {
         refused = true
         throw Object.assign(new Error('The skill changed before it loaded.'), { code: 'SKILL_PROOF_CHANGED' })
       }
-      entered = true
-      return definition.execute(loadArgs, exec)
-    } }
+      execution = exec
+      return next()
+    })
     return {
-      toolSet: {
-        view: scope => open && scope === agent ? new Map([[name, wrapped]]) : new Map(),
-        dispose: () => { open = false },
-      },
-      get refused() { return refused },
+      toolStep: checkedStep(agent, definition, () => {
+        if (!open || refused || !current() || execution?.signal.aborted ||
+            (execution && skillLoadName(execution.arguments) !== requested)) {
+          refused = true
+          return false
+        }
+        entered = true
+        return true
+      }),
+      dispose() { open = false; remove?.() },
+      get refused() { return refused || !current() },
       accepts(part) {
         const { botId, hash } = part.automagikSkill
         return entered && !refused && botId === proof.botId && hash === proof.hash && part.text === proof.text && current()
@@ -1845,7 +1860,8 @@ export class Backchannel {
     let unwatchPre
     let unwatchPrepare
     let unwatchPost
-    let toolSet
+    let toolStep
+    const approvedDefinition = requestScoped ? tools.get?.(name, record.agent) : undefined
     let timer
     let timedOut = false
     let levelChanged = false
@@ -2040,25 +2056,12 @@ export class Backchannel {
         return await settle([{ type: 'text', text: `Auto review cannot finish ${name}: the permission level changed.` }], true, { name: 'AutoReviewUnavailableError', code: 'AUTO_REVIEW_LEVEL_CHANGED' })
       }
       if (skillExemption !== undefined) {
-        toolSet = skillExemption.toolSet
-      } else if (bridgeApproved) {
-        // The registry resolves the tool again after the execute waterfall. Wrap only
-        // this call's existing executable so a later listener can wait safely.
-        const agent = record.agent
-        toolSet = {
-          dispose() { toolSet = undefined },
-          view(scope) {
-            const tool = scope === agent && toolSet !== undefined ? tools.executable(name, agent) : undefined
-            if (tool === undefined) return new Map()
-            return new Map([[name, {
-              ...tool,
-              execute(args, exec) {
-                requireCurrentBridgeApproval()
-                return tool.execute(args, exec)
-              },
-            }]])
-          },
-        }
+        toolStep = skillExemption.toolStep
+      } else if (bridgeApproved && approvedDefinition) {
+        toolStep = checkedStep(record.agent, approvedDefinition, () => {
+          requireCurrentBridgeApproval()
+          return true
+        })
       }
       let settled
       try {
@@ -2067,7 +2070,7 @@ export class Backchannel {
           calls: [{ id, name, arguments: raw }],
           agent: record.agent,
           signal,
-          ...(toolSet !== undefined && { toolSet }),
+          ...(toolStep !== undefined && { toolStep }),
         })
       } catch (cause) {
         if (ended()) return await revoked()
@@ -2122,7 +2125,7 @@ export class Backchannel {
       unwatchPre?.()
       unwatchPrepare?.()
       unwatchPost?.()
-      toolSet?.dispose()
+      skillExemption?.dispose()
       // After its step ended this writes nothing: the write guard hid the block there.
       hideSynthetic()
       releaseApproval()
@@ -2209,7 +2212,7 @@ export class Backchannel {
       if (skill && !skill.available()) return skill.refuse()
       const settled = await tools.execute({
         calls: [{ id, name, arguments: raw }], agent: record.agent, signal: stopped,
-        ...(skillExemption !== undefined && { toolSet: skillExemption.toolSet }),
+        ...(skillExemption !== undefined && { toolStep: skillExemption.toolStep }),
       })
       if (ended()) return { revoked: true }
       if (own.signal.aborted) return cancelled()
@@ -2241,7 +2244,7 @@ export class Backchannel {
       note('failed')
       return error(`Error: ${thrownText(cause)}`)
     } finally {
-      skillExemption?.toolSet.dispose()
+      skillExemption?.dispose()
       leave()
     }
   }

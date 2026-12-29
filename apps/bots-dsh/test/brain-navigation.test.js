@@ -1,5 +1,6 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -15,14 +16,14 @@ const { JSDOM } = require('jsdom')
 // DSH ships React as module-loader seeds, not an npm peer. Evaluate only the
 // published seed prefix, never its application bootstrap or network operations.
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the declared native harness supplies its React seed factory')
-const seedsBuild = await build({ stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seedsBuild = await build({ stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const seedDom = new JSDOM('<!doctype html><html><body></body></html>')
 const seedContext = { window: seedDom.window, document: seedDom.window.document, navigator: seedDom.window.navigator, MutationObserver: seedDom.window.MutationObserver, fetch: async () => { throw new Error('seed bootstrap must not fetch') }, console, setTimeout, clearTimeout, performance, TextEncoder, TextDecoder }
 runInNewContext(seedsBuild.outputFiles[0].text, seedContext)
 const nativeRequire = name => seedContext.nativeSeeds[name] ?? require(name)
+runInNewContext(readFileSync(join(harness, 'node_modules/@deepseek-ai/dsh-client-ui-slots/lib/client.js'), 'utf8'), {
+  window: { __ModuleLoader__: { load: row => { seedContext.nativeSeeds[row.id + '/client'] = row.factory(nativeRequire) } } },
+})
 const React = nativeRequire('react')
 const { createRoot } = nativeRequire('react-dom/client')
 const { flushSync } = nativeRequire('react-dom')
@@ -49,7 +50,7 @@ runInNewContext(readFileSync(join(harness, 'node_modules/@deepseek-ai/dsh-client
   AbortController, AbortSignal, console, setTimeout, clearTimeout,
 })
 const workspaceBundle = readFileSync(join(harness, 'node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/client.js'), 'utf8')
-const workspaceTail = /return module\.exports;?(?=\s*\}\s*\}\);)/
+const workspaceTail = /return module\.exports;?(?=\}(?:,meta:|\}\);))/
 assert.match(workspaceBundle, workspaceTail, 'the published workspace bundle must expose its factory return')
 runInNewContext(workspaceBundle.replace(workspaceTail, 'exports.NavigationForTest = UiWorkspaceService; return module.exports;'), {
   window: { __ModuleLoader__: { load: record => { nativeWorkspace = record.factory(nativeRequire).NavigationForTest } } },
@@ -158,7 +159,7 @@ async function start(t, { advanced = false, model, delay = false, reject = false
   const nativeSlots = []
   const nativeCtx = {
     sessions: { binding: () => ({}), list }, get: name => name === 'uiWorkspace' ? navigation : undefined,
-    slots: { registerFactory: options => { nativeSlots.push(options); return () => {} }, register: () => () => {},
+    slots: { registerFactory: options => { nativeSlots.push(options); return () => {} }, register: options => { nativeSlots.push(options); return () => {} },
       inject: (_name, fn) => { const result = fn(); if (result?.next) while (!result.next().done) { /* run native slot declarations */ } return () => {} },
       entries: () => [], entriesOfSlot: () => [], subscribe: () => () => {} },
     effect: () => () => {}, inject: () => ({ dispose() {} }), plugin() {},
@@ -166,7 +167,7 @@ async function start(t, { advanced = false, model, delay = false, reject = false
     configForms: { get: () => undefined, developerTools: { enabled: source(false) } }, uiSession: { provide() {} },
   }
   nativeConversation.apply(nativeCtx, { maxConcurrentFileUploads: 3 })
-  const picker = nativeSlots.find(slot => slot.name === 'conversation.content')
+  const picker = nativeSlots.find(slot => slot.name === 'main').children['main.conversation'].inject
   const pick = async (id, { blank = true, parentId, workspaceId = 'selected', reuse = false } = {}) => {
     await act(async () => {
       destination = { id, blank, parentId, workspaceId }
@@ -175,8 +176,7 @@ async function start(t, { advanced = false, model, delay = false, reject = false
         const rows = list.getSnapshot().byId
         list.set({ ids: [...Object.keys(rows), id], byId: { ...rows, [id]: { id, blank, cwd: `/${workspaceId}`, projectionValues: { agentPreset: 'standard' } } } })
       }
-      const from = Object.values(list.getSnapshot().byId).find(row => row.retainedBy?.mainView)?.id
-      await picker.inject(from).selectWorkspace(workspaceId)
+      await picker.openWorkspace(workspaceId)
       await tick()
     })
   }

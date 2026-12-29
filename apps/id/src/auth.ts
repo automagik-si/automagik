@@ -9,12 +9,16 @@ import { passkeyAccountPlugin } from './passkeys';
 import { admitSignup, setPendingSignupName } from './gate';
 import { ADMISSION_HEADER, DEFAULT_USER_NAME } from './admission';
 import type { checkRecovery } from './gate';
-import { oauthResourceOptions } from './oauth-resources';
+import { cimdAllowedScopes, oauthResourceOptions } from './oauth-resources';
+import { cimdDiscovery, type CimdFetch } from './cimd';
 import { strictOAuthGrants } from './strict-oauth-grants';
 import { sessionSignInMethod } from './sign-in-method';
 import { DEVICE_CODE_EXPIRES_IN, DEVICE_CODE_GRANT, DEVICE_CODE_INTERVAL, DEVICE_CODE_TOKEN_RATE_LIMIT,
   deviceAuthorizationRules } from './device-authorization';
+import { omniConnectScopeRules } from './omni-connect';
+import { alexMcpScopeRules } from './alex-mcp';
 import { avatarClaimUrl } from './avatar';
+import { localeClaim, rememberDetectedLocale } from './locale';
 import { googleEnabled, googlePlugin, type GoogleCallback } from './google';
 
 function strictRedirectUri(uri: string, registered: readonly string[], defaultResult: boolean) {
@@ -60,12 +64,16 @@ export interface Env {
 export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
   authorizeRegistration?: (endpoint: GenericEndpointContext, userId: string, credentialId: string,
     ceremonyContext: string | null | undefined) => Promise<void>,
-  recovery?: Awaited<ReturnType<typeof checkRecovery>>, googleCallback?: GoogleCallback) {
+  recovery?: Awaited<ReturnType<typeof checkRecovery>>, googleCallback?: GoogleCallback,
+  /** The transport for Client ID Metadata Documents; the runtime's fetch unless a test injects one. */
+  cimdFetch?: CimdFetch) {
   if (!env.BETTER_AUTH_SECRET || env.BETTER_AUTH_SECRET.length < 32) {
     throw new Error('BETTER_AUTH_SECRET must be provisioned');
   }
   const rpID = passkeySiteName(env);
   const origin = new URL(env.BETTER_AUTH_URL).origin;
+  // MCP clients that name themselves with a metadata document URL (src/cimd.ts).
+  const cimd = cimdDiscovery({ db: env.DB, idOrigin: origin, fetch: cimdFetch });
   return betterAuth({
     appName: 'Automagik ID',
     baseURL: origin,
@@ -79,8 +87,17 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
     user: { additionalFields: {
       phoneNumber: { type: 'string', required: false, unique: true, input: false },
       phoneNumberVerified: { type: 'boolean', required: false, defaultValue: false, input: false },
+      // Written by src/locale.ts only: the person's choice, and what their browser last asked for.
+      locale: { type: 'string', required: false, input: false },
+      detectedLocale: { type: 'string', required: false, input: false },
     } },
     session: { cookieCache: { enabled: false } },
+    databaseHooks: { session: { create: { after: async (session, endpoint) => {
+      // Only a browser's own sign-in ceremony starts a session with a method. A device or
+      // server grant starts none, so nothing is detected for it.
+      if (!session.signInMethod) return;
+      ctx.waitUntil(rememberDetectedLocale(env.DB, session.userId, endpoint?.headers));
+    } } } },
     rateLimit: { enabled: true, storage: 'database', window: 60, max: 60 },
     advanced: {
       ipAddress: { ipAddressHeaders: ['cf-connecting-ip'] },
@@ -95,6 +112,10 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         authenticatorSelection: { residentKey: 'required', userVerification: 'required' },
         registration: {
           requireSession: false,
+          // A capability hint only: the browser reports whether the new passkey supports PRF.
+          // No `eval` and no salt, so no PRF output is ever derived, sent, stored or logged here.
+          // SimpleWebAuthn's own input type predates PRF; it passes extensions through as given.
+          extensions: { prf: {} } as AuthenticationExtensionsClientInputs,
           // Invite only (RFC 0032, Decided 9): the ticket is checked, and reserved, before the
           // user row is written. Every ceremony on one ticket gets the same row.
           async resolveUser({ ctx: endpoint }) {
@@ -133,14 +154,30 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         consentPage: '/consent',
         rateLimit: { token: DEVICE_CODE_TOKEN_RATE_LIMIT },
         ...oauthResourceOptions,
-        extensions: [sessionSignInMethod(env.DB)],
+        extensions: [sessionSignInMethod(env.DB), { clientDiscovery: cimd }],
+        // Dynamic registration stays off, so these bound only CIMD clients: never more than the
+        // CIMD resources' scopes, whatever a document asks for.
+        clientRegistrationDefaultScopes: cimdAllowedScopes,
+        clientRegistrationAllowedScopes: cimdAllowedScopes,
         customIdTokenClaims({ user, scopes }) {
           if (!scopes.includes('profile')) return {};
           const name = typeof user?.name === 'string' && !user.name.toLowerCase().includes('@id.invalid')
             ? user.name : undefined;
           const picture = avatarClaimUrl(user?.image, origin);
-          return { ...(name ? { name } : {}), ...(picture ? { picture } : {}) };
+          const locale = localeClaim(user);
+          return { ...(name ? { name } : {}), ...(picture ? { picture } : {}), ...(locale ? { locale } : {}) };
         },
+        // The provider resolves name and picture for UserInfo itself, but not locale. Same rule:
+        // the profile scope, or the claim asked for by name.
+        customUserInfoClaims({ user, scopes, requestedClaims }) {
+          const locale = scopes.includes('profile') || requestedClaims.includes('locale')
+            ? localeClaim(user) : undefined;
+          return locale ? { locale } : {};
+        },
+        // Replaces the provider's own list, which also bounds the claims a client may ask for by
+        // name: its claims for the scopes offered here, plus locale.
+        advertisedMetadata: { claims_supported: ['sub', 'iss', 'aud', 'exp', 'iat', 'sid', 'scope', 'azp',
+          'name', 'picture', 'given_name', 'family_name', 'locale'] },
         grantTypes: ['authorization_code', 'refresh_token', DEVICE_CODE_GRANT],
         allowDynamicClientRegistration: false,
         allowUnauthenticatedClientRegistration: false,
@@ -158,6 +195,8 @@ export function createAuth(env: Env, ctx: Pick<ExecutionContext, 'waitUntil'>,
         verificationUri: `${origin}/device`, expiresIn: DEVICE_CODE_EXPIRES_IN, interval: DEVICE_CODE_INTERVAL,
       }),
       deviceAuthorizationRules(env.DB),
+      omniConnectScopeRules(env.DB, cimd),
+      alexMcpScopeRules(env.DB, cimd),
       strictOAuthGrants(env.DB),
       ...(googleEnabled(env) ? [googlePlugin(env, origin, googleCallback)] : []),
       ...(whatsappEnabled(env) ? [whatsappPlugin(env)] : []),

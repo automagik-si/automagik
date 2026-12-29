@@ -1,8 +1,9 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // The no-model dock rendered by the React DSH ships (issue #153), not a createElement stub:
 // a stub hands `ref` to the component like any prop, while React keeps it for itself, so a
 // model route passed as `ref` only fails here (React error 290, a string ref with no owner).
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -20,10 +21,7 @@ const { JSDOM } = require('jsdom')
 // DSH ships React as module-loader seeds, not an npm peer. Evaluate only the published seed
 // prefix, never its application bootstrap or network operations.
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the declared native harness supplies its React seed factory')
-const seedsBuild = await build({ stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seedsBuild = await build({ stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const seedDom = new JSDOM('<!doctype html><html><body></body></html>')
 const seedContext = { window: seedDom.window, document: seedDom.window.document, navigator: seedDom.window.navigator, MutationObserver: seedDom.window.MutationObserver, fetch: async () => { throw new Error('seed bootstrap must not fetch') }, console, setTimeout, clearTimeout, performance, TextEncoder, TextDecoder }
 runInNewContext(seedsBuild.outputFiles[0].text, seedContext)

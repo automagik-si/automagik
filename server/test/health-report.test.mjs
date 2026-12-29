@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter, once } from 'node:events'
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { imageProfilePublisher, superviseDsh } from '../entrypoint.mjs'
 import { readProfileState, writeProfileState } from '../gate-view.mjs'
-import { healthReport } from '../healthcheck.mjs'
+import { healthReport, multiuserProbe } from '../healthcheck.mjs'
 import { ADAPTER, FOLLOW_STATUS, markSeed, packageHash, SEED_MARKER } from '../profile-state.mjs'
 import { updateStoreOf } from '../profile-update.mjs'
 import { PLUGINS } from '../plugin-payload.mjs'
@@ -321,7 +321,7 @@ test('mode on requires all four empty probe responses and leaves the off-mode re
     }
     if (Object.hasOwn(options.headers, 'origin')) {
       assert.equal(options.path, caller)
-      assert.equal(options.headers.origin, 'http://automagik-probe.invalid')
+      assert.equal(options.headers.origin, `https://127.0.0.1:${options.port}`)
       return originReply
     }
     return replies[options.path]
@@ -408,6 +408,79 @@ test('gate mode-on health distinguishes DSH mode with the real carrier and reser
   assert.equal(on.healthy, true)
   assert.deepEqual(results, [[401, undefined], [401, undefined], [404, undefined], [403, undefined]])
   assert.equal(watermarkChecks, 1)
+})
+
+test('multiuserProbe passes through DSH live webserver/authorize trust fence for each multiuser state', async t => {
+  const harnessDir = ['multiuser-dsh', 'bots-dsh']
+    .map(app => new URL(`../../apps/${app}/dev/harness/node_modules/@deepseek-ai/`, import.meta.url))
+    .find(dir => existsSync(new URL('dsh-host-webserver/lib/index.js', dir)) &&
+      existsSync(new URL('dsh-client-connection/lib/index.js', dir)) &&
+      existsSync(new URL('cordis/lib/index.js', dir)))
+  if (!harnessDir) {
+    t.skip('the pinned DSH webserver and connection harness is unavailable')
+    return
+  }
+  const [{ Context, Service }, { WebServer }, { ConnectionAuthentication, HostConnectionService }] =
+    await Promise.all([
+      import(new URL('cordis/lib/index.js', harnessDir).href),
+      import(new URL('dsh-host-webserver/lib/index.js', harnessDir).href),
+      import(new URL('dsh-client-connection/lib/index.js', harnessDir).href),
+    ])
+
+  const ctx = new Context()
+  const webServer = new WebServer(ctx, { host: '127.0.0.1', port: 0 })
+  new ConnectionAuthentication(ctx)
+  const connection = new HostConnectionService(ctx, [])
+  t.after(() => ctx.fiber.dispose())
+  await webServer[Service.init]()
+
+  const port = webServer.port
+  const owner = reservationOf(webServer).claim({})
+  t.after(() => owner.release())
+
+  let removeCarrier, watermarkChecks = 0
+  const mountCarrier = ({ multiuser, keysConfigured }) => {
+    removeCarrier?.()
+    watermarkChecks = 0
+    removeCarrier = owner.register({
+      kind: 'prefix',
+      path: '/_automagik/caller',
+      handler: createCarrier({
+        connection,
+        multiuser,
+        keysConfigured,
+        expectedAuthority: () => `127.0.0.1:${port}`,
+        nonces: { verificationSecond(second) { watermarkChecks++; return second } },
+      }),
+    })
+  }
+
+  mountCarrier({ multiuser: false, keysConfigured: true })
+  assert.deepEqual(await multiuserProbe(port), { caller: false, reservation: true })
+  assert.equal(watermarkChecks, 0)
+
+  mountCarrier({ multiuser: true, keysConfigured: false })
+  assert.deepEqual(await multiuserProbe(port), { caller: false, reservation: true })
+  assert.equal(watermarkChecks, 0)
+
+  mountCarrier({ multiuser: true, keysConfigured: true })
+  assert.deepEqual(await multiuserProbe(port), { caller: true, reservation: true })
+  assert.equal(watermarkChecks, 1)
+
+  // Confirm DSH's live webserver/authorize trust fence rejects a foreign Origin before the carrier runs.
+  const foreign = await new Promise((resolve, reject) => {
+    const req = http.get({
+      host: '127.0.0.1', port, path: '/_automagik/caller/api/__automagik_probe', agent: false,
+      headers: { host: `127.0.0.1:${port}`, origin: 'http://automagik-probe.invalid' },
+    }, res => {
+      const chunks = []
+      res.on('data', chunk => chunks.push(chunk))
+      res.on('end', () => resolve({ status: res.statusCode, body: Buffer.concat(chunks).toString('utf8') }))
+      res.on('error', reject)
+    })
+    req.on('error', reject)
+  })
+  assert.deepEqual(foreign, { status: 403, body: 'forbidden' })
 })
 
 test('a newer seed marker keeps follower, published state and health aligned after restoring installed files', async t => {

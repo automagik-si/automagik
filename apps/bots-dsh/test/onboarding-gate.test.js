@@ -1,5 +1,6 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -11,11 +12,8 @@ const plugin = fileURLToPath(new URL('..', import.meta.url))
 const harness = createRequire(join(plugin, 'dev/harness/package.json'))
 const { JSDOM } = harness('jsdom')
 const assets = join(harness.resolve('@deepseek-ai/dsh-web-frontend/package.json'), '../dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the pinned web frontend supplies React, Cordis and Slots')
 const { outputFiles: [browser] } = await build({
-  stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets },
+  stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets },
   bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
 })
 
@@ -50,7 +48,7 @@ export function browserFixture(t, fetch = () => assert.fail('unexpected network'
   const require = name => {
     if (Object.hasOwn(seeds, name)) return seeds[name]
     if (modules.has(name)) return modules.get(name)
-    if (name.startsWith('@deepseek-ai/')) return load(name)
+    if (name.startsWith('@deepseek-ai/')) return load(name.replace(/\/client$/, ''))
     throw new Error(`missing pinned browser module ${name}`)
   }
   require.asset = path => new URL(path, 'http://localhost/fixture-assets/').href
@@ -59,7 +57,7 @@ export function browserFixture(t, fetch = () => assert.fail('unexpected network'
     let factory
     window.__ModuleLoader__ = { load: row => { factory = row.factory } }
     const installed = readFileSync(harness.resolve(`${name}/client`), 'utf8')
-    const source = internal.length === 0 ? installed : installed.replace(/return module\.exports(?=\}\}\);)/,
+    const source = internal.length === 0 ? installed : installed.replace(/return module\.exports(?=\}(?:,meta:|\}\);))/,
       `Object.assign(module.exports, { ${internal.join(', ')} }); return module.exports`)
     runInContext(source, context)
     assert.equal(typeof factory, 'function', name)
@@ -108,6 +106,7 @@ export function mountSettings(browser, { roster, sessions, mainView, flagState =
   const ctx = new seeds['@deepseek-ai/cordis'].Context()
   cleanups.push(() => ctx.fiber.dispose())
   const locale = { ...source({ revision: 0 }), bind: () => key => key, register: () => () => {} }
+  ctx.reflect.provide('modules', { subscribeModules: () => () => {}, activeRecords: () => [] })
   ctx.reflect.provide('connection', { state: source('connected'), reconnect() {} })
   ctx.reflect.provide('locale', locale)
   ctx.reflect.provide('shortcuts', { catalog: source([]), register: () => () => {} })

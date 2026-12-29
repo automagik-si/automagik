@@ -17,7 +17,7 @@ import {
   isAgentLoopRequest, markAgentLoopRequest, offloadedImageText,
 } from '@deepseek-ai/dsh-llm'
 import { AgentRun, isStopped, isUnanswered, valuesOf, waited } from './acp.js'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 import { PLAN_RECORD, USAGE_RECORD, bindingOf, decide, latestNative, planEventsOf, plansFromLog, turnNow, writeNative, writeSent } from './continuity.js'
 import { bindingDigest, elicitationAnswer, elicitationQuestions, planNoticeOf, todosOf, usageNoticeOf } from './features.js'
 import { HOME_ENV, VERSION_ENV } from './cli-homes.js'
@@ -1140,7 +1140,7 @@ export class AcpAdapter extends LlmAdapter {
     const tools = this.ctx.get?.('tools')
     const question = nested.permission
     if (session === undefined || position === undefined || tools?.execute === undefined
-      || exec.toolSet === undefined || question === undefined) return false
+      || exec.toolStep === undefined || question === undefined) return false
     const run = live.run
     const args = boundQuestion?.call ? callArguments(boundQuestion.call) : callArguments(nested)
     if (live.policyManaged === true && boundQuestion === undefined) return false
@@ -1180,7 +1180,7 @@ export class AcpAdapter extends LlmAdapter {
         calls: [{ id, name: TOOL_NAME, arguments: raw }],
         agent: exec.agent,
         signal,
-        toolSet: exec.toolSet,
+        toolStep: exec.toolStep,
         log: position,
       })
     } catch (error) {
@@ -1284,8 +1284,10 @@ export class AcpAdapter extends LlmAdapter {
     if (current !== undefined) {
       try { current.dispose() } catch {}
     }
-    const dispose = agent.ctx.tools.register(this.tool, {
-      when: ({ modelSelection }) => this.agents.has(modelSelection?.provider),
+    const visible = scope => scope === undefined || (scope === agent && this.agents.has(agent.model?.current?.()?.provider))
+    const dispose = agent.ctx.tools.include({
+      get: (name, scope) => name === this.tool.name && visible(scope) ? this.tool : undefined,
+      getAll: scope => visible(scope) ? [this.tool] : [],
     })
     Object.defineProperty(agent, MIRROR_REGISTRATION, {
       value: { adapter: this, dispose },
@@ -1325,7 +1327,7 @@ export class AcpAdapter extends LlmAdapter {
   restrictedTools(agent, sessionId, provider, nativeOff = false, agySkills = false, previous) {
     const agyOff = provider === 'acp-antigravity' && nativeOff
     const only = new Set()
-    const history = this.historyWanted(agent, sessionId, provider, agyOff) && typeof this.ctx.get?.('tools')?.definitions === 'function'
+    const history = this.historyWanted(agent, sessionId, provider, agyOff) && typeof this.ctx.get?.('tools')?.getAll === 'function'
     // A retained Skills-only session must still answer a call from its old catalog with
     // Skills' checked unavailable result. A history bridge always recomputes both entries.
     const keepSkillRefusal = !history && previous?.size === 1 && previous.has('load_skill')

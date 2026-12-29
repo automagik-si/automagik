@@ -1,3 +1,5 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, readdir, readFile, rm, rmdir, unlink, writeFile } from 'node:fs/promises'
@@ -6,10 +8,10 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createScope } from '@deepseek-ai/dsh-scope'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-executor-native'
+import { apply as applyExecutor, inject as executorInject } from '@deepseek-ai/dsh-tool-registry-native'
 import { apply } from '../index.js'
 import { planOpenAt } from '../src/host/review-mark.js'
 import { output } from '../src/host/tools.js'
@@ -49,6 +51,8 @@ async function fixture(t, { routePolicy, fresh = false, catalogSolver = false, r
     sessions: { solver: 'solver-room' }, permission: WRITE, seq: 0, log: [] } }
   if (!fresh) await writeFile(stateFile, JSON.stringify({ version: 2, bots, rooms, mainBotIds: ['main'], reviewGuardMigrated: true }))
   const harness = new Context()
+  await harness.plugin(MemorySessionDataService)
+  await harness.plugin(SessionProjectionRegistry)
   await harness.plugin(SystemPrompt)
   await harness.plugin(ToolRuntime)
   await harness.plugin({ apply: applyExecutor, inject: executorInject })
@@ -74,7 +78,7 @@ async function fixture(t, { routePolicy, fresh = false, catalogSolver = false, r
   }
   const agentOf = (id, initial = WRITE) => {
     if (open.has(id)) return open.get(id)
-    const session = Session.create(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: home })
+    const session = createSession(id, undefined, { version: 4, id, createdAt: 0, isSeeded: false, cwd: home })
     const agent = { id, session, followup: () => dispatched.push(id), whenIdle: async () => {}, cancel() {} }
     agent.ctx = createScope(scopeParent, agent).ctx
     open.set(id, agent)

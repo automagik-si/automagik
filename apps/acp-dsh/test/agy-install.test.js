@@ -73,7 +73,7 @@ function world(t, { config = {}, external, manifest = async () => MANIFEST, inst
     model: { current: () => ({ provider: ID, model: 'default' }) },
     options: { provider: ID },
     status: 'idle',
-    ctx: { tools: { register: () => () => {} } },
+    ctx: { tools: { include: () => () => {} } },
   }
   const ctx = {
     logger: { warn: () => {}, info: () => {} },

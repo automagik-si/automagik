@@ -1,23 +1,7 @@
-// -------------------------------------------------------------------------
-// The new left bar's column width. The bar is a 320 px panel (the rail's 56 and the list's 264,
-// left-bar-css.js) standing 8 px in on its ground, so its column is 336; DSH opens its sidebar
-// column at 280: DSH 0.2.2's layout
-// (dsh-client-ui-layout) seeds that width on every start, saves none, and offers no way to set
-// one but its own drag handle. So the bar moves the handle once, the way a drag does, whenever
-// the column stands at DSH's own width: on the first start, and when a fold and reopen puts it
-// back there. A width the person drags to is theirs: it is kept here, in this browser, and
-// that width is the one restored, never the bar's over it.
-//
-// Only the wide column moves: the phone's drawer and a folded column stay DSH's. If DSH's handle
-// or its width ever change, nothing matches and the column stays as DSH draws it
-// (test/left-bar-width.test.js pins both against the harness).
-
+// Seed the wide sidebar once. DSH owns drag persistence and restoration.
 export const DSH_WIDTH = 280
 export const BAR_WIDTH = 336
-// DSH's own bounds for a dragged column (dsh-client-ui-layout columns.ts SIDEBAR_MIN, SIDEBAR_MAX).
-const MIN = 264
-const MAX = 420
-export const WIDTH_KEY = 'automagik.leftBar.width'
+export const WIDTH_KEY = 'dsh.layout.widths'
 
 const COLUMN = '[class*="_sidebarCol"]'
 const FRAME = '[class*="_frame"]'
@@ -26,8 +10,8 @@ const HANDLE = '[class*="_handle"][data-side="sidebar"]'
 /** The width a person chose, if one was kept and DSH would take it; else null. */
 export function keptWidth(storage) {
   try {
-    const value = Number(storage?.getItem(WIDTH_KEY))
-    return Number.isFinite(value) && value >= MIN && value <= MAX ? Math.round(value) : null
+    const value = JSON.parse(storage?.getItem(WIDTH_KEY) ?? 'null')?.sidebar
+    return Number.isFinite(value) && value > 0 ? value : null
   } catch {
     return null
   }
@@ -35,12 +19,12 @@ export function keptWidth(storage) {
 
 /**
  * How far to move the handle, in px, or 0. Only an open, wide column standing at DSH's own width
- * moves, and only toward the person's kept width, else the bar's.
+ * moves, and only before DSH has a saved preference.
  */
 export function widthMove({ width, kept, drawer, collapsed, dragging }) {
   if (drawer || collapsed || dragging) return 0
   if (Math.round(width) !== DSH_WIDTH) return 0
-  return (kept ?? BAR_WIDTH) - DSH_WIDTH
+  return kept == null ? BAR_WIDTH - DSH_WIDTH : 0
 }
 
 /** Watches the shell's frame and moves its sidebar handle as widthMove says. Returns the disposer. */
@@ -106,25 +90,11 @@ export function installBarWidth({ doc = globalThis.document, storage = globalThi
     sized = new view.ResizeObserver(later)
     sized.observe(column)
   }
-  // A drag the person makes is theirs: keep where it lands.
-  const released = (event) => {
-    if (!event.isTrusted || !(event.target instanceof view.Element) || !event.target.closest(HANDLE)) return
-    view.requestAnimationFrame(() => {
-      const { shell, column } = parts()
-      if (!shell || !column || shell.hasAttribute('data-sidebar-drawer') || shell.hasAttribute('data-sidebar-collapsed')) return
-      // A drag the person makes is theirs: it may put the column back at DSH's width, and the
-      // drive may then try once more (a kept 280 still wins in widthMove).
-      tried = null
-      try { storage?.setItem(WIDTH_KEY, String(Math.round(column.getBoundingClientRect().width))) } catch {}
-    })
-  }
-  doc.addEventListener('pointerup', released, true)
   later()
   return () => {
     if (frame) view.cancelAnimationFrame(frame)
     arrival.disconnect()
     states.disconnect()
     sized?.disconnect()
-    doc.removeEventListener('pointerup', released, true)
   }
 }

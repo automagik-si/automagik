@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { test } from 'node:test'
 import { markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply, Config, flagOf, SERVICE } from '../index.js'
 import { MODEL_STATE, withModels } from '../src/host/acp.js'
 import { AcpAdapter, NOTICE_KIND, promptOf } from '../src/host/adapter.js'
@@ -56,7 +56,8 @@ function host(t, { config = {}, clis = {}, cliStore, session } = {}) {
     model: { current: () => ({ provider: 'acp-hermes', model: 'default' }) },
     options: { provider: 'acp-hermes' },
     status: 'idle',
-    ctx: { tools: { register: (def) => { tools.set(def.name, def); return () => tools.delete(def.name) } } },
+    ctx: { tools: { include: registry => {
+      const [def] = registry.getAll(); tools.set(def.name, def); return () => tools.delete(def.name) } } },
   }
   const ctx = {
     logger: { warn: () => {}, info: () => {} },
@@ -514,7 +515,7 @@ for (const id of PATH_NATIVE.filter(id => NO_BRIDGE.includes(id))) {
     const spec = AGENTS[id]
     const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))
     t.after(() => rmSync(scratch, { recursive: true, force: true }))
-    const session = Session.create(`native-${spec.key}`)
+    const session = createSession(`native-${spec.key}`)
     const h = host(t, { session, config: { [spec.key]: true, dshTools: true }, clis: { [spec.cli]: fakeCli(scratch, spec.cli, { FAKE_ACP_MODES: 'default' }) } })
     const dsh = loop(session, id)
     const messages = []
@@ -535,7 +536,7 @@ for (const id of PATH_NATIVE.filter(id => NO_BRIDGE.includes(id))) {
 test('the one row the plugin writes for a table agent with no mode, its level notice, is one the reader loads', unixOnly, async (t) => {
   const scratch = mkdtempSync(join(tmpdir(), 'acp-dsh-native-cli-'))
   t.after(() => rmSync(scratch, { recursive: true, force: true }))
-  const session = Session.create('native-later')
+  const session = createSession('native-later')
   const h = host(t, { session })
   const spawn = () => ({ command: fakeCli(scratch, 'later', {}), args: ['acp'] })
   const catalog = new Catalog({ id: 'acp-later', name: 'Later', defaultName: 'Later', fallback: [{ id: 'default', name: 'Later' }], key: () => undefined, spawn })

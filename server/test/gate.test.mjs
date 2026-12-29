@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import crypto, { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
+import crypto, { createHash, randomBytes } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { EventEmitter, once } from 'node:events'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { runInNewContext } from 'node:vm'
+import { browserAuth } from '../../apps/desktop/test/browser-auth.mjs'
 import { gzipSync } from 'node:zlib'
 import { COOKIE, cookieSecret, createOwner, IDLE_MS, principalOf, readOwner, SessionStore, sessionCookie } from '../gate-store.mjs'
 import { createSigner } from '../gate-caller.mjs'
@@ -656,7 +656,7 @@ test('cookies reject duplicates and malformed values; configured origins are exa
 })
 
 test('the shipped gate stays disabled without explicit configuration', () => {
-  assert.throws(() => execFileSync(process.execPath, ['server/gate-entrypoint.mjs'], { env: { PATH: process.env.PATH }, stdio: 'pipe' }), error => {
+  assert.throws(() => execFileSync(process.execPath, [join(import.meta.dirname, '../gate-entrypoint.mjs')], { env: { PATH: process.env.PATH }, stdio: 'pipe' }), error => {
     assert.equal(error.status, 1)
     assert.match(error.stderr.toString(), /disabled or invalid/)
     return true
@@ -670,14 +670,7 @@ test('gate exchange works against the pinned DSH authenticator, including restar
   const manifest = JSON.parse(source('../../apps/desktop/runtime/patches/patches.json'))
   const pin = manifest.find(p => p.patch === 'client-connection-cookie-lax.patch')
   assert.equal(createHash('sha256').update(text).digest('hex'), pin.files[0].before)
-  const start = text.indexOf('const AUTH_RECORD_KEY =')
-  const end = text.indexOf('//#endregion', start)
-  const { BrowserAuth } = runInNewContext(`${text.slice(start, end)}\n({ BrowserAuth })`, {
-    Buffer, URL, Headers, Date, createHash, randomBytes,
-    timingSafeEqual, createHmac,
-    credentialKey: (a, b) => `${a}:${b}`,
-  })
-  let auth = new BrowserAuth({}, randomBytes(32), 30)
+  let auth = browserAuth(text)
   const f = store(t)
   const launchFile = join(f.dir, 'launch')
   const server = http.createServer((req, res) => {
@@ -688,13 +681,13 @@ test('gate exchange works against the pinned DSH authenticator, including restar
   const credentials = new DshCredentials({ launchFile, port })
   writeFileSync(launchFile, auth.authenticatedUrl(`http://ignored.invalid/`))
   const cookie = await credentials.cookie()
-  assert.equal(auth.isAuthenticated({ headers: { host: credentials.authority, cookie } }), true)
-  auth = new BrowserAuth({}, randomBytes(32), 30)
-  assert.equal(auth.isAuthenticated({ headers: { host: credentials.authority, cookie } }), false)
+  assert.equal(auth.authenticateBrowser({ headers: { host: credentials.authority, cookie } }) !== undefined, true)
+  auth = browserAuth(text)
+  assert.equal(auth.authenticateBrowser({ headers: { host: credentials.authority, cookie } }) !== undefined, false)
   writeFileSync(launchFile, auth.authenticatedUrl('http://ignored.invalid/'))
   const fresh = await credentials.cookie(true)
   assert.notEqual(fresh, cookie)
-  assert.equal(auth.isAuthenticated({ headers: { host: credentials.authority, cookie: fresh } }), true)
+  assert.equal(auth.authenticateBrowser({ headers: { host: credentials.authority, cookie: fresh } }) !== undefined, true)
 })
 
 test('malformed and newer session stores fail startup, never become empty valid stores', t => {

@@ -161,6 +161,7 @@ test('browser PKCE carries state, code challenge, and resource; tokens exchange 
   assert.equal(auth.searchParams.get('code_challenge_method'), 'S256')
   let grant
   const request = async (u, init) => {
+    assert.equal(init.redirect, 'error')
     u = String(u?.url ?? u)
     if (u === 'https://as.test/token') { grant = Object.fromEntries(new URLSearchParams(init.body)); return json({ access_token: 'AT', refresh_token: 'RT', expires_in: 3600, token_type: 'Bearer' }) }
     throw new Error(`unfaked ${u}`)
@@ -472,7 +473,7 @@ test('import scan returns env names only and never writes the source files', asy
   const dirs = [join(fakeHome, 'Library', 'Application Support', 'Claude'), join(fakeHome, '.config', 'Claude'), join(appData, 'Claude')]
   for (const dir of dirs) mkdirSync(dir, { recursive: true })
   const configPath = join(dirs[0], 'claude_desktop_config.json')
-  for (const dir of dirs) writeFileSync(join(dir, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: { jira: { command: 'npx', args: ['-y', 'jira-mcp'], env: { JIRA_TOKEN: 'RAW-SECRET' } }, docs: { url: 'https://docs.example.com/mcp' } } }))
+  for (const dir of dirs) writeFileSync(join(dir, 'claude_desktop_config.json'), JSON.stringify({ mcpServers: { jira: { command: 'npx', args: ['-y', 'jira-mcp'], env: { JIRA_TOKEN: 'RAW-SECRET' } }, docs: { url: 'https://docs.example.com/mcp?token=RAW-SECRET' }, other: { command: 'client RAW-SECRET' } } }))
   const before = readFileSync(configPath, 'utf8')
   const home = teamHome()
   const ctx = fakeContext({ services: { secretSources: {} } })
@@ -1369,7 +1370,10 @@ test('mail_send refuses attachments outside the working folder', async (t) => {
 })
 
 test('the connector mount passes multi-argument stdio through a real MCP probe', { timeout: 20000 }, async () => {
-  const { probeServer } = await import('@deepseek-ai/dsh-mcp-client')
+  const { McpClientHost } = await import('@deepseek-ai/dsh-mcp-client')
+  const { Context } = await import('@deepseek-ai/cordis')
+  const host = new Context()
+  await host.plugin(McpClientHost)
   const home = teamHome()
   const ctx = fakeContext({ services: {
     loader: { import: async () => ({ name: 'mcp', apply() {} }) },
@@ -1389,7 +1393,7 @@ test('the connector mount passes multi-argument stdio through a real MCP probe',
     `)
     let result
     const list = mounts(ctx, async config => {
-      result = await probeServer(ctx, { ...config, closeTimeoutMs: 5000 }, { timeoutMs: 10000 })
+      result = await host.mcpClientHost.probe({ ...config, closeTimeoutMs: 5000 }, { timeoutMs: 10000 })
     })
     await rt.load()
     const view = await rt.connectorEndpoint('connector-add', {
@@ -1399,12 +1403,13 @@ test('the connector mount passes multi-argument stdio through a real MCP probe',
     assert.equal(list.length, 1)
     assert.deepEqual(list[0].config.args, [bootstrap, ...argv])
     assert.deepEqual(list[0].config.env, { MCP_TEST_MARKER: marker })
-    assert.equal(view.connectors.find(row => row.id === 'stdio-probe').state, 'ready')
+    assert.equal(view.connectors.find(row => row.id === 'stdio-probe').state, 'ready', JSON.stringify({result, connector: view.connectors.find(row => row.id === 'stdio-probe')}))
     assert.equal(result?.ok, true, JSON.stringify(result))
     assert.deepEqual(result.toolNames, ['read_key'])
     assert.equal(result.closeConfirmed, true)
     assert.equal(result.cleanupError, undefined)
   } finally {
+    await host.fiber.dispose()
     rt.dispose()
     try { await ctx.dispose() } finally { rmSync(home, { recursive: true, force: true }) }
   }

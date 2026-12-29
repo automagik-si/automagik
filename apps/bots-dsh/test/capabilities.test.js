@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -73,7 +73,7 @@ function installBrowserPrompt(ctx, services) {
   const agents = new Map()
   services.agents = { get: id => agents.get(id) }
   const sessionFor = id => {
-    if (!agents.has(id)) agents.set(id, { id, session: Session.create(id) })
+    if (!agents.has(id)) agents.set(id, { id, session: createSession(id) })
     return agents.get(id).session
   }
   const controller = {

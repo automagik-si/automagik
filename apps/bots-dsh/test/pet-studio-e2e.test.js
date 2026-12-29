@@ -1,7 +1,7 @@
+import { reactSource } from './fixtures/react-source.mjs'
 import assert from 'node:assert/strict'
 import { File } from 'node:buffer'
 import { createHash } from 'node:crypto'
-import { readFileSync, readdirSync } from 'node:fs'
 import { mkdir, readFile, readdir, stat } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -33,11 +33,8 @@ const harness = process.env.DSH_HARNESS
 const require = createRequire(join(harness, 'package.json'))
 const { JSDOM } = require('jsdom')
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the declared native harness supplies its React seed factory')
 const seedsBuild = await build({
-  stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets },
+  stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets },
   bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent',
 })
 const seedDom = new JSDOM('<!doctype html><body></body>')
@@ -572,6 +569,8 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   await until(() => ui.urls.size === 0, 'the preview kept object URLs after Hatch')
   ui.click(ui.button('Choose'))
   await until(() => f.saved().bots.a.avatar?.pet, 'Choose did not wear the pet')
+  // The file shows the pet before its save has finished; the chooser closes only once it has.
+  await until(() => ui.chooserCloses() === 1, 'Choose did not finish')
   assert.deepEqual(f.saved().bots.a.avatar.pet, pet('test-pal'))
   assert.deepEqual((await readdir(join(f.rt.home, 'pets', 'test-pal'))).sort(), ['pet.json', 'sleep.webp', 'spritesheet.webp', 'studio'])
   assert.deepEqual(await readdir(f.workspace), [])

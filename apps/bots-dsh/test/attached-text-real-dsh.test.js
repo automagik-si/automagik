@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileHandleText, markAgentLoopRequest, projectFilesToText } from '@deepseek-ai/dsh-llm'
-import { buildForkSeed, Session } from '@deepseek-ai/dsh-session'
+import { buildForkSeed } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { filesDenyMirror } from '../src/shared/computer-settings.js'
 import { fakeContext } from './fake-ctx.js'
@@ -94,7 +95,7 @@ test('a fork sees its own later receipt and leaves the inherited receipt as a fi
   const parent = h.agents.get('a')
   const events = parent.session.snapshotEvents()
   const seed = buildForkSeed(events, events.at(-1).seq)
-  const child = Session.create('b', seed, {
+  const child = createSession('b', seed, {
     ...parent.session.header, id: 'b', isSeeded: true,
   }, events.length)
   h.agents.set(child.id, {

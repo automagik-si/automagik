@@ -18,7 +18,6 @@ export function paneOf(node, sessionId) {
 export function lockComposer(pane, placeholder, { busy = true } = {}) {
   const apply = () => {
     for (const card of pane.querySelectorAll('[data-composer-card]')) {
-      // React drops a boolean inert; the empty string sets the attribute (browser-pane.js).
       if (card.getAttribute('inert') !== '') card.setAttribute('inert', '')
       if (busy && card.getAttribute('aria-busy') !== 'true') card.setAttribute('aria-busy', 'true')
     }

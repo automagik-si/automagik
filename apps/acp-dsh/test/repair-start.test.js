@@ -57,7 +57,7 @@ function turnHost(t, { rollback = false, repair = () => true, error } = {}) {
   const home = scratch(t)
   const broken = failingScript(home, "Error: Cannot find module 'lost'\nRequire stack:\n- /adapters/pkg/1.0.0/dist/index.js\n}\n\nNode.js test\n")
   const world = { back: false, repairs: [], rolled: [], warnings: [] }
-  const dshAgent = { session: { id: 's1', header: { cwd: home } }, ctx: { tools: { register: () => () => {} } } }
+  const dshAgent = { session: { id: 's1', header: { cwd: home } }, ctx: { tools: { include: () => () => {} } } }
   const ctx = { agents: { get: () => dshAgent }, get: () => undefined, logger: { warn: line => world.warnings.push(line) } }
   const agent = {
     name: 'Probe agent',

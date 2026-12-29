@@ -1,3 +1,6 @@
+import { MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { SessionProjectionRegistry } from '@deepseek-ai/dsh-session-projection'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -6,7 +9,7 @@ import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
-import * as native from '@deepseek-ai/dsh-tool-executor-native'
+import * as native from '@deepseek-ai/dsh-tool-registry-native'
 import { apply } from '../index.js'
 import { install, askText, questionText, hardNever, stopNever, stopPerson, KEEP_WORKING } from '../src/host/ladder.js'
 import { refusalCounter } from '../src/host/auto-judge.js'
@@ -123,6 +126,8 @@ test('D11 a keep-working question about a lookup reaches the person', async t =>
 })
 test('D12 the real pipeline asks before a hard body and rejection never runs it', async t => {
   const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
   await ctx.plugin(native)
@@ -134,9 +139,8 @@ test('D12 the real pipeline asks before a hard body and rejection never runs it'
     execute: async () => { ran = true; return 'x' } }))
   const agent = { session: { id: 'ada' } }
   const signal = new AbortController().signal
-  const toolSet = await ctx.tools.resolve({ agent, signal })
-  t.after(() => toolSet.dispose())
-  const batch = await ctx.tools.execute({ calls: [{ id: 'x', name: 'bash', arguments: { command: 'rm -rf x' } }], agent, signal, toolSet })
+  const toolStep = ToolStep.capture(ctx.tools, agent)
+  const batch = await ctx.tools.execute({ calls: [{ id: 'x', name: 'bash', arguments: { command: 'rm -rf x' } }], agent, signal, toolStep })
   assert.equal(ran, false)
   assert.equal(batch.results[0].result.isError, true)
   assert.equal(w.requests[0].reason, askText('bash: rm -rf x'))
@@ -159,7 +163,7 @@ test('D13 refusalCounter resets the row independently from the total', () => {
 test('Read only refuses Office outputs; only Full access may read user terminals', async () => {
   const w = world()
   w.ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'read-only' }) })
-  for (const tool of ['office_convert', 'office_recalculate', 'office_render']) for (const name of [tool, `mcp__dsh__${tool}`]) {
+  for (const tool of ['office_convert', 'office_recalculate', 'office_render', 'document_convert', 'document_recalculate', 'document_render']) for (const name of [tool, `mcp__dsh__${tool}`]) {
     const result = await w.pre(w.exec({ name, arguments: { input: 'document.xlsx' } }))
     assert.equal(result.kind, 'deny', name)
     assert.match(result.reason, /Read only/)
@@ -174,7 +178,7 @@ test('Read only refuses Office outputs; only Full access may read user terminals
   }
   assert.equal(w.requests.length, 0, 'a read-only refusal never asks for an override')
   w.ctx.provide('sandboxPolicy', { resolve: () => ({ mode: 'workspace-write' }) })
-  for (const name of ['office_convert', 'office_recalculate', 'office_render']) assert.equal(await w.pre(w.exec({ name, arguments: { input: 'document.xlsx' } })), allow, name)
+  for (const name of ['office_convert', 'office_recalculate', 'office_render', 'document_convert', 'document_recalculate', 'document_render']) assert.equal(await w.pre(w.exec({ name, arguments: { input: 'document.xlsx' } })), allow, name)
   w.rt.sessionWide = () => true
   for (const name of ['user_terminal_list', 'user_terminal_read']) assert.equal(await w.pre(w.exec({ name, arguments: {} })), allow, name)
 })

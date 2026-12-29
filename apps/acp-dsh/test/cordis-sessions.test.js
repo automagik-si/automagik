@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import * as acp from '../index.js'
 
 test('the mounted ACP plugin can send its first prompt with the DSH sessions service', { timeout: 10_000 }, async t => {
@@ -23,10 +23,10 @@ test('the mounted ACP plugin can send its first prompt with the DSH sessions ser
     'await import(' + JSON.stringify(new URL('../dev/fake-agent.mjs', import.meta.url).href) + ')',
   ].join('\n'))
 
-  const session = Session.create('cordis-chat', undefined, { id: 'cordis-chat', version: 4, cwd: dir, isSeeded: false, createdAt: 0 })
+  const session = createSession('cordis-chat', undefined, { id: 'cordis-chat', version: 4, cwd: dir, isSeeded: false, createdAt: 0 })
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 1 })
-  const agent = { id: session.id, session, ctx: { tools: { register: () => () => {} } } }
+  const agent = { id: session.id, session, ctx: { tools: { include: () => () => {} } } }
   let adapter
   await host.plugin({ name: 'fake-dsh-services', apply(ctx) {
     ctx.provide('llm', { registerAdapter(providers, registered) {

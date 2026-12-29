@@ -423,7 +423,7 @@ function createService({ apply, SERVICE, signedInOf, accountOf, HOME_ENV }) {
   const ctx = {
     logger: { info() {}, warn() {} },
     agents: { list: () => [], get: () => ({ status: 'idle',
-      ctx: { tools: { register: () => () => {} } }, session: { header: {} } }) },
+      ctx: { tools: { include: () => () => {} } }, session: { header: {} } }) },
     llm: { registerAdapter: () => () => {}, listProviders: () => [],
       listModels: () => new Promise(() => {}) },
     on() {}, get() {}, provide(name, value) { if (name === SERVICE) service = value },

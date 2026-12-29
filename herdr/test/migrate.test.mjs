@@ -222,8 +222,8 @@ test("owner-shaped home, --adopt: folders, layouts, keys and paths move to the a
   assert.deepEqual(record.migrated, [`backup/layouts-${today()}`]);
   // Keys: Cmd+V and the rest name am-sidebar; the markdown-browser section is am-markdown's.
   const keys = readJson(join(s.home, "keys.json"));
-  assert.equal(keys.global["cmd-v"], "am-sidebar.paste");
-  assert.equal(keys.global["ctrl-v"], "am-sidebar.paste_image");
+  assert.equal(keys.global["cmd-v"], "terminal.paste");
+  assert.equal(keys.global["ctrl-v"], "terminal.paste_image");
   assert.equal(keys.global["cmd-w"], "am-sidebar.close_pane");
   assert.equal(keys.global["cmd-shift-m"], "mod.open:am-mods");
   assert.equal(keys.global["cmd-shift-p"], "mod.open:pocket-link");
@@ -331,7 +331,7 @@ test("v0.2.0 home without --adopt: the person's mods and every reference to them
   assert.deepEqual(readdirSync(s.mods).sort(),
     ["am-footer", "am-markdown", "am-mods", "am-sidebar", "markdown-browser", "md-menu", "mod-manager", "pocket-link", "sidebar-chrome", "space-icon"]);
   const keys = readJson(join(s.home, "keys.json"));
-  assert.equal(keys.global["cmd-v"], "am-sidebar.paste", "spaces-agents was the record's");
+  assert.equal(keys.global["cmd-v"], "terminal.paste", "spaces-agents was the record's");
   assert.equal(keys.global["cmd-shift-m"], "mod.open:mod-manager", "an unadopted mod-manager keeps its binding");
   assert.deepEqual(keys["mod:markdown-browser"], KEYS["mod:markdown-browser"]);
   const layout = readJson(join(s.home, "layouts", "main-agents.json"));
@@ -345,17 +345,30 @@ test("v0.2.0 home without --adopt: the person's mods and every reference to them
   assert.deepEqual(kept.map((m) => treeSum(join(s.mods, m))), sums, "every folder the person kept is byte-identical");
 });
 
+test("a home already on am-sidebar gets Herdr's paste back, unless the am-sidebar is the person's own", (t) => {
+  const s = scratch(t);
+  modFolder(join(s.mods, "am-sidebar"));
+  const bound = { terminal: { "cmd-v": "am-sidebar.paste", "ctrl-v": "am-sidebar.paste_image", "cmd-w": "am-sidebar.close_pane" } };
+  writeJson(join(s.home, "keys.json"), bound);
+  write(join(s.state, "installed-by-install.sh"), "version=0.3.0\nmods=am-markdown\nbefore=none\n");
+  assert.deepEqual(plan(s.home).keys, [], "not in the record: the person's own, its commands stay");
+  write(join(s.state, "installed-by-install.sh"), "version=0.3.0\nmods=am-sidebar\nbefore=none\n");
+  apply(plan(s.home), { backupDir: join(s.state, "backup", "layouts-x") });
+  assert.deepEqual(readJson(join(s.home, "keys.json")), { terminal: { "cmd-v": "terminal.paste", "ctrl-v": "terminal.paste_image", "cmd-w": "am-sidebar.close_pane" } });
+  assert.deepEqual(plan(s.home).keys, [], "nothing left to move");
+});
+
 test("apply journals before it writes; revert undoes only what still holds the migration's value, once", (t) => {
   const s = scratch(t);
   modFolder(join(s.mods, "am-sidebar"));
   write(join(s.state, "installed-by-install.sh"), "version=0.3.0\nmods=am-sidebar\nbefore=none\n");
   writeJson(join(s.home, "keys.json"), { global: { "cmd-v": "spaces-agents.paste", "cmd-x": "spaces-agents.close_pane" } });
   const p = plan(s.home);
-  assert.deepEqual(p.keys, [["global cmd-v: spaces-agents.paste", "global cmd-v: am-sidebar.paste"], ["global cmd-x: spaces-agents.close_pane", "global cmd-x: am-sidebar.close_pane"]]);
+  assert.deepEqual(p.keys, [["global cmd-v: spaces-agents.paste", "global cmd-v: terminal.paste"], ["global cmd-x: spaces-agents.close_pane", "global cmd-x: am-sidebar.close_pane"]]);
   const backupDir = join(s.state, "backup", "layouts-x");
   const r = apply(p, { backupDir });
   assert.equal(r.journal, backupDir);
-  writeJson(join(s.home, "keys.json"), { global: { "cmd-v": "am-sidebar.paste", "cmd-x": "pane.close" } });
+  writeJson(join(s.home, "keys.json"), { global: { "cmd-v": "terminal.paste", "cmd-x": "pane.close" } });
   const back = revert(backupDir);
   assert.deepEqual(back.restored, [join(s.home, "keys.json")]);
   assert.deepEqual(readJson(join(s.home, "keys.json")), { global: { "cmd-v": "spaces-agents.paste", "cmd-x": "pane.close" } });

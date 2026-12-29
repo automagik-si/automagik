@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { setImmediate as nextTurn, setTimeout as delay } from 'node:timers/promises'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply } from '../index.js'
 import { fakeContext } from './fake-ctx.js'
 import { captureWaterfall } from './support/capture-waterfall.js'
@@ -151,13 +151,13 @@ async function host(home, service, window, { lifecycle = false, observeRuntime, 
     return { teamTag, storeId, storeRev }
   }
   const engine = id => {
-    if (!agents.has(id)) agents.set(id, { id, session: Session.create(id) })
+    if (!agents.has(id)) agents.set(id, { id, session: createSession(id) })
     return agents.get(id)
   }
   const nameInChat = verifiedSecretInput(rt, agents)
   const env = id => shellEnv?.resolve({ agent: engine(id), arguments: {} }) ?? {}
   async function withShell(id, name, body) {
-    const exec = { agent: engine(id), name: 'bash', arguments: { command: 'fixture shell "$' + envName(name) + '"', workdir: home } }
+    const exec = { agent: engine(id), name: 'bash', definition: ctx.tools.get('bash'), arguments: { command: 'fixture shell "$' + envName(name) + '"', workdir: home } }
     return tools.waterfall(ctx, 'tools/execute', exec, () => body(shellEnv?.resolve(exec) ?? {}))
   }
   async function shell(id, name, body) {

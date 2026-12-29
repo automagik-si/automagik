@@ -1,10 +1,10 @@
+import { reactSource } from './fixtures/react-source.mjs'
 // RFC 0030, Handoff note (2026-11-23): while an agent switch runs in a Bot's own chat, the
 // composer of a pane that shows any part of that chat takes no input (inert, aria-busy, the
 // "Switching to <agent>…" placeholder on that pane alone). The lock ends when the host's
 // `switching` goes, or a little after its deadline with no word; a failed switch is said once.
 // Rendered with the React DSH ships, on a JSDOM page with two panes.
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -17,10 +17,7 @@ const harness = process.env.DSH_HARNESS
 const require = createRequire(join(harness, 'package.json'))
 const { JSDOM } = require('jsdom')
 const assets = join(harness, 'node_modules/@deepseek-ai/dsh-web-frontend/dist/assets')
-const frontend = readFileSync(join(assets, readdirSync(assets).find(name => /^index-.*\.js$/.test(name))), 'utf8')
-const seed = /function (\w+)\(\)\{return\{react:[\s\S]*?\}\}/.exec(frontend)
-assert.ok(seed, 'the declared native harness supplies its React seed factory')
-const seedsBuild = await build({ stdin: { contents: `${frontend.slice(0, seed.index + seed[0].length)}; globalThis.nativeSeeds = ${seed[1]}();`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
+const seedsBuild = await build({ stdin: { contents: `globalThis.nativeSeeds = ${reactSource};`, resolveDir: assets }, bundle: true, format: 'iife', platform: 'browser', write: false, logLevel: 'silent' })
 const seedDom = new JSDOM('<!doctype html><html><body></body></html>')
 const seedContext = { window: seedDom.window, document: seedDom.window.document, navigator: seedDom.window.navigator, MutationObserver: seedDom.window.MutationObserver, fetch: async () => { throw new Error('seed bootstrap must not fetch') }, console, setTimeout, clearTimeout, performance, TextEncoder, TextDecoder }
 runInNewContext(seedsBuild.outputFiles[0].text, seedContext)

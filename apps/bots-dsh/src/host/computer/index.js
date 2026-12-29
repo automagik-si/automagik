@@ -16,9 +16,8 @@ import { refusal } from '../refusal.js'
 
 const REGISTRY_PACKAGE = '@deepseek-ai/dsh-computer-use'
 const PROVIDER_PACKAGES = {
-  darwin: '@deepseek-ai/dsh-experimental-cua-macos',
-  win32: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
-  linux: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-native',
+  darwin: '@deepseek-ai/dsh-cua-macos',
+  win32: '@deepseek-ai/dsh-cua-windows',
 }
 // The provider's prompt section, filtered out of Sessions that get no computer tools.
 const PROVIDER_SECTION = /^computer-use:/
@@ -37,11 +36,11 @@ const IDLE_GATE_MS = 3_000
 const USER_ACTIVE_STALE_MS = 10_000
 const ALLOW_FOREGROUND_MS = 60_000
 const STEPS_KEPT = 50
-// What the Cua Driver reports as done on Windows is not always what the app received.
+// What CUA reports as done on Windows is not always what the app received.
 const WINDOWS_INPUT_NOTES = [
-  '- On Windows, type_text can lose characters in WinUI and UWP apps such as the current Notepad, even when it reports success. If the text field supports set_value, use it and read the text back.',
-  '- On Windows, key combinations can be refused in older Win32 apps. Use the element action or invoke_menu instead of a shortcut.',
-  '- When clicking by element_token, also pass pid and window_id from the same window.',
+  '- On Windows, typeText can lose characters in WinUI and UWP apps such as the current Notepad, even when it reports success. If the text field supports setValue, use it and read the text back.',
+  '- On Windows, key combinations can be refused in older Win32 apps. Use invoke or performAction instead of a shortcut.',
+  '- Use the appHandle and windowId for the window where you read the element.',
 ]
 const LEVEL_LABEL = { off: 'off', view: 'view only', background: 'background control', foreground: 'foreground control' }
 
@@ -222,7 +221,7 @@ export function install(rt) {
           return
         }
         const provider = await importPackage(name).catch(error => { throw missing(error, [name]) })
-        const config = process.platform === 'darwin' ? { agentPreset: false } : {}
+        const config = { agentPreset: 'ptc' }
         const { DS_BOT_RUNTIME_DIR: runtimeDir, DS_BOT_COMPUTER_HELPER_HOME: home } = process.env
         if (process.platform === 'darwin' && runtimeDir && home) {
           try {
@@ -271,7 +270,7 @@ export function install(rt) {
   }
 
   // ---- Masking: who sees the tools ----
-  const denyNames = agent => (typeof ctx.tools?.schemas === 'function' ? ctx.tools.schemas(agent) : [])
+  const denyNames = agent => (typeof ctx.tools?.getAll === 'function' ? ctx.tools.getAll(agent) : [])
     .map(schema => schema.name).filter(name => isComputerTool(name))
   const maskable = agent => {
     const id = agent?.session?.id ?? agent?.id
@@ -976,6 +975,22 @@ export function install(rt) {
     if (!isBotAt(sessionId)) {
       return { kind: 'deny', reason: 'Only Bots on the team can use the computer.' }
     }
+    // The program itself only orchestrates calls. Its nested cua executions
+    // traverse the same policy pipeline and each needs its own consent and lease.
+    if (call.provider === 'program') {
+      const definition = exec.definition
+      const current = () => definition && exec.definition === definition && ctx.tools.get(exec.name, exec.agent) === definition &&
+        maskable(exec.agent) && rt.botOf(rt.selfOf(exec.agent?.id)) === bot && exec.agent.id === sessionId
+      if (!current()) return { kind: 'deny', reason: 'Computer use is unavailable for this Bot.' }
+      return checkAccess(bot, sessionId, call.kind, undefined, exec.signal, async access => {
+        const recheck = () => current() ? access.reason(call.method) : 'The computer program is no longer authorized.'
+        const reason = recheck()
+        if (reason !== undefined) return { kind: 'deny', reason }
+        const verdict = await next()
+        if (verdict.kind === 'allow' || verdict.kind === 'ask') preparedCalls.set(exec, { call, access, recheck })
+        return verdict
+      })
+    }
     const app = targetAppOf(exec, call)
     const driver = call.provider === 'cua-driver'
     const needsConsent = app !== undefined && (driver || !app.tentative)
@@ -1104,7 +1119,7 @@ export function install(rt) {
     const app = access.app
     const previous = exec.signal
     if (previous?.aborted) return deny('The computer call was cancelled.')
-    const denied = prepared.recheck() ?? takeCallLeases(botId, sessionId, call, app)
+    const denied = prepared.recheck() ?? (call.provider === 'program' ? undefined : takeCallLeases(botId, sessionId, call, app))
     if (denied !== undefined) return deny(denied)
     const flight = { botId, sessionId, callId: exec.callId, kind: access.kind, app, abort: access.abort }
     inFlight.set(exec, flight)
@@ -1113,6 +1128,7 @@ export function install(rt) {
     exec.signal = previous !== undefined ? AbortSignal.any([previous, access.signal]) : access.signal
     const started = Date.now()
     try {
+      if (call.provider === 'program') return await next()
       if (app?.launchSelector !== undefined) {
         const { field, value } = app.launchSelector
         const { session, foreground } = exec.arguments
@@ -1293,9 +1309,7 @@ export function install(rt) {
       const bot = rt.botOf(rt.selfOf(id))
       if (bot === undefined || !rt.isBotSession(id) || !enabled() || providerStatus.state !== 'ready' || levelOf(bot) === 'off') return ''
       const level = levelOf(bot)
-      const viewGuidance = process.platform === 'darwin'
-        ? ' You may discover apps. Listing windows, reading app state, and taking screenshots require an already recorded appHandle. Selecting an app with getApp requires background control or higher.'
-        : ' You may only look: list apps and windows, read their state, take screenshots.'
+      const viewGuidance = ' You may discover apps. Listing windows, reading app state, and taking screenshots require an already recorded appHandle. Selecting an app with getApp requires background control or higher.'
       return [
         '## Using the computer',
         `- Your level: ${LEVEL_LABEL[level]}.${level === 'view' ? viewGuidance : level === 'background' ? ' You may read apps and operate them in the background without bringing them to the front.' : ' You may read apps, operate them in the background, and bring them to the front.'}`,

@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import TokenMeter from '@deepseek-ai/dsh-token-meter'
 import { apply } from '../index.js'
 import { fakeAttachments, fakeContext } from './fake-ctx.js'
@@ -99,7 +99,7 @@ async function start(seed, { services = {} } = {}) {
     sessionTitle: { rename: async () => {} },
     sessions: { flush: async () => {}, messageProjections: [] },
   })
-  ctx.tools.schemas = () => ['bash', 'read', 'write', 'omni_send', 'omni_messages'].map(name => ({ name }))
+  ctx.tools.getAll = () => ['bash', 'read', 'write', 'omni_send', 'omni_messages'].map(name => ({ name }))
   let route
   const register = ctx.connection.fetch.register
   ctx.connection.fetch.register = (options) => {
@@ -1092,7 +1092,7 @@ for (const contextWindow of [undefined, 128_000]) {
       const bot = rt.botOf('b')
 
       for (const history of ['kickoff', 'handoff only', 'short request', 'overflow without handoff']) {
-        const session = Session.create(agent.id)
+        const session = createSession(agent.id)
         agent.session = session
         const surface = { surfaceOp: 'append' }
         const user = (source, text) => session.append('user/message', { role: 'user', source, content: textBlock(text) }, surface)
@@ -1226,7 +1226,7 @@ for (const id of ['b', 'gb']) {
     let made = 0
     ctx.sessionController.create = async () => ({ sessionId: `s${++made}` })
     const agent = agentOf(id)
-    const session = Session.create(id)
+    const session = createSession(id)
     agent.session = session
     const events = []
     const record = (type, data, surface) => {
@@ -1264,7 +1264,7 @@ for (const id of ['b', 'gb']) {
     const handoff = agentOf('s1').calls.find(([, message]) => message.source?.handoff)?.[1]
     assert.ok(handoff, 'the shorter part can replace the model-priced images')
     assert.equal(made, 1)
-    const replacement = Session.create('replacement')
+    const replacement = createSession('replacement')
     replacement.append('request/header', { header })
     replacement.append('system/message', { turn: 1, step: 1, message: system }, { surfaceOp: 'append' })
     replacement.append('user/message', handoff, { surfaceOp: 'append' })
@@ -1662,6 +1662,8 @@ test('replies that arrive while the Bot is working wait and then share one turn'
   emit('a', 'turn/start', { turn: 1 })
   const first = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'first answer', exchangeId: 'r1', replyTo: 'q1' })
   const second = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'second answer', exchangeId: 'r2', replyTo: 'q2' })
+  // The exchange must reach disk before delivery resolves its Agent.
+  await settled(() => agents.has('a'))
   await delay(60)
   assert.equal(agents.get('a').calls.length, 0)
   emit('a', 'turn/end', { turn: 1, reason: { kind: 'completed' } })
@@ -1703,6 +1705,8 @@ test('replies waiting for a busy Bot reach its new part after a part switch', as
   emit('a', 'turn/start', { turn: 1 })
   const first = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'first answer', exchangeId: 'r1', replyTo: 'q1' })
   const second = rt.deliver({ fromId: 'b', toId: 'a', role: 'reply', text: 'second answer', exchangeId: 'r2', replyTo: 'q2' })
+  // The exchange must reach disk before delivery resolves its Agent.
+  await settled(() => agents.has('a'))
   await delay(60)
   assert.equal(agents.get('a').calls.length, 0)
   // The switch moves the Bot's chat to 'a2' the way parts.js does, then ends the old turn.

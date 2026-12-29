@@ -7,7 +7,7 @@ import { test } from 'node:test'
 import { Context } from '@deepseek-ai/cordis'
 import { createAssistantMessage, createSystemMessage, createUserMessage, markAgentLoopRequest } from '@deepseek-ai/dsh-llm'
 import ScheduleService from '@deepseek-ai/dsh-schedule'
-import { Session } from '@deepseek-ai/dsh-session'
+import { createSession } from './session-fixture.mjs'
 import { apply as applyAcp } from '../../acp-dsh/index.js'
 import { createRuntime } from '../index.js'
 import { HANDOFF_ACK } from '../src/host/constants.js'
@@ -273,7 +273,7 @@ async function botFresh(t, h) {
   let fresh
   const agent = chat => ({
     id: chat.session.id, session: chat.session, status: 'idle',
-    ctx: { tools: { register: () => () => {} } },
+    ctx: { tools: { include: () => () => {} } },
     whenIdle: async () => {},
     runMaintenance: job => job(new AbortController().signal),
     inbox: { nextStep: [], nextTurn: [] },
@@ -613,7 +613,7 @@ for (const [label, patch] of [
       catalog: () => ({ options: [{ value: 'read-only' }, { value: 'workspace-write' }], defaultPreset: 'workspace-write' }),
     }
     const h = await host(t, { saved: true, services: { permissionPresets } })
-    h.ctx.tools.schemas = () => [{ name: 'read' }]
+    h.ctx.tools.getAll = () => [{ name: 'read' }]
     const chat = h.chat()
     h.chat('ada-group')
     await chat.turn('before restricting')
@@ -695,10 +695,10 @@ rl.on('line', line => {
   }
   const ctx = fakeContext({ services })
   ctx.registry = new Map()
-  const session = Session.create('ada')
+  const session = createSession('ada')
   session.append('turn/start', { turn: 1 })
   session.append('step/start', { turn: 1, step: 0 })
-  const agentHandle = { id: 'ada', session, ctx: { tools: { register: () => () => {} } }, cancel() {}, followup() {}, whenIdle: async () => {} }
+  const agentHandle = { id: 'ada', session, ctx: { tools: { include: () => () => {} } }, cancel() {}, followup() {}, whenIdle: async () => {} }
   ctx.agents = { get: id => id === 'ada' ? agentHandle : undefined, list: () => [agentHandle] }
   ctx.sessions = { get: id => id === 'ada' ? session : undefined, list: () => [session] }
   ctx.sessionController = { resolveAgent: async id => ({ agent: id === 'ada' ? agentHandle : undefined }) }

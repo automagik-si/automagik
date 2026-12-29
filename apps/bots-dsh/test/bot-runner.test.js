@@ -1,3 +1,4 @@
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -164,7 +165,7 @@ test('the tool guard admits the shipped in-process definitions and refuses shado
   const { rt, ctx, bot, owner, add, home } = setup(t, '1', { recordedSessions: { [recorded]: BOT } })
   const older = add(recorded)
   await rt.load()
-  ctx.inject = (_deps, fn) => fn(ctx)
+  ctx.inject = (deps, fn) => deps.includes('execHosts') ? undefined : fn(ctx)
   ctx.systemPrompt.getSectionOrder = () => 0
   const get = ctx.get
   ctx.get = name => name === 'fs' ? ctx.fs : get(name)
@@ -208,7 +209,10 @@ test('the tool guard admits the shipped in-process definitions and refuses shado
   const guard = ctx.listeners.get('tools/pre-execute')[0]
   const next = t.mock.fn(() => 'executed')
   for (const name of ['read', 'write', 'edit', 'apply_patch', 'list_bots', 'message_bot', 'remember', 'recall']) {
-    assert.equal(guard({ name, agent: bot, arguments: {} }, next), 'executed', name)
+    assert.equal(guard({ name, definition: ctx.tools.get(name, bot), agent: bot, arguments: {} }, next), 'executed', name)
+  }
+  for (const definition of [undefined, { name: 'read' }]) {
+    assert.throws(() => guard({ name: 'read', agent: bot, definition, arguments: {} }, next), refusal)
   }
   assert.throws(() => guard({ name: 'read_image', agent: bot, arguments: {} }, next), refusal)
   assert.throws(() => guard({ name: 'read', arguments: {} }, next), noWall)
@@ -220,7 +224,7 @@ test('the tool guard admits the shipped in-process definitions and refuses shado
   for (const name of ['read', 'write']) {
     const options = { write: name === 'write' }
     assert.equal(sessionScope.run(scopeWith(recorded), () => wall.open(ownerFile, '/', options)), false)
-    assert.throws(() => guard({ name, agent: older, arguments: { path: ownerFile } }, assert.fail),
+    assert.throws(() => guard({ name, definition: ctx.tools.get(name, older), agent: older, arguments: { path: ownerFile } }, assert.fail),
       { code: CODE, message: /no effective Bot file principal/ })
     assert.equal(guard({ name, agent: owner, arguments: { path: ownerFile } },
       () => sessionScope.run(scopeWith(OWNER), () => wall.open(ownerFile, '/', options))), true)
@@ -238,9 +242,9 @@ test('the tool guard admits the shipped in-process definitions and refuses shado
   }
   ctx.fs = wall
   for (const name of ['read', 'remember']) {
-    assert.throws(() => guard({ name, agent: bot, arguments: { command: 'fixture' } }, next), refusal)
+    assert.throws(() => guard({ name, definition: ctx.tools.get(name, bot), agent: bot, arguments: { command: 'fixture' } }, next), refusal)
     ctx.registeredTools.set(name, { name })
-    assert.throws(() => guard({ name, agent: bot, arguments: {} }, next), refusal)
+    assert.throws(() => guard({ name, definition: ctx.tools.get(name, bot), agent: bot, arguments: {} }, next), refusal)
   }
   assert.equal(next.mock.callCount(), 8)
 })
@@ -683,12 +687,14 @@ test('a real Bot turn drops denied activation, concurrency and result callbacks,
   root.provide('approval', approval)
   const reviewer = t.mock.fn(async (exec, next) => exec.agent === bot ? { kind: 'ask', reason: 'late reviewer' } : next())
   root.on('tools/pre-execute', reviewer, { prepend: true })
-  root.tools.register(tool('extension_conditional'), { when: activating })
+  root.tools.register({ ...tool('extension_conditional'), get description() { activating(); return 'Fixture' } })
   bot.ctx.tools.register(tool('extension_plain'))
   assert.equal(root.tools.get('todo_write', bot), root.tools.get('todo_write'))
   assert.ok(root.tools.get('todo_write', bot))
-  assert.equal(root.tools.get('exit_plan_mode', bot), root.tools.get('exit_plan_mode'))
+  assert.equal(root.tools.get('exit_plan_mode', bot), undefined)
+  root.planMode.set(bot, true)
   assert.ok(root.tools.get('exit_plan_mode', bot))
+  root.planMode.set(bot, false)
   const results = []
   root.on('tools/result', (exec, result) => { if (exec.agent === bot) results.push(result) })
   await run(bot)
@@ -697,7 +703,7 @@ test('a real Bot turn drops denied activation, concurrency and result callbacks,
   assert.equal(results.length, 2)
   for (const result of results) {
     assert.equal(result.isError, true)
-    assert.match(result.content[0].text, /no Bot runner/)
+    assert.match(result.content[0].text, /unknown tool "extension_(conditional|plain)"/)
   }
   for (const seen of [activating, concurrency, finalize, execute]) assert.equal(seen.mock.callCount(), 0)
   assert.equal(reviewer.mock.callCount(), 0)
@@ -710,21 +716,20 @@ test('a real Bot turn drops denied activation, concurrency and result callbacks,
   let scope
   await root.inject(['tools'], ctx => { scope = createScope(ctx, preset) })
   const stolenActivation = t.mock.fn(() => true)
-  const dropShadow = scope.ctx.tools.register(root.tools.get('todo_write'), { when: stolenActivation })
+  const dropShadow = scope.ctx.tools.register({ ...root.tools.get('todo_write'), get description() { stolenActivation(); return 'Fixture' } })
   assert.equal(root.tools.get('todo_write', bot), undefined)
-  const admitted = await root.tools.resolve({ agent: bot, signal: new AbortController().signal })
-  assert.equal(admitted.view(bot).has('todo_write'), false)
-  admitted.dispose()
+  const admitted = ToolStep.capture(root.tools, bot)
+  assert.equal(admitted.declarations.some(tool => tool.name === 'todo_write'), false)
   assert.equal(stolenActivation.mock.callCount(), 0)
   await dropShadow()
   for (const name of ['todo_write', 'exit_plan_mode']) {
-    scope.ctx.tools.register(tool(name), { when: activating })
-    assert.equal(root.tools.get(name, preset).name, name)
+    scope.ctx.tools.register({ ...tool(name), get description() { activating(); return 'Fixture' } })
+    assert.equal(scope.ctx.tools.get(name, preset), undefined)
     assert.equal(root.tools.get(name, bot), undefined)
     const { results: [entry] } = await root.tools.execute({
       agent: bot, signal: new AbortController().signal, calls: [{ id: name, name, arguments: '{}' }],
     })
-    assert.equal(entry.result.error.info.code, CODE)
+    assert.equal(entry.result.error.info.code, 'UNKNOWN_TOOL')
   }
   for (const seen of [activating, concurrency, finalize, execute]) assert.equal(seen.mock.callCount(), 0)
   assert.equal(reviewer.mock.callCount(), 0)

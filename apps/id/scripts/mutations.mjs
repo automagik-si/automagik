@@ -20,6 +20,16 @@ const LINKED_CLAIM_SOURCE_TEST = 'client and resource claim sources cannot suppl
 // The seed's guard that writes a missing link under a fresh row id when another row holds its seed id.
 const SEED_ID_GUARD = 'VALUES (CASE WHEN EXISTS (SELECT 1 FROM "oauthClientResource" WHERE id = ${id})\n' +
   "          THEN ${id} || ':' || lower(hex(randomblob(8))) ELSE ${id} END, ${sqlString(clientId)}";
+// Workit RFC v3 Phase 2B: the PRF hint and the passkey service routes (src/passkey-lookup.ts).
+const PRF_HINT_LINE = '          extensions: { prf: {} } as AuthenticationExtensionsClientInputs,\n';
+const PRF_HINT_TEST = 'every registration route asks the browser for the PRF capability';
+const PASSKEY_CLIENT_AUTH_TEST = 'lookup and counter refuse a client that is not an enabled client_secret_basic client';
+const PASSKEY_LOOKUP_404_TEST = 'lookup gives one passkey_not_found answer for every person or credential it cannot show';
+const PASSKEY_COUNTER_404_TEST = 'counter answers passkey_not_found for an unconsented person or a missing credential';
+const PASSKEY_COUNTER_CAS_TEST = 'counter refuses a stale or backward update with counter_conflict and changes nothing';
+const PASSKEY_LONG_CREDENTIAL_TEST = 'a credential ID up to the 1023 bytes WebAuthn allows registers';
+const PASSKEY_LOOKUP_REQUEST_TEST = 'lookup refuses malformed requests with invalid_request';
+const PASSKEY_COUNTER_REQUEST_TEST = 'counter refuses malformed requests and clients serving no enabled resource';
 // A filtered mutation can still exercise a parameterized suite with real D1 or Chromium.
 const MUTATION_TIMEOUT_MS = 5 * 60_000;
 // Real browser and D1 tests can share a capped run with three other mutant workers.
@@ -713,9 +723,13 @@ const mutations = [
   {
     name: 'register Alex CLI for the Workit scopes',
     test: 'cross-client isolation: Alex CLI and the desktop app get neither the Workit resource',
-    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access"],
+    edits: [['clients.json', `"alex:mounts:write"
+    ],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`,
-    `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write"],
+    `"alex:mounts:write",
+      "workit:read",
+      "workit:write"
+    ],
     "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`]],
   },
   {
@@ -863,6 +877,65 @@ const mutations = [
     edits: [['src/avatar.ts', '  if (wait) {', '  if (false) {']],
   },
   {
+    name: 'skip the language same-origin check',
+    test: 'locale refuses missing sessions, other origins and other methods',
+    edits: [['src/locale.ts', 'if (!sameOrigin(request.headers, new URL(env.BETTER_AUTH_URL).origin))', 'if (false)']],
+  },
+  {
+    name: 'accept any language value',
+    test: 'locale refuses every other value and body, and keeps the choice',
+    edits: [['src/locale.ts', "  if (Object.keys(body).join() !== 'locale') return undefined;\n", '']],
+  },
+  {
+    name: 'let generic auth input set the language',
+    test: 'locale cannot be set through generic sign-up or update-user input',
+    edits: [['src/auth.ts', "locale: { type: 'string', required: false, input: false },\n      detectedLocale",
+      "locale: { type: 'string', required: false },\n      detectedLocale"]],
+  },
+  {
+    name: 'prefer the detected language over the choice',
+    test: 'locale claim is the choice, else the detected language, else absent',
+    edits: [['src/locale.ts', 'supportedLocale(user?.locale) ?? supportedLocale(user?.detectedLocale)',
+      'supportedLocale(user?.detectedLocale) ?? supportedLocale(user?.locale)']],
+  },
+  {
+    name: 'share the language with a client that has no profile scope',
+    test: 'locale claim needs the profile scope or an explicit UserInfo request',
+    edits: [['src/auth.ts', "scopes.includes('profile') || requestedClaims.includes('locale')", 'true']],
+  },
+  {
+    name: 'overwrite the language choice at sign-in',
+    test: 'each sign-in remembers the browser language, and only a supported one',
+    edits: [['src/locale.ts', 'SET "detectedLocale" = ?1 WHERE', 'SET "detectedLocale" = ?1, "locale" = ?1 WHERE']],
+  },
+  {
+    name: 'fail when a detected language cannot be stored',
+    test: 'a detection that cannot be stored never fails the sign-in',
+    edits: [['src/locale.ts', '  } catch {\n    // The previous value stays', '  } catch (error) {\n    throw error;\n    // The previous value stays']],
+  },
+  {
+    name: 'claim a language the service has not saved',
+    test: 'each state says what it should',
+    pages: 'account-language-03',
+    edits: [['pages/account.js', "    announce(t('Saving language…'));", "    showLanguage(wanted, account.detectedLocale);\n    announce(t('Saving language…'));"]],
+  },
+  {
+    name: 'lose a page when its language cannot be looked up',
+    test: 'a page is served in the chosen language',
+    edits: [['src/locale.ts', 'supportedLocale(await preference()); } catch {}', 'supportedLocale(await preference()); } finally {}']],
+  },
+  {
+    name: 'serve the browser language over the choice',
+    test: 'a page is served in the chosen language',
+    edits: [['src/locale.ts', "chosen ?? detectLocale(headers.get('accept-language'))", "detectLocale(headers.get('accept-language')) ?? chosen"]],
+  },
+  {
+    name: 'show an untranslated page first',
+    test: 'a page in another language is not seen in English first',
+    pages: 'language',
+    edits: [['pages/id.css', 'body{animation:unworded 4s step-end}', 'body{}']],
+  },
+  {
     name: 'workload replay receipt bypass',
     test: 'replay guard allows one concurrent exchange across isolates and refuses later retries across types',
     edits: [['src/workload-identity.ts', 'if (!receipt.success || receipt.meta.changes !== 1)',
@@ -903,6 +976,582 @@ const mutations = [
     test: 'API and Cloud WIF audience allowlists are disjoint at exchange',
     edits: [['src/workload-registry.ts',
       "  if (wifAudiences.some(value => resources.includes(value))) throw new Error('Overlapping workload allowlists');", '']],
+  },
+  {
+    name: 'grant omni connect scopes to Workit CLI',
+    test: 'cross-client isolation for Omni Connect',
+    edits: [['clients.json', `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`,
+    `"scopes": ["openid", "profile", "offline_access", "workit:read", "workit:write", "omni:connect"],
+    "grantTypes": ["authorization_code", "urn:ietf:params:oauth:grant-type:device_code", "refresh_token"],`]],
+  },
+  {
+    name: 'accept non-canonical or reserved Omni origins',
+    test: 'omniResourceCommand validates canonical origins, enforces client allowlist, and keeps SQL scoped to op:omni',
+    edits: [['src/oauth-resources.ts',
+      "  if (url.protocol !== 'https:' || url.username || url.password || input !== url.origin || url.port === '0') {",
+      "  if (url.username || url.password) {"]],
+  },
+  {
+    name: 'issue Omni Connect access tokens longer than 300 seconds',
+    test: 'Omni Connect device ceremony mints a 300s passkey',
+    edits: [['src/oauth-resources.ts', 'export const omniAccessTokenTtl = 300;', 'export const omniAccessTokenTtl = 900;']],
+  },
+  {
+    name: 'allow resourceless Omni Connect scope requests',
+    test: 'cross-resource and resourceless isolation for Omni Connect',
+    edits: [['src/omni-connect.ts',
+      "  if (unique.length === 0) {\n    return { error: 'invalid_target', description: 'Omni scopes require a registered Omni resource' };\n  }",
+      '  if (unique.length === 0) return null;']],
+  },
+  {
+    name: 'allow multiple distinct target resources for Omni Connect scopes',
+    test: 'Omni Connect enforces a single distinct target resource across GET, POST, and device authorization',
+    edits: [['src/omni-connect.ts',
+      '  if (unique.includes(userInfo) || unique.length !== 1) {',
+      '  if (unique.includes(userInfo)) {']],
+  },
+  {
+    name: 'follow redirects when fetching a CIMD document',
+    test: 'one GET with no redirect, the CIMD agent and a deadline',
+    edits: [
+      ['src/cimd.ts', 'redirect: \'manual\'', 'redirect: \'follow\''],
+    ],
+  },
+  {
+    name: 'accept a non-200 CIMD document response',
+    test: 'anything but a 200 JSON response fails closed',
+    edits: [
+      ['src/cimd.ts', 'if (response.status !== 200) {', 'if (response.status >= 400) {'],
+    ],
+  },
+  {
+    name: 'accept a CIMD document that is not application/json',
+    test: 'anything but a 200 JSON response fails closed',
+    edits: [
+      ['src/cimd.ts', 'if (mediaType !== \'application/json\') {', 'if (!mediaType.includes(\'json\')) {'],
+    ],
+  },
+  {
+    name: 'trust Content-Length instead of counting CIMD body bytes',
+    test: 'a document over 32 KiB is refused, by header or while streaming',
+    edits: [
+      ['src/cimd.ts', '      if (total > CIMD_MAX_DOCUMENT_BYTES) throw new CimdError(\'too_large\');\n', ''],
+    ],
+  },
+  {
+    name: 'ignore an oversized CIMD Content-Length',
+    test: 'a document over 32 KiB is refused, by header or while streaming',
+    edits: [
+      ['src/cimd.ts', '(!/^\\d+$/.test(declared.trim()) || Number(declared) > CIMD_MAX_DOCUMENT_BYTES)', 'Number(declared) > Infinity'],
+    ],
+  },
+  {
+    name: 'never time out a CIMD document fetch',
+    test: 'a slow server is cut off after three seconds',
+    edits: [
+      ['src/cimd.ts', 'setTimeout(() => controller.abort(), CIMD_FETCH_TIMEOUT_MS)', 'setTimeout(() => undefined, CIMD_FETCH_TIMEOUT_MS)'],
+    ],
+  },
+  {
+    name: 'leave the CIMD fetch timer running',
+    test: 'a slow server is cut off after three seconds',
+    edits: [
+      ['src/cimd.ts', '    clearTimeout(timer);\n', ''],
+    ],
+  },
+  {
+    name: 'accept an http CIMD client_id',
+    test: 'a CIMD client_id is a canonical public https URL with a path',
+    edits: [
+      ['src/cimd.ts', '!input.startsWith(\'https://\') || ', ''],
+      ['src/cimd.ts', 'if (url.protocol !== \'https:\' || url.port', 'if (url.port'],
+    ],
+  },
+  {
+    name: 'accept an explicit port in a CIMD client_id',
+    test: 'a CIMD client_id is a canonical public https URL with a path',
+    edits: [
+      ['src/cimd.ts', "url.port !== '' || url.search", 'url.search'],
+    ],
+  },
+  {
+    name: 'accept a non-canonical CIMD client_id',
+    test: 'a CIMD client_id is a canonical public https URL with a path',
+    edits: [
+      ['src/cimd.ts', '  if (input !== `${url.origin}${url.pathname}`) return null;\n', ''],
+    ],
+  },
+  {
+    name: 'accept an IP address as a CIMD host',
+    test: 'a CIMD client_id never names an address, an internal name or this service',
+    edits: [
+      ['src/cimd.ts', 'if (/^\\d+$/.test(tld) || RESERVED_TLDS.has(tld)) return false;', 'if (RESERVED_TLDS.has(tld)) return false;'],
+    ],
+  },
+  {
+    name: 'accept an internal name as a CIMD host',
+    test: 'a CIMD client_id never names an address, an internal name or this service',
+    edits: [
+      ['src/cimd.ts', 'if (/^\\d+$/.test(tld) || RESERVED_TLDS.has(tld)) return false;', 'if (/^\\d+$/.test(tld)) return false;'],
+    ],
+  },
+  {
+    name: 'let a CIMD client_id name this service',
+    test: 'a CIMD client_id never names an address, an internal name or this service',
+    edits: [
+      ['src/cimd.ts', 'return host !== DEFAULT_ID_HOST && host !== idHost(idOrigin);', 'return true;'],
+    ],
+  },
+  {
+    name: 'drop the CIMD cache lifetime floor',
+    test: 'cache lifetime is held between one minute and one hour',
+    edits: [
+      ['src/cimd.ts', 'Math.max(CIMD_MIN_TTL, Number(match[1]))', 'Number(match[1])'],
+    ],
+  },
+  {
+    name: 'accept a CIMD document for another client_id',
+    test: 'the document must be a JSON object naming exactly this client_id',
+    edits: [
+      ['src/cimd.ts', 'if (doc.client_id !== clientId || parseCimdClientId', 'if (parseCimdClientId'],
+    ],
+  },
+  {
+    name: 'rely only on the provider list of forbidden CIMD fields',
+    test: 'every privileged or secret field is refused',
+    edits: [
+      ['src/cimd.ts', 'if (FORBIDDEN_FIELDS.has(field) || isForbiddenCimdClientMetadataField(field))', 'if (isForbiddenCimdClientMetadataField(field))'],
+    ],
+  },
+  {
+    name: 'let a CIMD client use private_key_jwt',
+    test: 'every privileged or secret field is refused',
+    edits: [
+      ['src/cimd.ts', 'doc.token_endpoint_auth_method !== \'none\') {', '![\'none\', \'private_key_jwt\'].includes(String(doc.token_endpoint_auth_method))) {'],
+    ],
+  },
+  {
+    name: 'accept any grant type in a CIMD document',
+    test: 'only the authorization code grant, with an optional refresh',
+    edits: [
+      ['src/cimd.ts', 'doc.grant_types.some(grant => !ALLOWED_GRANT_TYPES.has(grant))', 'false'],
+    ],
+  },
+  {
+    name: 'accept localhost and any http redirect for a CIMD client',
+    test: 'redirect URIs are loopback IP literals or public https',
+    edits: [
+      ['src/cimd.ts', 'if (url.protocol === \'http:\') return url.hostname === \'127.0.0.1\' || url.hostname === \'[::1]\';', 'if (url.protocol === \'http:\') return true;'],
+    ],
+  },
+  {
+    name: 'accept a private https redirect for a CIMD client',
+    test: 'redirect URIs are loopback IP literals or public https',
+    edits: [
+      ['src/cimd.ts', '  return url.protocol === \'https:\' && isPublicDnsHost(url.hostname, idOrigin);\n}', '  return url.protocol === \'https:\';\n}'],
+    ],
+  },
+  {
+    name: 'let a CIMD document choose its own scopes',
+    test: 'a document cannot reach beyond the CIMD resources scopes',
+    edits: [
+      ['src/cimd.ts', 'const granted = cimdAllowedScopes.filter(allowed => asked.has(allowed));', 'const granted = [...asked];'],
+    ],
+  },
+  {
+    name: 'show a CIMD client name without its host',
+    test: 'the name pages show is bound to the client host',
+    edits: [
+      ['src/cimd.ts', 'return rawName && rawName.toLowerCase() !== host ? `${rawName} (${host})` : host;', 'return rawName || host;'],
+    ],
+  },
+  {
+    name: 'let CIMD discovery take over a client another source owns',
+    test: 'discovery matches CIMD URLs only and leaves other owners alone',
+    edits: [
+      ['src/cimd.ts', '      if (existing && existing.clientDiscoveryId !== CIMD_DISCOVERY_ID) return null;\n', ''],
+    ],
+  },
+  {
+    name: 'refresh a disabled CIMD client',
+    test: 'a disabled CIMD client stays disabled and is not fetched again',
+    edits: [
+      ['src/cimd.ts', '      if (existing?.disabled) return existing;\n', ''],
+    ],
+  },
+  {
+    name: 'fetch a CIMD document on every lookup',
+    test: 'consent is never skipped and a stored client is served from cache',
+    edits: [
+      ['src/cimd.ts', 'if (existing && started < cimdExpiresAt(existing)) {', 'if (false) {'],
+    ],
+  },
+  {
+    name: 'never link a CIMD client to the Omni Cloud MCP resource',
+    test: 'a passkey user consents and the CIMD client gets a 300s EdDSA at',
+    edits: [
+      ['src/cimd.ts', '        await linkCimdResources(options.db, clientId);\n        return client;', '        return client;'],
+    ],
+  },
+  {
+    name: 'skip consent for CIMD clients',
+    test: 'consent is never skipped and a stored client is served from cache',
+    edits: [
+      ['src/cimd.ts', '    skip_consent: false,\n', '    skip_consent: true,\n'],
+    ],
+  },
+  {
+    name: 'stop advertising Client ID Metadata Document support',
+    test: 'discovery advertises CIMD and the attachment scopes',
+    edits: [
+      ['src/cimd.ts', 'discoveryMetadata: { client_id_metadata_document_supported: true },', 'discoveryMetadata: {},'],
+    ],
+  },
+  {
+    name: 'store the provider registration scopes instead of the CIMD document scopes',
+    test: 'the stored scopes are the document scopes, on registration and on every refresh',
+    edits: [
+      ['src/cimd.ts', 'registerClientMetadataDocument(ctx, scopedOptions, {', 'registerClientMetadataDocument(ctx, provider.options, {'],
+    ],
+  },
+  {
+    name: 'store the server default scopes beside the CIMD document scopes',
+    test: 'the stored scopes are the document scopes, on registration and on every refresh',
+    edits: [
+      ['src/cimd.ts', '          clientRegistrationDefaultScopes: documentScopes,\n', ''],
+    ],
+  },
+  {
+    name: 'ignore a CIMD supported auth methods list',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', 'if (supportedMethods !== undefined && (', 'if (false && ('],
+    ],
+  },
+  {
+    name: 'accept a CIMD supported auth methods list without none',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', ' || !supportedMethods.includes(\'none\')', ''],
+    ],
+  },
+  {
+    name: 'accept an empty entry in a CIMD supported auth methods list',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', 'supportedMethods.some(method => !method)', 'false'],
+    ],
+  },
+  {
+    name: 'accept a shared-secret method beside none in a CIMD supported auth methods list',
+    test: 'a supported auth methods list never names a shared-secret method',
+    edits: [
+      ['src/cimd.ts', ' ||\n      supportedMethods.some(method => FORBIDDEN_SHARED_SECRET_AUTH_METHODS.has(method))', ''],
+    ],
+  },
+  {
+    name: 'accept a CIMD supported auth methods list that is not a string array',
+    test: 'a supported auth methods list must offer none and agree with the single method',
+    edits: [
+      ['src/cimd.ts', '(!stringArray(supportedMethods) || ', '(!Array.isArray(supportedMethods) || '],
+    ],
+  },
+  {
+    name: 'never add a missing link to a fresh CIMD client',
+    test: 'a late seed or a lost link is recovered on retry without another fetch',
+    edits: [
+      ['src/cimd.ts', '          await linkCimdResources(options.db, clientId);\n          return existing;', '          return existing;'],
+    ],
+  },
+  {
+    name: 'trust a declared Content-Length while streaming a CIMD document',
+    test: 'a falsely low Content-Length does not lift the streaming cap',
+    edits: [
+      ['src/cimd.ts', 'if (total > CIMD_MAX_DOCUMENT_BYTES) throw', 'if (declared === null && total > CIMD_MAX_DOCUMENT_BYTES) throw'],
+    ],
+  },
+  {
+    name: 'skip Omni scope binding on a CIMD client first request',
+    test: 'the first request of an unseen CIMD client is bound',
+    edits: [
+      ['src/omni-connect.ts', 'if (cimd?.matches(clientId)) {', 'if (false) {'],
+    ],
+  },
+  {
+    name: 'let the provider fetch a refused CIMD document again',
+    test: 'a document that cannot be used fails closed on every OAuth endpoint',
+    edits: [
+      ['src/omni-connect.ts', 'if (owned && !await cimd.resolve(ctx, clientId, existing)) {', 'if (owned && !await cimd.resolve(ctx, clientId, existing) && false) {'],
+    ],
+  },
+  {
+    name: 'bind a stored CIMD client against its expired row',
+    test: 'an expired client is refreshed before the Omni scope binding runs',
+    edits: [
+      ['src/omni-connect.ts', 'const owned = !existing || existing.clientDiscoveryId === cimd.id;', 'const owned = !existing;'],
+    ],
+  },
+  {
+    name: 'let the provider refresh an expired CIMD client after a failed refresh',
+    test: 'an expired client whose document is gone or refused gets invalid_client',
+    edits: [
+      ['src/omni-connect.ts', 'if (owned && !await cimd.resolve(ctx, clientId, existing)) {', 'if (owned && !await cimd.resolve(ctx, clientId, existing) && !existing) {'],
+    ],
+  },
+  {
+    name: 'resolve a seeded client through CIMD in the Omni scope binding',
+    test: 'a seeded client is never taken over or refreshed by CIMD discovery',
+    edits: [
+      ['src/omni-connect.ts', 'const owned = !existing || existing.clientDiscoveryId === cimd.id;', 'const owned = true;'],
+    ],
+  },
+  {
+    name: 'seed the Omni Cloud MCP resource exclusively',
+    test: 'a re-seed updates Omni Cloud MCP and keeps every CIMD client link',
+    edits: [
+      ['scripts/client-seed.ts', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, false)),', 'resource(identifier, name, accessTokenTtl, scopes, clientIds, true)),'],
+    ],
+  },
+  {
+    name: 'omit the PRF capability hint from passkey registration',
+    test: PRF_HINT_TEST,
+    edits: [['src/auth.ts', PRF_HINT_LINE, '']],
+  },
+  {
+    name: 'ask the authenticator to evaluate PRF during registration',
+    test: PRF_HINT_TEST,
+    edits: [['src/auth.ts', 'extensions: { prf: {} } as',
+      'extensions: { prf: { eval: { first: new Uint8Array(32) } } } as']],
+  },
+  {
+    name: 'accept any secret for a passkey service client',
+    test: PASSKEY_CLIENT_AUTH_TEST,
+    edits: [['src/passkey-lookup.ts', 'return stored !== null && matches ? clientId : null;',
+      'return stored !== null ? clientId : null;']],
+  },
+  {
+    name: 'accept a disabled passkey service client',
+    test: PASSKEY_CLIENT_AUTH_TEST,
+    edits: [['src/passkey-lookup.ts', "AND (disabled IS NULL OR disabled = 0) AND tokenEndpointAuthMethod = 'client_secret_basic'",
+      "AND tokenEndpointAuthMethod = 'client_secret_basic'"]],
+  },
+  {
+    name: 'accept a passkey service client of any authentication method',
+    test: PASSKEY_CLIENT_AUTH_TEST,
+    edits: [['src/passkey-lookup.ts', "AND (disabled IS NULL OR disabled = 0) AND tokenEndpointAuthMethod = 'client_secret_basic'",
+      'AND (disabled IS NULL OR disabled = 0)']],
+  },
+  {
+    name: 'answer a passkey lookup for an audience linked to another client',
+    test: 'lookup answers only for an enabled audience linked to the authenticated client',
+    edits: [['src/passkey-lookup.ts', 'AND link.clientId = ?2`', 'AND (link.clientId = ?2 OR 1)`']],
+  },
+  {
+    name: 'answer a passkey lookup for a disabled audience',
+    test: 'lookup answers only for an enabled audience linked to the authenticated client',
+    edits: [['src/passkey-lookup.ts', 'WHERE resource.identifier = ?1 AND (resource.disabled IS NULL OR resource.disabled = 0)',
+      'WHERE resource.identifier = ?1']],
+  },
+  {
+    name: 'show the passkeys of a person who never consented to the client',
+    test: PASSKEY_LOOKUP_404_TEST,
+    edits: [['src/passkey-lookup.ts',
+      '      AND EXISTS (SELECT 1 FROM oauthConsent WHERE clientId = ?3 AND userId = ?1)\n    ORDER BY', '    ORDER BY']],
+  },
+  {
+    name: 'tell an unconsented person apart from an unknown one on lookup',
+    test: PASSKEY_LOOKUP_404_TEST,
+    edits: [['src/passkey-lookup.ts', 'if (!rows.results.length) return passkeyNotFound();',
+      "if (!rows.results.length) return (await env.DB.prepare('SELECT 1 FROM passkey WHERE userId = ?').bind(sub).first())" +
+        ' ? accessDenied() : passkeyNotFound();']],
+  },
+  {
+    name: 'sign the passkey lookup proof as an access token',
+    test: 'lookup returns the consented person active passkeys with a signed proof minted on first use',
+    edits: [['src/passkey-lookup.ts', 'header: { typ: PASSKEY_LOOKUP_TYP },', "header: { typ: 'at+jwt' },"]],
+  },
+  {
+    name: 'sign the passkey lookup proof with whatever key the JWKS holds',
+    test: 'the lookup proof is signed with an EdDSA key even when the JWKS holds only another algorithm',
+    edits: [['src/passkey-lookup.ts', "    signingAlgorithm: 'EdDSA',\n", '']],
+  },
+  {
+    name: 'cap a credential ID at 512 characters instead of 1023 bytes',
+    test: PASSKEY_LONG_CREDENTIAL_TEST,
+    edits: [['src/passkey-lookup.ts', 'text.length > Math.ceil(maxBytes * 4 / 3)', 'text.length > 512']],
+  },
+  {
+    name: 'accept a credential ID past 1023 bytes',
+    test: PASSKEY_LOOKUP_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', 'bytes.length <= maxBytes && base64url(bytes)', 'base64url(bytes)'],
+      ['src/passkey-lookup.ts', ' || text.length > Math.ceil(maxBytes * 4 / 3)', '']],
+  },
+  {
+    name: 'accept a non-canonical credential ID spelling',
+    test: PASSKEY_LOOKUP_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', ' && base64url(bytes) === text ? bytes : null', ' ? bytes : null']],
+  },
+  {
+    name: 'write the counter of a person who never consented to the client',
+    test: PASSKEY_COUNTER_404_TEST,
+    edits: [['src/passkey-lookup.ts',
+      '      AND EXISTS (SELECT 1 FROM oauthConsent WHERE clientId = ?5 AND userId = ?2)\n', '']],
+  },
+  {
+    name: 'tell an unconsented person credential apart on a counter write',
+    test: PASSKEY_COUNTER_404_TEST,
+    edits: [['src/passkey-lookup.ts', 'return live?.live ? counterConflict() : passkeyNotFound();',
+      "return (await env.DB.prepare('SELECT 1 FROM passkey WHERE userId = ?1 AND credentialID = ?2')" +
+        '.bind(sub, credentialId).first()) ? counterConflict() : passkeyNotFound();']],
+  },
+  {
+    name: 'write a counter without comparing the expected value',
+    test: PASSKEY_COUNTER_CAS_TEST,
+    edits: [['src/passkey-lookup.ts', 'AND credentialID = ?3 AND counter = ?4 AND ?1 > counter',
+      'AND credentialID = ?3 AND ?4 IS NOT NULL AND ?1 > counter']],
+  },
+  {
+    name: 'let a counter write stand still or move backward',
+    test: PASSKEY_COUNTER_CAS_TEST,
+    edits: [['src/passkey-lookup.ts', 'AND credentialID = ?3 AND counter = ?4 AND ?1 > counter',
+      'AND credentialID = ?3 AND counter = ?4 AND ?1 IS NOT NULL']],
+  },
+  {
+    name: 'accept a zero counter write',
+    test: PASSKEY_COUNTER_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', '!isCounter(newCounter, 1)', '!isCounter(newCounter, 0)']],
+  },
+  {
+    name: 'let a client linked to no enabled resource write counters',
+    test: PASSKEY_COUNTER_REQUEST_TEST,
+    edits: [['src/passkey-lookup.ts', 'WHERE link.clientId = ? AND', 'WHERE (link.clientId = ? OR 1) AND']],
+  },
+  {
+    name: 'allow privileged alex:* scopes for CIMD clients',
+    test: 'exact 35-scope Alex MCP allowlist, CIMD exclusions, client registration, and consent UI labels',
+    edits: [
+      ['src/oauth-resources.ts',
+        'export const cimdAllowedScopes = [...new Set([...cimdDefaultScopes, ...alexMcpCimdScopes])];',
+        'export const cimdAllowedScopes = [...new Set([...cimdDefaultScopes, ...alexMcpScopes])];'],
+    ],
+  },
+  {
+    name: 'default omitted CIMD document scope to all cimdAllowedScopes including alex:*',
+    test: 'omitted-scope CIMD document reaches Omni Cloud MCP consent',
+    edits: [
+      ['src/cimd.ts',
+        "  let scope = cimdDefaultScopes.join(' ');",
+        "  let scope = cimdAllowedScopes.join(' ');"],
+    ],
+  },
+  {
+    name: 'let CIMD runtime binding accept privileged alex:* scopes',
+    test: 'CIMD enforcement: opt-in only, non-privileged only, strict resource isolation, and no regression',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  const isCimd = client.clientDiscoveryId === CIMD_DISCOVERY_ID;\n  if (isCimd && requestedScopes.some(scope => !ALEX_CIMD_SCOPE_SET.has(scope))) {',
+        '  const isCimd = client.clientDiscoveryId === CIMD_DISCOVERY_ID;\n  if (false && isCimd && requestedScopes.some(scope => !ALEX_CIMD_SCOPE_SET.has(scope))) {'],
+    ],
+  },
+  {
+    name: 'let CIMD clients link to non-opted-in Alex MCP instances',
+    test: 'CIMD enforcement: opt-in only, non-privileged only, strict resource isolation, and no regression',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  if (isCimd) {\n    if (!metadata.allowCimd) {',
+        '  if (isCimd) {\n    if (false && !metadata.allowCimd) {'],
+    ],
+  },
+  {
+    name: 'accept non-canonical or reserved Alex MCP resource URLs',
+    test: 'alexResourceCommand validates canonical /mcp resources, scopes, owner, client allowlist, and D1 lifecycle',
+    edits: [
+      ['src/oauth-resources.ts',
+        "  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash ||\n      url.port !== '' || url.pathname !== '/mcp' || input !== `${url.origin}/mcp`) {",
+        '  if (url.username || url.password) {'],
+    ],
+  },
+  {
+    name: 'accept an explicit port in an Alex MCP resource URL',
+    test: 'alexResourceCommand validates canonical /mcp resources, scopes, owner, client allowlist, and D1 lifecycle',
+    edits: [
+      ['src/oauth-resources.ts',
+        "url.port !== '' || url.pathname !== '/mcp'",
+        "url.port === '0' || url.pathname !== '/mcp'"],
+    ],
+  },
+  {
+    name: 'skip owner binding enforcement for Alex MCP resources',
+    test: 'owner binding refuses non-owner across authorize, consent, device claim/approve, token, and malformed metadata',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  if (options.requireOwnerMatch && (!options.userId || options.userId !== metadata.ownerUserId)) {',
+        '  if (false && options.requireOwnerMatch && (!options.userId || options.userId !== metadata.ownerUserId)) {'],
+    ],
+  },
+  {
+    name: 'skip owner binding on Alex MCP device claim/approve',
+    test: 'owner binding refuses non-owner across authorize, consent, device claim/approve, token, and malformed metadata',
+    edits: [
+      ['src/device-authorization.ts',
+        '      const failure = await checkAlexMcpDeviceDecision(\n        db, pending.oauthClientId ?? pending.clientId, pending.scope, resourceList(pending.resources), current.user.id,\n      );',
+        '      const failure = null;'],
+    ],
+  },
+  {
+    name: 'allow retired/disabled Alex MCP instances at token exchange',
+    test: 'retire immediately fails closed on authorize, device/code, in-flight exchanges, links, and stored tokens',
+    edits: [
+      ['src/alex-mcp.ts',
+        "  if (row.disabled) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Requested Alex MCP resource is disabled' },\n    };\n  }",
+        "  if (false && row.disabled) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Requested Alex MCP resource is disabled' },\n    };\n  }"],
+    ],
+  },
+  {
+    name: 'allow resourceless or multi-resource Alex MCP requests',
+    test: 'negative scalar aud, cross-instance isolation, resourceless, multi-resource, and ungranted scope denial',
+    edits: [
+      ['src/alex-mcp.ts',
+        "  if (unique.includes(userInfo) || unique.length !== 1) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Alex MCP scopes require exactly one target resource' },\n    };\n  }",
+        "  if (unique.includes(userInfo)) {\n    return {\n      applies: true,\n      failure: { error: 'invalid_target', description: 'Alex MCP scopes require exactly one target resource' },\n    };\n  }"],
+    ],
+  },
+  {
+    name: 'allow mixing openid or omni scopes with alex:* scopes',
+    test: 'negative scalar aud, cross-instance isolation, resourceless, multi-resource, and ungranted scope denial',
+    edits: [
+      ['src/alex-mcp.ts',
+        '  if (requestedScopes.some(scope => !ALEX_SCOPE_SET.has(scope))) {',
+        '  if (false && requestedScopes.some(scope => !ALEX_SCOPE_SET.has(scope))) {'],
+    ],
+  },
+  {
+    name: 'leave active tokens unrevoked when retiring an Alex MCP instance',
+    test: 'retire immediately fails closed on authorize, device/code, in-flight exchanges, links, and stored tokens',
+    edits: [
+      ['scripts/alex-resource.ts',
+        "      `UPDATE \"oauthAccessToken\" SET revoked = ${DB_NOW}\n        WHERE revoked IS NULL AND ${owned} AND ${jsonArrayContains('resources', identifier)};`,",
+        '      `SELECT 1;`,'],
+    ],
+  },
+  {
+    name: 'issue Alex MCP access tokens longer than 300 seconds',
+    test: 'alex-cli loopback PKCE S256 and RFC 8628 device grant mint scalar-aud 300s passkey',
+    edits: [
+      ['src/oauth-resources.ts',
+        'export const alexMcpAccessTokenTtl = 300;',
+        'export const alexMcpAccessTokenTtl = 900;'],
+    ],
+  },
+  {
+    name: 'use unqualified json_each(value, ...) when retiring Alex MCP verification rows',
+    test: 'retire immediately fails closed on authorize, device/code, in-flight exchanges, links, and stored tokens',
+    edits: [
+      ['scripts/alex-resource.ts',
+        "`EXISTS (SELECT 1 FROM json_each(\"verification\".\"value\", '${path}') AS je WHERE je.value = ${identifierSql}))`",
+        "`EXISTS (SELECT 1 FROM json_each(value, '${path}') WHERE value = ${identifierSql}))`"],
+    ],
   },
 ];
 

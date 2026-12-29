@@ -167,7 +167,7 @@ export function install(rt) {
       return
     }
     // Unknown names make restrict() throw, so only deny what this profile serves.
-    const known = new Set(ctx.tools.schemas(agent).map(schema => schema.name))
+    const known = new Set(ctx.tools.getAll(agent).map(schema => schema.name))
     // A Bot's own browser (browser-plugins.js) is the team's too: its tools answer Bots only.
     const deny = teamToolNames().filter(name => known.has(name))
     // No schemas at all means they are not up yet: retry. Schemas without a team

@@ -73,8 +73,9 @@ name: Release
 # does. This is a separate job after the cut, with only actions: write; a failed dispatch warns
 # and no other lane waits for it. The image workflow publishes the image and server-image.json.
 #
-# and then the desktop app's builds (desktop-build.yml). A desktop job that fails is dispatched
-# once more for the same version, only while the release has no desktop feed; a publish never
+# and then the desktop app's builds (desktop-build.yml), whose publish marks the release Latest: no
+# cut is Latest, and one with desktop=false stays off it until that build is dispatched. A desktop job
+# that did not succeed is dispatched again, only while the release has no desktop feed; a publish never
 # replaces a feed the release already has. Omni pins a release's plugins.json
 # (its apps/automagik.json) to serve them from its own market and admin UI; the
 # dsh-marketplace lists the plugins at the tag's commit. After the release, the market index
@@ -131,7 +132,7 @@ on:
         type: boolean
         default: false
       desktop:
-        description: 'Build and add the desktop app'
+        description: 'Build and add the desktop app (without it the release is never marked Latest)'
         required: false
         type: boolean
         default: true
@@ -163,7 +164,7 @@ on:
         type: boolean
         default: false
       desktop:
-        description: 'Build and add the desktop app'
+        description: 'Build and add the desktop app (without it the release is never marked Latest)'
         required: false
         type: boolean
         default: true
@@ -556,16 +557,12 @@ jobs:
           notes="${notes} am: \`automagik-am-${VERSION}.tgz\` (its sha256 in \`.sha256\`); \`am update\` takes it from the signed am-lane."
           [[ "${METER}" == "yes" ]] && notes="${notes} usagemeter: \`usagemeter-darwin-arm64\`, \`usagemeter-darwin-x86_64\`, \`usagemeter-linux-x86_64\` and \`usagemeter-linux-aarch64\` follow (the meter jobs) with \`usagemeter.SHA256SUMS\` and their signed pointer, \`meter.json\` and \`meter.json.sig\`."
           [[ "${POCKET}" == "yes" ]] && notes="${notes} Automagik Pocket: \`automagik-pocket-${VERSION}.apk\` follows (the Pocket job) with \`latest.json\`; installed phones update on their own."
-          # Flags add up: a dispatched prerelease stays a prerelease whatever its kind, and only a
-          # full stable release is Latest. A plugin, herdr, pocket, am or meter patch is not Latest: the
-          # desktop app's builds stay on the full one.
+          # No cut is Latest, whatever its kind: it has no download yet, and releases/latest/download
+          # is where the README's buttons go. desktop-build.yml marks a full stable release Latest once
+          # its downloads are there; a patch never is. A dispatched prerelease stays one, whatever its kind.
           flags=()
           [[ "${PRERELEASE}" == "true" ]] && flags+=(--prerelease)
-          if [[ "${PRERELEASE}" == "true" || "${KIND}" == "plugins" || "${KIND}" == "herdr" || "${KIND}" == "pocket" || "${KIND}" == "am" || "${KIND}" == "meter" ]]; then
-            flags+=(--latest=false)
-          else
-            flags+=(--latest)
-          fi
+          flags+=(--latest=false)
           # A pocket patch with no herdr/ change packs nothing here (its APK follows in the Pocket
           # job): the release then starts with no file, never with a literal "release/*".
           shopt -s nullglob
@@ -1295,6 +1292,7 @@ jobs:
     uses: ./.github/workflows/desktop-build.yml
     permissions:
       contents: write
+      actions: write # Its repeat job asks for it, and GitHub refuses a call that grants less.
     secrets: inherit
     with:
       ref: ${{ needs.cut.outputs.sha }}
@@ -1304,10 +1302,12 @@ jobs:
   desktop-retry:
     name: Retry the desktop publish
     needs: [cut, desktop]
-    # The desktop job failed: one fresh dispatch of the same version, and only while the release
+    # The desktop job did not succeed: one fresh dispatch of the same version, and only while the release
     # has no desktop feed. The publish job refuses a second feed, so a retry can never replace one.
     # No run is re-run: the dispatch builds the tag again and publishes the feed it was missing.
-    if: ${{ !cancelled() && needs.cut.outputs.version != '' && needs.desktop.result == 'failure' }}
+    # A build no runner took ends the desktop job as cancelled, not failed (v3.207.0's Mac build);
+    # !cancelled() is about this run, which a person cancelled, and then nothing is retried.
+    if: ${{ !cancelled() && needs.cut.outputs.version != '' && (needs.desktop.result == 'failure' || needs.desktop.result == 'cancelled') }}
     runs-on: >-
       ${{
         (
@@ -1352,13 +1352,13 @@ jobs:
           fi
           feeds=$(grep -E '^latest(-mac|-linux)?\.yml$' <<< "${assets}" || true)
           if [[ -n "${feeds}" ]]; then
-            echo "${tag} already carries a desktop feed; not dispatching a second build"
+            echo "::warning ::${tag} already carries a desktop feed, so no second build is dispatched, but its desktop job did not succeed: check that its downloads are complete and that it is Latest"
             exit 0
           fi
           # The workflow file comes from dev, the build from the tag: an older tag's copy of this
           # workflow needs no new input, and the build is the exact commit that was released.
           gh workflow run desktop-build.yml --repo "${GITHUB_REPOSITORY}" --ref dev \
-            -f ref="${tag}" -f publish=true -f replace=false -f prerelease="${PRERELEASE}"
+            -f ref="${tag}" -f publish=true -f replace=false -f prerelease="${PRERELEASE}" -f attempt=1
           echo "dispatched desktop-build.yml for ${tag}"
 
   list:
