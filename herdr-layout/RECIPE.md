@@ -23,12 +23,12 @@ terminal menu changed; `main`'s options (pane gaps, space marks, helpers) are ke
 ## Add it
 
 1. Add the Automagik Herdr mod entry first:
-   https://github.com/automagik-dev/automagik/tree/dev/herdr
+   https://github.com/automagik-si/automagik/tree/dev/herdr
    On a Mac with Node 22.7 or later, its install line
-   ([herdr/README.md](https://github.com/automagik-dev/automagik/blob/dev/herdr/README.md#install)) is:
+   ([herdr/README.md](https://github.com/automagik-si/automagik/blob/dev/herdr/README.md#install)) is:
 
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/automagik-dev/automagik/main/herdr/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/automagik-si/automagik/main/herdr/install.sh | bash
    ```
 
    That puts every mod this layout names in `~/.config/herdr-app/mods/`, and also puts this layout
