@@ -23,7 +23,9 @@ verbatim notice is `LICENSE-upstream`).
 - **The preview** (props `{file, on}`): a 32 px header with the file name (semibold), the full path
   in `dim` (`machine:path` for another machine's file) and, on this machine, a **Default app**
   button; the rendered Markdown at 14 px, 20 px side padding, scrollable and selectable;
-  `Loading…` before the first read, `File not found` when the file is gone.
+  `Loading…` before the first read, `File not found` when the file is gone. A closed ` ```mermaid `
+  block is drawn as a picture in its place, in mermaid's dark or default theme by the pane's
+  background, under a `−  50%  +` row (12 px, `muted`) and, once a size was picked, **Auto**.
 
 `mod.json` has `place: "none"`, so nothing is docked: every face is opened with props.
 
@@ -58,6 +60,20 @@ verbatim notice is `LICENSE-upstream`).
 - **Reading and reloading** (preview face): the newest read wins (a slower, older one is dropped);
   local files are watched with `watchFolder`; another machine's are re-read every 3 s while their tab
   is shown.
+- **Diagrams** (`mermaid.js`): Herdr has no web view and `image()` draws only a file under the app's
+  folder, so this machine's own Chrome or Edge (Chromium on Linux) draws the blocks headless
+  (`--dump-dom`) from one page that loads the pinned `vendor/mermaid.min.js` with
+  `securityLevel: strict` and a policy that blocks the network. Each picture (a PNG at twice its
+  size, inside an SVG because `writeTextFile` writes text) goes to `data/am-markdown/` under a name
+  made from its source and theme, so it is drawn once; one drawn over 30 days ago goes on the next
+  draw, and the page goes as soon as it is drawn.
+  Until it is ready the block shows as code with **Drawing…**; a block mermaid refuses, or a machine
+  with no such browser, keeps the code with **Can't draw this diagram: …**. A file with a diagram is
+  a column of its parts, scrolled as one; any other file renders as before.
+- **A diagram's size**: Auto fits the pane's width, and a tall one shrinks toward 700 px but never
+  below half size. `−` and `+` step from 20% to 200%, kept per diagram in shared
+  `am.markdown.zoom` (the last 50); wider than the pane, it scrolls sideways. A click on the
+  picture switches between full size and Auto.
 - **Default app**: `sh -c realpath` first (refusing folders and `*.md` links to programs), then
   `open` / `rundll32` / `xdg-open`; `am-markdown.open` reaches every shown preview and the focused one
   acts.
@@ -76,10 +92,12 @@ nothing; the menu simply opens beside it and takes its place when asked to.
 ## Built from
 
 `main.js` (both faces, the pane bookkeeping), `marks.js` (regex, resolution, labels — no Herdr
-import, so `node` can run it), `open.js` (the default-app check), `mod.json` (`place: "none"`,
+import, so `node` can run it), `mermaid.js` (diagrams), `vendor/mermaid.min.js` (mermaid 11.17.2,
+unchanged; MIT, `vendor/LICENSE-mermaid`), `open.js` (the default-app check), `mod.json` (`place: "none"`,
 popup 380 × 460), `LICENSE`, `LICENSE-upstream` (MIT). Herdr API: `props`, `run`, `panes`, `focused`,
 `terminals`, `hc`, `exec`, `shared`, `setShared`, `notify`, `closeOverlay`, `openOverlay`,
-`theme`, `keys`, `spaces`, `readTextFile`, `watchFolder`, `nextCommand`.
+`theme`, `keys`, `spaces`, `readTextFile`, `writeTextFile`, `watchFolder`, `nextCommand`, `appHome`,
+`checking`; gpui-kit's `image`; the runtime's `fs/promises`.
 Layout: the shown layout's root needs `"terminal_menu": "am-markdown"`; previews are split as
 `{mod: "am-markdown", props: {file, on}}`.
 
@@ -97,11 +115,13 @@ Layout: the shown layout's root needs `"terminal_menu": "am-markdown"`; previews
   once the pane stops with the menu still open (within two minutes), or when the menu is opened again.
 - Only rows the terminal printed are offered: it is not a file browser. The upstream file-list panel
   was dropped with the merge.
+- In a file with a diagram, a text selection stops at the picture: each side is its own text view.
+- A ` ```mermaid ` fence indented more than three spaces (inside a list item) stays code.
 - `open` on Windows and Linux has never been exercised by this pack.
 
 ## Checked
 
-`test/am-markdown-faces.test.mjs` (18 tests, a stub runtime) is criterion 1's committed check: a printed
+`test/am-markdown-faces.test.mjs` (25 tests, a stub runtime) is criterion 1's committed check: a printed
 `NOTES.md` becomes a row and a path that is not on disk stays hidden; a click splits a pane to the
 right as `am-markdown` with a slot and records `slots`/`show`/`last`; a second click re-points that slot
 in place. And the search (#2041): "Searching…" until it ends; a `complete: false` read lists the
@@ -112,6 +132,11 @@ once a working pane stops the menu reads once more and replaces the list, keeps 
 selected (and listed) across the swap, stops cleanly when closed before the pane stops or during the
 re-read, keeps the first list and note when a re-read fails or is partial again, and bounds the wait
 to 240 ticks or until the terminal leaves. The in-app click-through on a scratch home belongs to Group 8's end-to-end run.
+
+And diagrams: only a closed fence is one; a block is drawn once and then read from the cache; its source
+cannot end the page's script; a refused block, or no browser, keeps the code and says why; the size
+buttons and the click; the month-old pictures go. The stub's `fs` is Node's, Herdr's has no `stat`:
+check a change to `mermaid.js` in the app.
 
 ## Done when
 

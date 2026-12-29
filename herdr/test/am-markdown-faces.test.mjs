@@ -8,7 +8,8 @@
 // case must not write into the next one's `slots`/`show`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
@@ -524,4 +525,122 @@ test("a row shows the file's name whole and its folder shortened from the front"
   await until(() => view.marks.length === 1, "the deep file");
   const text = textOf(view.render(cxFor()));
   assert.match(text, /PLAN\.md.*…\/three\/four/, "the name comes first, then the folder's tail");
+});
+
+const mermaid = await import("../mods/am-markdown/mermaid.js");
+const { all } = await import(stubs["gpui-kit"]);
+const FLOW = "flowchart LR\n  A --> B";
+
+// A preview of `text` with a scratch app folder; `answer(blocks)` is what the browser page prints.
+async function preview(text, answer) {
+  const dir = mkdtempSync(join(tmpdir(), "am-markdown-mermaid-"));
+  const file = join(dir, "D.md"), cache = join(dir, "data", "am-markdown");
+  mkdirSync(cache, { recursive: true });
+  writeFileSync(file, text);
+  await reset({ props: { file, on: null }, panes: [] });
+  state.appHome = dir;
+  state.calls.length = 0;
+  state.execAnswer = (command, args) => {
+    const html = readFileSync(fileURLToPath(args.at(-1)), "utf8");
+    const out = answer(JSON.parse(html.match(/BLOCKS = (.*);\n/)[1]), html);
+    return out && { code: 0, stderr: "", stdout: `<pre id="out">${JSON.stringify(out).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")}</pre>` };
+  };
+  const view = new MdMenu();
+  view.init(null, cxFor());
+  await until(() => view.text !== null, "the file to be read");
+  return { view, cache, draw: () => index(view.render(cxFor())) };
+}
+const execs = () => state.calls.filter((c) => c.kind === "exec");
+const PIC = { w: 1000, h: 400, png: "data:image/png;base64,AAAA" };
+
+test("a file is split at its closed mermaid fences only", () => {
+  const of = (s) => mermaid.parts(s).map((p) => (p.code !== undefined ? ["code", p.code] : ["md", p.md]));
+  assert.deepEqual(of("a\n```mermaid\nx\n```\nb"), [["md", "a"], ["code", "x"], ["md", "b"]]);
+  assert.deepEqual(of("a\r\n```mermaid\r\nx\r\n```\r\n"), [["md", "a"], ["code", "x"]]);
+  assert.deepEqual(of("~~~mermaid\nx\n~~~"), [["code", "x"]]);
+  const quoted = "````md\n```mermaid\nx\n```\n````";
+  assert.deepEqual(of(quoted), [["md", quoted]], "an example inside another fence is not a diagram");
+  assert.deepEqual(of("```mermaid\nx"), [["md", "```mermaid\nx"]], "an open fence (a file being written) stays text");
+  assert.notEqual(mermaid.keyOf("x", true), mermaid.keyOf("x", false), "each theme has its own picture");
+});
+
+test("a mermaid block is drawn once, from the cache after that, and the text around it stays", async () => {
+  const p = await preview(`# Before\n\n\`\`\`mermaid\n${FLOW}\n\`\`\`\n\nAfter`, () => [PIC]);
+  assert.match(textOf(p.draw()), /Before.*flowchart LR.*Drawing….*After/s);
+  await until(() => Object.keys(p.view.drawn).length === 1, "the picture");
+  const root = p.draw();
+  const pic = all(root).find((n) => n.kind === "image");
+  assert.match(pic.arg, /^data\/am-markdown\/[0-9a-f]{16}\.svg$/, "a path under the app's folder");
+  assert.match(textOf(root), /Before.*After/s);
+  assert.doesNotMatch(textOf(root), /flowchart/);
+  assert.equal(execs().length, 1);
+  const again = await mermaid.draw([FLOW], true);
+  assert.equal(again[mermaid.keyOf(FLOW, true)].path, pic.arg);
+  assert.equal(execs().length, 1, "the cached picture needs no browser");
+});
+
+test("a diagram's source can't leave its page's script, and the page can't use the network", async () => {
+  const evil = "flowchart LR\n A[\"</script><script>x()</script>\"]";
+  let page;
+  const p = await preview(`\`\`\`mermaid\n${evil}\n\`\`\``, (blocks, html) => { page = html; assert.deepEqual(blocks, [evil]); return [PIC]; });
+  p.draw();
+  await until(() => page, "the page");
+  assert.equal(page.match(/<\/script>/g).length, 2, "only the page's own two scripts end");
+  assert.match(page, /default-src 'none'/);
+});
+
+test("a block that can't be drawn keeps its code and says why", async () => {
+  const p = await preview(`\`\`\`mermaid\n${FLOW}\n\`\`\``, () => [{ error: "Parse error <line 2>" }]);
+  p.draw();
+  await until(() => Object.keys(p.view.drawn).length === 1, "the answer");
+  assert.match(textOf(p.draw()), /flowchart LR.*Can't draw this diagram: Parse error <line 2>/s);
+
+  const none = await preview(`\`\`\`mermaid\n${FLOW}\n\`\`\``, () => null);
+  state.execFault = () => new Error("not installed");
+  try {
+    none.draw();
+    await until(() => Object.keys(none.view.drawn).length === 1, "the refusal");
+  } finally { state.execFault = null; }
+  assert.match(textOf(none.draw()), /flowchart LR.*Chrome or Edge not found/s);
+});
+
+test("a diagram's size: auto shrinks a tall one, - and + step and are kept, a click toggles full size", async () => {
+  const p = await preview(`\`\`\`mermaid\n${FLOW}\n\`\`\``, () => [{ ...PIC, h: 2600 }]);
+  p.draw();
+  await until(() => Object.keys(p.view.drawn).length === 1, "the picture");
+  const key = mermaid.keyOf(FLOW, true), zoom = () => state.shared.get("am.markdown.zoom")?.[key];
+  assert.match(textOf(p.draw()), /50%/);
+  assert.equal(nodes.has("md-auto-0"), false);
+  nodes.get("md-more-0").click(null, cxFor());
+  assert.equal(zoom(), 0.6);
+  assert.match(textOf(p.draw()), /60%.*Auto/);
+  nodes.get("md-less-0").click(null, cxFor());
+  p.draw();
+  nodes.get("md-less-0").click(null, cxFor());
+  assert.equal(zoom(), 0.4);
+  p.draw();
+  nodes.get("md-auto-0").click(null, cxFor());
+  assert.equal(zoom(), undefined);
+  p.draw();
+  nodes.get("md-pic-0").click(null, cxFor());
+  assert.equal(zoom(), 1);
+  p.draw();
+  nodes.get("md-pic-0").click(null, cxFor());
+  assert.equal(zoom(), undefined);
+});
+
+test("drawing removes the month-old pictures, and only those", async () => {
+  const p = await preview(`\`\`\`mermaid\n${FLOW}\n\`\`\``, () => [PIC]);
+  const DAY = 86400000, a = "a".repeat(16), b = "b".repeat(16);
+  for (const [k, days] of [[a, 31], [b, 29]]) {
+    writeFileSync(join(p.cache, `${k}.json`), JSON.stringify({ w: 1, h: 1, path: "x", at: Date.now() - days * DAY }));
+    writeFileSync(join(p.cache, `${k}.svg`), "<svg/>");
+  }
+  writeFileSync(join(p.cache, "notes.json"), "{}");
+  p.draw();
+  await until(() => Object.keys(p.view.drawn).length === 1, "the picture");
+  const left = readdirSync(p.cache);
+  assert.equal(left.some((f) => f.startsWith(a)), false);
+  assert.ok(left.includes(`${b}.svg`) && left.includes(`${b}.json`) && left.includes("notes.json"));
+  assert.equal(left.some((f) => f.endsWith(".html")), false, "the browser's page goes once it is drawn");
 });

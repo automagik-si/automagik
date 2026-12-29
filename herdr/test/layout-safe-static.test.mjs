@@ -80,6 +80,10 @@ export function scan(repo = REPO) {
  * am/ copy shares it), `call` as scan() folds it, `count` how many times each scanned copy holds it.
  */
 export const ALLOWLIST = [
+  ["herdr/mods/am-markdown/vendor/mermaid.min.js", "unlink(e)", 1, "the vendored mermaid library, unchanged: its linker's method on a parsed document in memory, run only in the headless browser page, no file"],
+  ["herdr/mods/am-markdown/mermaid.js", "fs.unlink(`${dir}/${name}`)", 1, "prune: a drawn diagram's size file in the preview's own cache (data/am-markdown), a month old"],
+  ["herdr/mods/am-markdown/mermaid.js", "fs.unlink(`${dir}/${key}.svg`)", 1, "prune: that diagram's picture in the same cache (data/am-markdown)"],
+  ["herdr/mods/am-markdown/mermaid.js", "fs.unlink(sheet)", 1, "draw: the page it just wrote for the headless browser, in the same cache (data/am-markdown)"],
   ["herdr/mods/am-mods/core.js", "run(io, \"mv\", [path, to])", 1, "am-mods runs inside Herdr through its io and cannot load layoutSafe.mjs: moveAside, a package's mods/ folder or layouts/ file moved to automagik-herdr/backup (never deleted). Remove is guarded in main.js removeGuard (layoutGuard, packageLayoutGuard); an update keeps the shown layout it no longer ships (applyInstall held, #431) and a mod it no longer ships that the shown layout's blocks name (applyInstall heldMods, #490); matrix: package update and package remove rows"],
   ["herdr/mods/am-mods/core.js", "run(io, \"cp\", [\"-RP\", `${src}/.`, `${dst}/`])", 1, "carryPrivate: a mod's private paths copied into its staged folder (automagik-herdr/staging), never into mods/"],
   ["herdr/mods/am-mods/core.js", "run(io, \"rm\", [\"-rf\", dst])", 1, "carryPrivate: a path inside the staged folder (automagik-herdr/staging) replaced by the person's copy"],
