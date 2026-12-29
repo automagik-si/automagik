@@ -88,11 +88,7 @@ A build follows its own channel: a stable release only moves to newer stable rel
 
 ## Was it called Omni?
 
-Until October 2026 this app was called Omni. An installed Omni updates itself into Automagik like any other update (the notice still says **Omni X is ready**: the old app shows it), and keeps everything: your Bots, chats, memory, settings and the Omni you linked. Nothing to do.
-
-- **Mac:** the app updates where it is, so its file in Applications stays **Omni**, and Finder, Launchpad and the Dock may go on showing that name, while its window and menu bar say Automagik. You can rename it to Automagik in Finder (quit it first); it keeps updating either way. Don't also install Automagik-Mac.dmg next to it: that gives you two copies of one app.
-- **Linux AppImage:** the new AppImage takes the old one's place in the same folder, named `Automagik-<version>-linux-x86_64.AppImage`. One whose name has no version in it (say, one you renamed) is replaced under its own name.
-- **Linux .deb:** install the new .deb over the old one, as with any update. It is still the package `omni`, so it replaces the old one cleanly.
+Until October 2026 this app was called Omni. That old app does not update itself into Automagik: install Automagik fresh, as described above. It starts empty, because it keeps its data in a folder of its own, and your old app's data stays where it is (`.omni/desktop` in your home folder). Remove the old app when you no longer need it.
 
 ## Your data
 
@@ -113,4 +109,4 @@ Something not working, or an idea? [Open an issue](https://github.com/automagik-
 
 ---
 
-<sub>For developers: this is the Automagik desktop app (until 3.261023.x named Omni): Automagik's Bot team and welcome with [Omni](https://github.com/automagik-si/omni)'s channels and canvases, on a DeepSeek Harness of its own. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. It was automagik-dev/omni-desktop until 2.261023.x; those installs update into it. How it's built, released and updated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Apache-2.0.</sub>
+<sub>For developers: this is the Automagik desktop app (until 3.261023.x named Omni): Automagik's Bot team and welcome with [Omni](https://github.com/automagik-si/omni)'s channels and canvases, on a DeepSeek Harness of its own. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. It was automagik-dev/omni-desktop until 2.261023.x; builds up to 3.11.x do not update into it. How it's built, released and updated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Apache-2.0.</sub>

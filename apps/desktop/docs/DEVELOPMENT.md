@@ -4,7 +4,7 @@ The [README](../README.md) is for people who use the app. This page is for peopl
 
 It is Automagik's Bot team on a [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (dsh) of its own, with the plugins already in it: the Bot team and the welcome from this repository (`apps/bots-dsh`, `apps/welcome-dsh`), and Omni's channels and canvases from one Omni release (`omni.json`). The app carries Automagik's version (`3.N.0`, the repository's), like the plugins built beside it.
 
-Until 2.261023.x it was automagik-dev/omni-desktop, versioned as the Omni release it carried, and until 3.261023.x it was named Omni. Its last release there is this app, so an installed omni-desktop updates into it and then follows this repository's releases. On its first start an update moves the profile from the old plugin names (`@automagik/omni-dsh`, `@automagik/omni-ai-dsh`) to the new ones, keeping every setting row, and the Bot team's home is untouched (`src/dsh.js` `migrateRenamed`).
+Until 2.261023.x it was automagik-dev/omni-desktop, versioned as the Omni release it carried, and until 3.261023.x it was named Omni. Builds up to 3.11.x do not update into this one (below). On its first start an update moves the profile from the old plugin names (`@automagik/omni-dsh`, `@automagik/omni-ai-dsh`) to the new ones, keeping every setting row (`src/dsh.js` `migrateRenamed`).
 
 ### The name and the installed identity
 
@@ -21,9 +21,9 @@ The app is **Automagik** wherever a person sees it: the bundle and its menu bar,
 
 There are no keychain items to carry: Electron keeps its cookies unencrypted (the cookie-encryption fuse is off), the secure token store (`src/secure-tokens.js`) is written only when the person's sign-in is switched on, and its credentials are the files above.
 
-A team proving a build on a clean home beside the person's own launches it with `AUTOMAGIK_USER_DATA=<folder>`. The setting is read before Electron's paths are pinned and before the single-instance lock: `appData`, `userData` and `sessionData` all become that folder (made first if it is not there), and the lock follows `userData`, so the copy runs beside the person's app without touching its storage or handing off to its window. Unset or blank, the paths and the lock are exactly as in the table above.
+An update of a versioned AppImage puts `Automagik-<version>-linux-x86_64.AppImage` in the same folder (electron-updater keeps a name without a version as it is).
 
-What an updated install shows: the update into the rename is announced by the installed app, so that one notice still reads "Omni <version> is ready"; after the restart the window, title bar, later notices and (macOS) menu bar and About say Automagik. On macOS the updater replaces the bundle where it is, so it stays `/Applications/Omni.app` (with `CFBundleName` and `CFBundleDisplayName` Automagik and the executable `Contents/MacOS/Automagik`), and Finder, Launchpad and the Dock may keep showing the file's name until the person renames it; a fresh install from the dmg is `Automagik.app`. A versioned AppImage is replaced by `Automagik-<version>-linux-x86_64.AppImage` in the same folder (electron-updater keeps a name without a version as it is).
+A team proving a build on a clean home beside the person's own launches it with `AUTOMAGIK_USER_DATA=<folder>`. The setting is read before Electron's paths are pinned and before the single-instance lock: `appData`, `userData` and `sessionData` all become that folder (made first if it is not there), and the lock follows `userData`, so the copy runs beside the person's app without touching its storage or handing off to its window. Unset or blank, the paths and the lock are exactly as in the table above.
 
 > Labs: macOS (Apple silicon, signed and notarized) and Linux x64 (AppImage, deb; also WSL with WSLg). Windows itself is not supported.
 
