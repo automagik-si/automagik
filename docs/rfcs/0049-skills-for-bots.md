@@ -186,7 +186,8 @@ shown, only its kind and place.
 ### The model review
 
 On top of the gate, a model reads the skill as a second, independent reviewer. The local check
-above stays the **gate**: only its verdict decides block, warn or pass.
+above stays the **gate**: only its verdict decides block, warn or pass. A save on the Skills screen
+also needs a finished review (R49-6).
 
 - **When.** After the gate, for each new content hash: a new skill (any way in), an edit, a
   replace, a link update before Apply, a Bot's save, and each existing skill moved at the
@@ -269,8 +270,8 @@ existing card, row and button styles; it is always shown, also when the library 
   a **Remove** button.
 - **Add skill** opens a select over the library skills not yet active on this Bot; picking one makes
   it active (the existing `bot-capability` endpoint). Before it is made active, the skill's model
-  review findings, or the line saying no second model reviewed it, show beside the pick; the person
-  confirms once when there are findings. For a Bot-created skill the gate's findings show there too,
+  review findings show beside the pick; the person confirms once when there are findings. For a
+  Bot-created skill the gate's findings show there too,
   and one the gate blocks cannot be added by the person (the reason is shown); the Bots that already
   use it keep it ("Bot-created skills"). The button stays to add more. With an empty library, the
   select shows one line that opens Settings → Skills.
@@ -534,9 +535,9 @@ Ruled by the lead on 2026-11-24; each is folded into the Design above.
    name is refused at creation with the reason.
 5. **Private links that need a token:** not in this RFC; public links only.
 6. **Model-assisted review:** added on top of the local deterministic check, which stays the
-   gate; it runs as a fresh call on a different model when one is available (else the gate alone,
-   and the person is told), shows its findings before activation or Apply, never passes what the
-   gate blocks, and only reports on Bot-created skills.
+   gate; it runs as a fresh call on the background model, else on the first Main Bot's model
+   (R49-6), shows its findings before activation or Apply, never passes what the gate blocks, and
+   only reports on Bot-created skills.
 7. **Herdr-only bots:** no skills until the shared registry can carry them (its own RFC); workers
    inherit only from Bots of this machine's team.
 8. **Limits:** 64 KiB `SKILL.md`, 256 files, 1 MiB per file, 5 MiB in all, an 8,000-character
@@ -576,14 +577,14 @@ routes until a vault delivery ships; Skills do not depend on #1271.
 - R49-5 ("Storage and privacy", "The model review"): the gate check stays local; skill content
   reaches a model provider on two named occasions only, the background review and a Bot's use.
 
-## Amendment (2026-12-29, R49-6)
-
-- R49-6 ("The model review") replaces R49-1's path without a reviewer. Every skill save needs a
-  finished model review (#2128, since v3.175.13). When the background model cannot review, the
-  review restarts on the first Main Bot's model (#2167, since v3.178.2). When neither can, the save
-  is refused; the gate never runs alone.
-
 - R49D-1 (2026-11-24): the Secrets row and check table use "Not set for this Bot" when neither
   route supplies the key. The status does not affect the pinned verdict.
 - R49D-2 (2026-11-24): the size limits are mandatory before save for every new or edited skill, Bot
   saves included.
+
+## Amendment (2026-12-29, R49-6)
+
+- R49-6 ("The model review") replaces R49-1's path without a reviewer, for skills saved on the
+  Skills screen. Such a save needs a finished model review (#2128, since v3.175.13). When the
+  background model cannot review, the review restarts on the first Main Bot's model (#2167, since
+  v3.178.2). When neither can, the save is refused.
