@@ -12,6 +12,7 @@
   // The provider's query exactly as it arrived. It is read here and sent back whole; it is
   // never edited, sorted or rebuilt, and nothing in it is trusted for display.
   const page = document.body.dataset.page;
+  const { t, speak: changeLanguage } = window.idWords;
   const oauthQuery = window.location.search.slice(1);
   const asked = new URLSearchParams(oauthQuery);
   const clientId = asked.get('client_id') || '';
@@ -44,136 +45,140 @@
     window.history.replaceState(null, '', window.location.pathname + window.location.search);
   }
 
-  const T = {
-    moment: 'One moment…',
-    passkey: 'A passkey is your fingerprint, face or screen lock. No password.',
-    prompt: 'Follow the prompt on your device.',
-    promptSave: 'Follow the prompt to save your passkey.',
-    waiting: 'Waiting for your passkey…',
-    checking: 'Checking…',
-    cancelled: 'Cancelled. Try again whenever you’re ready.',
-    failedUse: 'That passkey didn’t work here. Try again, or create a new one.',
-    failedSave: 'The passkey wasn’t saved. Try again.',
-    already: 'This device already has your passkey. Use it to continue.',
-    cannot: 'This device can’t make a passkey here. Try another one.',
-    unsupported: 'This browser can’t use passkeys.',
-    unsupportedNote: 'Open this page in an up-to-date Safari, Chrome, Edge or Firefox.',
-    unsupportedWhatsApp: 'This browser can’t use passkeys. Use WhatsApp.',
-    invite: 'New accounts need an invitation. Open the link from yours.',
-    inviteBad: 'That invitation isn’t valid or has run out. Ask for a new one.',
-    inviteUsed: 'That invitation was already used. Sign in instead.',
-    recover: 'Save a new passkey. This signs your account out on all devices.',
-    recoverBad: 'This recovery link isn’t valid or has expired.',
-    recoverUsed: 'This recovery link was already used.',
-    recoverNote: 'Ask Automagik support for a new recovery link if you still can’t sign in.',
-    recovered: 'New passkey saved. Use it to sign in again.',
-    waInvite: 'This number has no account yet. New accounts need an invitation.',
-    saved: 'Passkey saved. You’re in!',
-    in: 'You’re in!',
-    here: 'You’re already signed in on this browser.',
-    again: 'Please sign in again.',
-    signedOut: 'Signed out.',
-    back: name => `Taking you back to ${name}…`,
-    backPlain: 'Taking you back…',
-    returned: name => `All set. You can go back to ${name}.`,
-    close: 'You can close this page.',
-    useWhatsApp: 'Use WhatsApp',
-    startAgain: 'Start again',
-    waStarting: 'Getting your message ready…',
-    waStart: 'Starting…',
-    waOpen: 'Open WhatsApp and press send. I’ll wait right here.',
-    waScan: 'Scan the code with your phone, then press send in WhatsApp. I’ll wait right here.',
-    waStepOpen: 'Open WhatsApp with the button below.',
-    waStepScan: 'Scan the code with your phone’s camera.',
-    waOpenHere: 'Open WhatsApp on this computer',
-    waLeft: time => `Waiting for your message · ${time}`,
-    waStill: 'Waiting for your message…',
-    waSlow: 'Checking a little slower for a moment.',
-    waExpired: 'That code ran out. Start again for a new one.',
-    rate: 'Too many tries. Take a short break.',
-    tryIn: left => `Try again in ${left} s`,
-    offline: 'Can’t reach Automagik. Check your connection.',
-    broken: 'Something went wrong on our side.',
-    expiredTitle: 'This link has expired',
-    expired: 'Let’s start over.',
-    expiredNote: 'Go back to the app you came from and start again.',
-    trust: name => `${name} never sees your passkey.`,
-    allowing: 'Allowing…',
-    cancelling: 'Cancelling…',
-    allowed: ['Allowed', 'Done!'],
-    refused: ['Cancelled', 'No problem.'],
-    timedOut: 'Your sign-in timed out.',
-    notAllowed: 'This account can’t allow that.',
-    notAllowedNote: name => `Go back to ${name} and try another account.`,
+  // The page's words, in its language (i18n.js). `T` is made again when the language changes.
+  const words = () => ({
+    moment: t('One moment…'),
+    passkey: t('A passkey is your fingerprint, face or screen lock. No password.'),
+    prompt: t('Follow the prompt on your device.'),
+    promptSave: t('Follow the prompt to save your passkey.'),
+    waiting: t('Waiting for your passkey…'),
+    checking: t('Checking…'),
+    cancelled: t('Cancelled. Try again whenever you’re ready.'),
+    failedUse: t('That passkey didn’t work here. Try again, or create a new one.'),
+    failedSave: t('The passkey wasn’t saved. Try again.'),
+    already: t('This device already has your passkey. Use it to continue.'),
+    cannot: t('This device can’t make a passkey here. Try another one.'),
+    unsupported: t('This browser can’t use passkeys.'),
+    unsupportedNote: t('Open this page in an up-to-date Safari, Chrome, Edge or Firefox.'),
+    unsupportedWhatsApp: t('This browser can’t use passkeys. Use WhatsApp.'),
+    invite: t('New accounts need an invitation. Open the link from yours.'),
+    inviteBad: t('That invitation isn’t valid or has run out. Ask for a new one.'),
+    inviteUsed: t('That invitation was already used. Sign in instead.'),
+    recover: t('Save a new passkey. This signs your account out on all devices.'),
+    recoverBad: t('This recovery link isn’t valid or has expired.'),
+    recoverUsed: t('This recovery link was already used.'),
+    recoverNote: t('Ask Automagik support for a new recovery link if you still can’t sign in.'),
+    recovered: t('New passkey saved. Use it to sign in again.'),
+    waInvite: t('This number has no account yet. New accounts need an invitation.'),
+    saved: t('Passkey saved. You’re in!'),
+    in: t('You’re in!'),
+    here: t('You’re already signed in on this browser.'),
+    again: t('Please sign in again.'),
+    signedOut: t('Signed out.'),
+    back: name => t('Taking you back to {name}…', { name }),
+    backPlain: t('Taking you back…'),
+    returned: name => t('All set. You can go back to {name}.', { name }),
+    close: t('You can close this page.'),
+    useWhatsApp: t('Use WhatsApp'),
+    startAgain: t('Start again'),
+    waStarting: t('Getting your message ready…'),
+    waStart: t('Starting…'),
+    waOpen: t('Open WhatsApp and press send. I’ll wait right here.'),
+    waScan: t('Scan the code with your phone, then press send in WhatsApp. I’ll wait right here.'),
+    waStepOpen: t('Open WhatsApp with the button below.'),
+    waStepScan: t('Scan the code with your phone’s camera.'),
+    waOpenHere: t('Open WhatsApp on this computer'),
+    waLeft: time => t('Waiting for your message · {time}', { time }),
+    waStill: t('Waiting for your message…'),
+    waSlow: t('Checking a little slower for a moment.'),
+    waExpired: t('That code ran out. Start again for a new one.'),
+    rate: t('Too many tries. Take a short break.'),
+    tryIn: left => t('Try again in {seconds} s', { seconds: left }),
+    offline: t('Can’t reach Automagik. Check your connection.'),
+    broken: t('Something went wrong on our side.'),
+    expiredTitle: t('This link has expired'),
+    expired: t('Let’s start over.'),
+    expiredNote: t('Go back to the app you came from and start again.'),
+    trust: name => t('{name} never sees your passkey.', { name }),
+    allowing: t('Allowing…'),
+    cancelling: t('Cancelling…'),
+    allowed: [t('Allowed'), t('Done!')],
+    refused: [t('Cancelled'), t('No problem.')],
+    timedOut: t('Your sign-in timed out.'),
+    notAllowed: t('This account can’t allow that.'),
+    notAllowedNote: name => t('Go back to {name} and try another account.', { name }),
     scopes: {
-      openid: ['Know it’s you', 'Your Automagik ID'],
-      profile: ['See your profile', 'Your name and picture'],
-      offline_access: ['Stay connected', 'Keeps working while you’re away'],
-      'omni:attachments:read': ['See your Omni connections', 'Check which Omni instances are attached'],
-      'omni:attachments:write': ['Attach or detach an Omni', 'Start or cancel Omni pairing sessions'],
-      'alex:chat:read': ['Read Alex chats', 'View chat threads and message history'],
-      'alex:identity:read': ['Read Alex identity', 'View Alex instance identity and profile settings'],
-      'alex:jobs:read': ['Read Alex jobs', 'View background job status and history'],
-      'alex:mounts:read': ['Read Alex mounts', 'View configured workspace and data mounts'],
-      'alex:telemetry:read': ['Read Alex telemetry', 'View instance telemetry and health metrics'],
-      'alex:telemetry:voice:read': ['Read voice telemetry', 'View voice session telemetry and metrics'],
-      'alex:telemetry:waves:read': ['Read waves telemetry', 'View waves telemetry and stream metrics'],
-      'alex:boletim:build': ['Build Alex bulletins', 'Generate and compile bulletin outputs'],
-      'alex:boletim:read': ['Read Alex bulletins', 'View generated bulletins and drafts'],
-      'alex:boletim:review': ['Review Alex bulletins', 'Submit bulletin reviews and approvals'],
-      'alex:chat:cancel': ['Cancel Alex chats', 'Stop active chat responses and runs'],
-      'alex:chat:send': ['Send Alex messages', 'Send prompts and messages to Alex'],
-      'alex:datasets:read': ['Read Alex datasets', 'View training and evaluation datasets'],
-      'alex:datasets:write': ['Write Alex datasets', 'Create or update dataset entries'],
-      'alex:guard:propose': ['Propose guard changes', 'Submit safety and guard policy proposals'],
-      'alex:guard:read': ['Read Alex guards', 'View safety guard rules and evaluations'],
-      'alex:identity:preview': ['Preview Alex identity', 'Preview pending identity configuration changes'],
-      'alex:jobs:cancel': ['Cancel Alex jobs', 'Stop running background jobs'],
-      'alex:judge:read': ['Read Alex judge runs', 'View evaluation judge scores and results'],
-      'alex:judge:run': ['Run Alex judge', 'Execute evaluation judge runs'],
-      'alex:labels:read': ['Read Alex labels', 'View dataset and run labels'],
-      'alex:labels:write': ['Write Alex labels', 'Create or update dataset and run labels'],
-      'alex:ontology:read': ['Read Alex ontology', 'View ontology definitions and schemas'],
-      'alex:ontology:write': ['Write Alex ontology', 'Create or update ontology definitions'],
-      'alex:simworld:read': ['Read SimWorld runs', 'View simulation worlds and run results'],
-      'alex:simworld:run': ['Run SimWorld simulations', 'Start and execute simulation runs'],
-      'alex:deploy:apply': ['Apply Alex deployments (privileged)', 'Apply deployment changes to this Alex instance'],
-      'alex:deploy:plan': ['Plan Alex deployments (privileged)', 'Generate deployment plans for this Alex instance'],
-      'alex:deploy:read': ['Read Alex deployments (privileged)', 'Inspect deployment state and manifests'],
-      'alex:deploy:rollback': ['Rollback Alex deployments (privileged)', 'Roll back this Alex instance to an earlier release'],
-      'alex:fleet:control': ['Control Alex fleet (privileged)', 'Start, stop, or reconfigure fleet nodes'],
-      'alex:fleet:read': ['Read Alex fleet (privileged)', 'Inspect fleet topology and node status'],
-      'alex:guard:write': ['Write Alex guards (privileged)', 'Modify active safety and guard policies'],
-      'alex:identity:write': ['Write Alex identity (privileged)', 'Modify Alex instance identity configuration'],
-      'alex:mounts:write': ['Write Alex mounts (privileged)', 'Attach, modify, or remove workspace mounts'],
+      openid: [t('Know it’s you'), t('Your Automagik ID')],
+      profile: [t('See your profile'), t('Your name and picture')],
+      offline_access: [t('Stay connected'), t('Keeps working while you’re away')],
+      'omni:attachments:read': [t('See your Omni connections'), t('Check which Omni instances are attached')],
+      'omni:attachments:write': [t('Attach or detach an Omni'), t('Start or cancel Omni pairing sessions')],
+      'alex:chat:read': [t('Read Alex chats'), t('View chat threads and message history')],
+      'alex:identity:read': [t('Read Alex identity'), t('View Alex instance identity and profile settings')],
+      'alex:jobs:read': [t('Read Alex jobs'), t('View background job status and history')],
+      'alex:mounts:read': [t('Read Alex mounts'), t('View configured workspace and data mounts')],
+      'alex:telemetry:read': [t('Read Alex telemetry'), t('View instance telemetry and health metrics')],
+      'alex:telemetry:voice:read': [t('Read voice telemetry'), t('View voice session telemetry and metrics')],
+      'alex:telemetry:waves:read': [t('Read waves telemetry'), t('View waves telemetry and stream metrics')],
+      'alex:boletim:build': [t('Build Alex bulletins'), t('Generate and compile bulletin outputs')],
+      'alex:boletim:read': [t('Read Alex bulletins'), t('View generated bulletins and drafts')],
+      'alex:boletim:review': [t('Review Alex bulletins'), t('Submit bulletin reviews and approvals')],
+      'alex:chat:cancel': [t('Cancel Alex chats'), t('Stop active chat responses and runs')],
+      'alex:chat:send': [t('Send Alex messages'), t('Send prompts and messages to Alex')],
+      'alex:datasets:read': [t('Read Alex datasets'), t('View training and evaluation datasets')],
+      'alex:datasets:write': [t('Write Alex datasets'), t('Create or update dataset entries')],
+      'alex:guard:propose': [t('Propose guard changes'), t('Submit safety and guard policy proposals')],
+      'alex:guard:read': [t('Read Alex guards'), t('View safety guard rules and evaluations')],
+      'alex:identity:preview': [t('Preview Alex identity'), t('Preview pending identity configuration changes')],
+      'alex:jobs:cancel': [t('Cancel Alex jobs'), t('Stop running background jobs')],
+      'alex:judge:read': [t('Read Alex judge runs'), t('View evaluation judge scores and results')],
+      'alex:judge:run': [t('Run Alex judge'), t('Execute evaluation judge runs')],
+      'alex:labels:read': [t('Read Alex labels'), t('View dataset and run labels')],
+      'alex:labels:write': [t('Write Alex labels'), t('Create or update dataset and run labels')],
+      'alex:ontology:read': [t('Read Alex ontology'), t('View ontology definitions and schemas')],
+      'alex:ontology:write': [t('Write Alex ontology'), t('Create or update ontology definitions')],
+      'alex:simworld:read': [t('Read SimWorld runs'), t('View simulation worlds and run results')],
+      'alex:simworld:run': [t('Run SimWorld simulations'), t('Start and execute simulation runs')],
+      'alex:deploy:apply': [t('Apply Alex deployments (privileged)'), t('Apply deployment changes to this Alex instance')],
+      'alex:deploy:plan': [t('Plan Alex deployments (privileged)'), t('Generate deployment plans for this Alex instance')],
+      'alex:deploy:read': [t('Read Alex deployments (privileged)'), t('Inspect deployment state and manifests')],
+      'alex:deploy:rollback': [t('Rollback Alex deployments (privileged)'), t('Roll back this Alex instance to an earlier release')],
+      'alex:fleet:control': [t('Control Alex fleet (privileged)'), t('Start, stop, or reconfigure fleet nodes')],
+      'alex:fleet:read': [t('Read Alex fleet (privileged)'), t('Inspect fleet topology and node status')],
+      'alex:guard:write': [t('Write Alex guards (privileged)'), t('Modify active safety and guard policies')],
+      'alex:identity:write': [t('Write Alex identity (privileged)'), t('Modify Alex instance identity configuration')],
+      'alex:mounts:write': [t('Write Alex mounts (privileged)'), t('Attach, modify, or remove workspace mounts')],
     },
-    otherScope: 'Other access this app asks for',
-    claims: 'Extra details',
+    otherScope: t('Other access this app asks for'),
+    claims: t('Extra details'),
     // Connect a device (RFC 8628) and the loopback sign-in's last page.
-    deviceEnter: 'Enter the code your terminal shows.',
-    deviceType: 'Type the code from your terminal, like ABCD-EFGH.',
-    deviceWrong: 'That code isn’t right. Check your terminal and try again.',
-    deviceTrust: name => `Allow ${name} only if you started it and the code matches.`,
-    deviceCode: code => `Code ${code}`,
-    deviceSignIn: 'Sign in with your passkey first.',
-    devicePasskey: 'Use your passkey to connect the device.',
-    deviceDone: name => `You’re signed in to ${name} — you can close this tab and return to your terminal.`,
-    deviceRefused: 'Nothing was connected. You can close this tab.',
-    deviceUsedTitle: 'This code was used',
-    deviceUsed: 'That code was already answered.',
-    deviceExpiredTitle: 'This code has expired',
-    deviceExpired: 'That code ran out.',
-    deviceAgain: 'Start the sign-in again in your terminal for a new code.',
-    deviceOther: 'That code belongs to another account.',
-    deviceOtherNote: 'Sign in with the account that started it, or start again in your terminal.',
-    toDevice: 'Taking you back to your device…',
-    resource: name => `Use ${name}`,
-    resourceNote: 'Its requests carry your Automagik ID',
-    signedInAs: name => `Signed in as ${name}`,
-    signedInId: 'Signed in with Automagik ID',
-    closeTab: 'You can close this tab and return to your terminal.',
-    allSet: 'All set!',
-  };
+    deviceEnter: t('Enter the code your terminal shows.'),
+    deviceType: t('Type the code from your terminal, like ABCD-EFGH.'),
+    deviceWrong: t('That code isn’t right. Check your terminal and try again.'),
+    deviceTrust: name => t('Allow {name} only if you started it and the code matches.', { name }),
+    deviceCode: code => t('Code {code}', { code }),
+    deviceSignIn: t('Sign in with your passkey first.'),
+    devicePasskey: t('Use your passkey to connect the device.'),
+    deviceDone: name => t('You’re signed in to {name} — you can close this tab and return to your terminal.', { name }),
+    deviceRefused: t('Nothing was connected. You can close this tab.'),
+    deviceUsedTitle: t('This code was used'),
+    deviceUsed: t('That code was already answered.'),
+    deviceExpiredTitle: t('This code has expired'),
+    deviceExpired: t('That code ran out.'),
+    deviceAgain: t('Start the sign-in again in your terminal for a new code.'),
+    deviceOther: t('That code belongs to another account.'),
+    deviceOtherNote: t('Sign in with the account that started it, or start again in your terminal.'),
+    toDevice: t('Taking you back to your device…'),
+    resource: name => t('Use {name}', { name }),
+    resourceNote: t('Its requests carry your Automagik ID'),
+    signedInAs: name => t('Signed in as {name}', { name }),
+    signedInId: t('Signed in with Automagik ID'),
+    closeTab: t('You can close this tab and return to your terminal.'),
+    allSet: t('All set!'),
+  });
+  let T = words();
+  // The signed-in person's own language, or the browser's when they chose none or signed out.
+  function speak(user) { if (changeLanguage(user?.locale)) T = words(); }
 
   const $ = id => document.getElementById(id);
   const scene = $('scene');
@@ -445,20 +450,20 @@
     };
   }
 
-  const savedNotes = {
+  const savedNotes = saved => ({
     synced: {
-      going: 'Synced to your other devices. Add a backup any time in your account:',
-      done: 'Your password manager keeps this passkey and syncs it to your other devices. A backup somewhere else keeps you in if you ever lose access to it.',
+      going: t('Synced to your other devices. Add a backup any time in your account:'),
+      done: t('Your password manager keeps this passkey and syncs it to your other devices. A backup somewhere else keeps you in if you ever lose access to it.'),
     },
     device: {
-      going: 'Saved on this device only. Add a backup soon in your account:',
-      done: 'This passkey is saved on this device only. If the device is lost or reset, you can’t sign in. Add a backup now, while you’re here.',
+      going: t('Saved on this device only. Add a backup soon in your account:'),
+      done: t('This passkey is saved on this device only. If the device is lost or reset, you can’t sign in. Add a backup now, while you’re here.'),
     },
     unknown: {
-      going: 'Add a backup passkey any time in your account:',
-      done: 'Your browser or password manager keeps this passkey. Add a backup so losing one device never locks you out.',
+      going: t('Add a backup passkey any time in your account:'),
+      done: t('Your browser or password manager keeps this passkey. Add a backup so losing one device never locks you out.'),
     },
-  };
+  })[saved];
 
   function savedLocation(credential) {
     try {
@@ -478,7 +483,7 @@
   }
 
   function savedGoing(saved) {
-    $('going-note').textContent = savedNotes[saved].going;
+    $('going-note').textContent = savedNotes(saved).going;
     $('account-address').textContent = window.location.host + '/account';
     $('going-note').hidden = $('saved-chip').hidden = false;
     const bar = $('saved-progress');
@@ -493,19 +498,21 @@
     star.style.setProperty('--y', '36px');
     empty.style.setProperty('--x', '28%');
     empty.style.setProperty('--y', '28px');
-    $('done-note').textContent = savedNotes[saved].done;
+    $('done-note').textContent = savedNotes(saved).done;
     mini.hidden = $('backup-link').hidden = false;
   }
 
   // Signed in. The service may already have resumed the request; otherwise ask it to.
   async function entered(result, created, omitted, saved) {
     signedIn = true;
+    // Some answers name nobody, only an address: the page keeps the language it has.
+    if (result?.user && 'locale' in result.user) speak(result.user);
     // A ticket is spent once it has made an account, and kept for nothing else.
     ticket = '';
     if (!hasRequest) return done(created, saved);
     mood('jump');
     say(created ? T.saved : T.in);
-    going('You’re signed in');
+    going(t('You’re signed in'));
     if (saved) {
       savedGoing(saved);
       await new Promise(resolve => setTimeout(resolve, 4000));
@@ -524,7 +531,7 @@
   }
   function done(created, saved) {
     resetSaved();
-    title('You’re signed in', '');
+    title(t('You’re signed in'), '');
     mood('jump');
     say(created ? T.saved : T.in);
     if (returnTo) {
@@ -549,7 +556,7 @@
 
   function passkeys(line, tone) {
     help(false);
-    title(mustCreate ? 'Create your account for' : 'Sign in to', product || 'Automagik');
+    title(mustCreate ? t('Create your account for') : t('Sign in to'), product || 'Automagik');
     const use = $('use-passkey');
     const create = $('create-passkey');
     if (mustCreate && create.classList.contains('secondary')) {
@@ -557,7 +564,7 @@
       create.classList.replace('secondary', 'primary');
       use.classList.replace('primary', 'secondary');
       create.querySelector('.aside').hidden = true;
-      use.querySelector('[data-label]').textContent = 'I have a passkey';
+      use.querySelector('[data-label]').textContent = t('I have a passkey');
       create.prepend(use.querySelector('svg'));
       use.before(create);
     }
@@ -647,7 +654,7 @@
 
   function recoveryRefused(line) {
     recoveryTicket = '';
-    stop('Recover your account', '', line, T.recoverNote);
+    stop(t('Recover your account'), '', line, T.recoverNote);
   }
   function recoverPasskey() {
     return act($('recover-passkey'), T.waiting, async () => {
@@ -679,7 +686,7 @@
 
   // Already signed in here: carry on, or pick another account.
   function session() {
-    title('Continue to', product);
+    title(t('Continue to'), product);
     mood('wave');
     say(T.here);
     show('session');
@@ -700,10 +707,11 @@
     });
   }
   function signOut(button) {
-    return act(button, 'Signing out…', async () => {
+    return act(button, t('Signing out…'), async () => {
       try {
         await call('/api/auth/sign-out', {});
         signedIn = false;
+        speak();
         mood('idle');
         passkeys(button.id === 'sign-out' ? T.signedOut : undefined);
       } catch (error) {
@@ -725,7 +733,7 @@
   // WhatsApp is the way in on offer: the only one on this browser, or after a code ran out.
   function offer(line, tone, again) {
     stopWhatsApp();
-    title(mustCreate ? 'Create your account for' : 'Sign in to', product || 'Automagik');
+    title(mustCreate ? t('Create your account for') : t('Sign in to'), product || 'Automagik');
     $('start-whatsapp').querySelector('[data-label]').textContent = again ? T.startAgain : T.useWhatsApp;
     $('offer-passkey').hidden = !webauthn;
     who('omni');
@@ -786,10 +794,10 @@
     const open = $('open-whatsapp');
     open.href = link.href;
     open.className = drawn ? 'button secondary' : 'button primary';
-    open.querySelector('[data-label]').textContent = drawn ? T.waOpenHere : 'Open WhatsApp';
+    open.querySelector('[data-label]').textContent = drawn ? T.waOpenHere : t('Open WhatsApp');
     $('leave-whatsapp').hidden = !webauthn;
     const line = drawn ? T.waScan : T.waOpen;
-    title(mustCreate ? 'Create your account for' : 'Sign in to', product || 'Automagik');
+    title(mustCreate ? t('Create your account for') : t('Sign in to'), product || 'Automagik');
     who('omni');
     mood('wait');
     say(line);
@@ -1006,14 +1014,14 @@
 
   function googleFailure() {
     if (googleError === 'invitation') return T.invite;
-    if (googleError === 'create') return 'Choose a Google account that is new to Automagik ID.';
-    if (googleError === 'failed') return 'Could not sign in with Google. Try again.';
+    if (googleError === 'create') return t('Choose a Google account that is new to Automagik ID.');
+    if (googleError === 'failed') return t('Could not sign in with Google. Try again.');
     return '';
   }
 
   async function startGoogle() {
     const button = $('use-google');
-    await act(button, 'Opening Google…', async () => {
+    await act(button, t('Opening Google…'), async () => {
       try {
         const body = hasRequest ? { oauth_query: oauthQuery } : {};
         const result = await call('/api/auth/sign-in/social', body,
@@ -1024,7 +1032,7 @@
         window.location.assign(url.href);
       } catch (error) {
         invitationHelp(error);
-        say(invitation(error.code) || 'Could not sign in with Google. Try again.', 'oops');
+        say(invitation(error.code) || t('Could not sign in with Google. Try again.'), 'oops');
       }
     });
   }
@@ -1032,13 +1040,13 @@
   async function signIn() {
     if (recoveryLink) {
       if (!recoveryTicket || hasRequest) return recoveryRefused(T.recoverBad);
-      if (!webauthn) return stop('Recover your account', '', T.unsupported, T.unsupportedNote);
-      title('Recover your account', '');
+      if (!webauthn) return stop(t('Recover your account'), '', T.unsupported, T.unsupportedNote);
+      title(t('Recover your account'), '');
       mood('wave');
       say(T.recover);
       return show('recovery');
     }
-    title('Sign in', '');
+    title(t('Sign in'), '');
     mood('work');
     say(T.moment);
     show('loading');
@@ -1053,10 +1061,11 @@
     whatsappOn = config.status === 'fulfilled' && !!config.value && config.value.whatsappEnabled === true;
     googleOn = config.status === 'fulfilled' && config.value?.googleEnabled === true;
     signedIn = current.status === 'fulfilled' && !!current.value && !!current.value.session;
+    if (current.status === 'fulfilled') speak(current.value?.user);
     if (returnTo) {
       // Only a passkey session can connect a device; any other sign-in uses a passkey first.
       if (signedIn && current.value.session.signInMethod === 'passkey') return done(false);
-      if (!webauthn) return stop('Sign in to', 'Automagik', T.unsupported, T.unsupportedNote);
+      if (!webauthn) return stop(t('Sign in to'), 'Automagik', T.unsupported, T.unsupportedNote);
       mood('wave');
       return passkeys();
     }
@@ -1065,11 +1074,11 @@
     if (!webauthn) {
       if (whatsappOn) return offer(googleFailure() || T.unsupportedWhatsApp);
       if (googleOn) {
-        title('Sign in to', product || 'Automagik');
-        say(googleFailure() || 'Continue with your Google account.');
+        title(t('Sign in to'), product || 'Automagik');
+        say(googleFailure() || t('Continue with your Google account.'));
         return show('google');
       }
-      return stop('Sign in to', product || 'Automagik', T.unsupported, T.unsupportedNote);
+      return stop(t('Sign in to'), product || 'Automagik', T.unsupported, T.unsupportedNote);
     }
     mood('wave');
     passkeys();
@@ -1133,19 +1142,19 @@
       } catch (error) {
         if (error.kind !== 'refused') return trouble(error, 'ask-wait', buttons);
         if (error.status === 401) return timedOut();
-        if (error.status === 403) return stop('Not allowed', '', T.notAllowed, T.notAllowedNote(product));
+        if (error.status === 403) return stop(t('Not allowed'), '', T.notAllowed, T.notAllowedNote(product));
         ended();
       }
     });
   }
   function timedOut() {
-    title('Sign in again', '');
+    title(t('Sign in again'), '');
     mood('idle');
     say(T.timedOut);
     show('expired', $('title'));
   }
   async function consent() {
-    title('Allow access', '');
+    title(t('Allow access'), '');
     mood('work');
     say(T.moment);
     show('loading');
@@ -1158,9 +1167,10 @@
       return current.reason.kind === 'refused' ? timedOut() : retry(current.reason, consent);
     }
     product = name.value;
+    speak(current.value?.user);
     if (!current.value || !current.value.session) return timedOut();
     asks();
-    title('Allow', `${product}?`);
+    title(t('Allow##ask'), `${product}?`);
     mood('idle');
     say(T.trust(product));
     show('ask');
@@ -1188,14 +1198,14 @@
   // Only a passkey sign-in connects a device: sign in, then come back to this code.
   function toSignIn(code) {
     const here = code ? `/device?user_code=${encodeURIComponent(code)}` : '/device';
-    title('Connect a device', '');
+    title(t('Connect a device'), '');
     mood('wave');
     say(T.deviceSignIn);
     show('going', $('title'));
     window.location.assign(`/sign-in?return_to=${encodeURIComponent(here)}`);
   }
   function enterCode(line, tone) {
-    title('Connect a device', '');
+    title(t('Connect a device'), '');
     mood(tone ? 'fail' : 'wave');
     say(line || T.deviceEnter, tone);
     show('code', $('user-code'));
@@ -1223,7 +1233,7 @@
     for (const resource of resources) if (typeof resource === 'string' && resource) askRow(list, T.resource(resource), T.resourceNote);
     $('asks-label').hidden = !list.children.length;
     $('ask-code').textContent = T.deviceCode(shownCode(code));
-    title('Allow', `${product}?`);
+    title(t('Allow##ask'), `${product}?`);
     mood('idle');
     say(T.deviceTrust(product));
     show('ask');
@@ -1232,7 +1242,7 @@
     if (error.kind !== 'refused') return trouble(error, waitId, controls);
     if (error.status === 401 || error.status === 403) return toSignIn(code);
     if (error.code === 'expired_token') return deviceEnded(T.deviceExpiredTitle, T.deviceExpired, T.deviceAgain);
-    if (error.status === 409 && error.code === 'access_denied') return deviceEnded('Not allowed', T.deviceOther, T.deviceOtherNote);
+    if (error.status === 409 && error.code === 'access_denied') return deviceEnded(t('Not allowed'), T.deviceOther, T.deviceOtherNote);
     if (error.status === 409 || deviceCode) return deviceEnded(T.deviceUsedTitle, T.deviceUsed, T.deviceAgain);
     $('user-code').setAttribute('aria-invalid', 'true');
     return enterCode(T.deviceWrong, 'oops');
@@ -1265,7 +1275,7 @@
         const result = await call(accept ? '/api/id/device/approve' : '/api/id/device/deny', { user_code: deviceCode });
         if (!result || result.success !== true) throw problem('service');
         deviceCode = '';
-        title(accept ? 'You’re signed in to' : 'Cancelled', accept ? product : '');
+        title(accept ? t('You’re signed in to') : t('Cancelled'), accept ? product : '');
         mood(accept ? 'jump' : 'idle');
         say(accept ? T.allSet : T.refused[1]);
         $('done-text').textContent = accept ? T.deviceDone(product) : T.deviceRefused;
@@ -1276,12 +1286,13 @@
     });
   }
   async function device() {
-    title('Connect a device', '');
+    title(t('Connect a device'), '');
     mood('work');
     say(T.moment);
     show('loading');
     let current;
     try { current = await call('/api/auth/get-session'); } catch (error) { return retry(error, device); }
+    speak(current?.user);
     const given = shownCode(asked.get('user_code'));
     if (!current || !current.session || current.session.signInMethod !== 'passkey') return toSignIn(given);
     badge(current.user);
@@ -1294,7 +1305,7 @@
   // Signed in: the last page of a loopback sign-in, sent here by the app itself
   // ====================================================================================
   async function signedInPage() {
-    title('You’re signed in', '');
+    title(t('You’re signed in'), '');
     mood('work');
     say(T.moment);
     show('loading');
@@ -1306,8 +1317,9 @@
     ]);
     const name = known.status === 'fulfilled' && known.value && typeof known.value.client_name === 'string' ?
       known.value.client_name.trim() : '';
+    if (current.status === 'fulfilled') speak(current.value?.user);
     const person = current.status === 'fulfilled' && current.value ? personName(current.value.user) : '';
-    title(name ? 'You’re signed in to' : 'You’re signed in', name);
+    title(name ? t('You’re signed in to') : t('You’re signed in'), name);
     $('who').textContent = person ? T.signedInAs(person) : '';
     $('who').hidden = !person;
     $('done-text').textContent = T.closeTab;

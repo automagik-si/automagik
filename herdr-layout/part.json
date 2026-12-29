@@ -18,11 +18,7 @@
       "major": 1
     },
     {
-      "cap": "herdr.tabs",
-      "major": 1
-    },
-    {
-      "cap": "herdr.status-bar",
+      "cap": "herdr.back-forward",
       "major": 1
     },
     {

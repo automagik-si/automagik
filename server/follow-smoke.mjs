@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { parse } from 'yaml'
 import { ADAPTER, compareRelease, LEGACY_PLUGINS, pluginsOf, validBuild } from './profile-state.mjs'
+import { waitForLaunch } from './smoke-launch.mjs'
 
 const run = promisify(execFile)
 const pin = JSON.parse(readFileSync(new URL('./follow-companion.json', import.meta.url)))
@@ -86,9 +87,15 @@ async function start(image, { online = false, reason = 'matching-image' } = {}) 
   throw new Error(`update report did not reach ${reason}`)
 }
 
+async function containerLogs() {
+  const { stdout, stderr } = await docker(['logs', container])
+  return stdout + stderr
+}
+
 async function stop() { await docker(['rm', '--force', container]).catch(() => {}) }
 
 async function welcomePlugins(install = false) {
+  await waitForLaunch(containerLogs)
   const result = await docker(['exec', container, '/nodejs/bin/node', '--input-type=module', '-e', `
     import fs from 'node:fs';
     const launch = fs.readFileSync('/data/dsh/launch-url', 'utf8').trim();
@@ -156,7 +163,15 @@ async function main() {
       const oldPatch = read(profile, 'follow-smoke-owner-patch')
       const patch = read(profile, 'cordis.patch.yml')
       assert.ok(oldPatch.endsWith(override))
-      assert.ok(patch.includes(oldPatch) && patch.includes(adapter))
+      // The upgrade moves the four managed presets to the new runtime (#2635). Every other row stays.
+      const unmanaged = text => text.split(/^(?=- )/m)
+        .filter(row => !/^- id: preset-(standard|ptc|cordis|minimal)\\s/.test(row)).join('')
+      assert.ok(unmanaged(patch).includes(unmanaged(oldPatch)) && patch.includes(override) && patch.includes(adapter))
+      assert.doesNotMatch(patch, /@deepseek-ai\\/dsh-tool-(office|executor-ptc)\\b/)
+      // Each managed preset the old patch held is still there, upgraded in place.
+      const presets = text => text.split(/^(?=- )/m).map(row => row.split(String.fromCharCode(10))[0].trim())
+        .filter(line => /^- id: preset-(standard|ptc|cordis|minimal)$/.test(line))
+      assert.deepEqual(presets(patch), presets(oldPatch))
       const backups = '/data/dsh/backups'
       const dirs = fs.readdirSync(backups).map(dir => backups + '/' + dir + '/automagik-web')
       assert.ok(dirs.some(dir => ['package.json', 'pnpm-lock.yaml'].every((name, i) => {

@@ -51,6 +51,36 @@
   margin-top: 16px;
 }
 
+.language {
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+/* Automatic can name the language it means, so it has a row of its own. */
+.language-choices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.language-choices .button {
+  min-height: 44px;
+  padding: 8px 6px;
+  font-size: .9rem;
+}
+
+.language-choices .button:first-child {
+  grid-column: 1 / -1;
+}
+
+.language-choices [aria-pressed="true"] {
+  background: var(--lilac);
+  color: var(--lilac-ink);
+  border-color: currentColor;
+  box-shadow: var(--hollow);
+}
+
 .account-session {
   margin-top: 18px;
   padding-top: 8px;

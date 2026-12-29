@@ -569,6 +569,8 @@ test('Flow A draws from one reference, checks and hatches the chosen concept, th
   await until(() => ui.urls.size === 0, 'the preview kept object URLs after Hatch')
   ui.click(ui.button('Choose'))
   await until(() => f.saved().bots.a.avatar?.pet, 'Choose did not wear the pet')
+  // The file shows the pet before its save has finished; the chooser closes only once it has.
+  await until(() => ui.chooserCloses() === 1, 'Choose did not finish')
   assert.deepEqual(f.saved().bots.a.avatar.pet, pet('test-pal'))
   assert.deepEqual((await readdir(join(f.rt.home, 'pets', 'test-pal'))).sort(), ['pet.json', 'sleep.webp', 'spritesheet.webp', 'studio'])
   assert.deepEqual(await readdir(f.workspace), [])

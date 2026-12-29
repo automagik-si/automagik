@@ -43,30 +43,31 @@ a `keys.json` that is a link (your own file) is left as it is, and the installer
 pack's shortcuts for you to add there.
 
 **What a release contains.** From v0.5.0, every release is one pack: `automagik-herdr-pack-<v>.tgz`
-holds nine mod folders and one layout, and nothing else:
+holds ten mod folders and one layout, and nothing else:
 
 | Folder | What you get |
 |---|---|
-| `am-sidebar` | the sidebar: spaces, bots, workers, the Create form, the `am` command |
-| `am-footer` | the footer rail (Bots, Mods, Automations, Accounts, Settings, Add machine) |
-| `am-status` | the bottom status bar, with the pack's version and its update check |
-| `am-tabs` | the tab bar |
-| `am-new-menu` | the `+` menu (a space row's `+` and the tab bar's `+`) |
+| `am-sidebar` | the sidebar: spaces in folders, agents and bots under them, the row menus, the Create form, the update step, the `am` command |
+| `am-footer` | the footer (machine, Bots, Mods, Work, Automations, Accounts, Settings) |
+| `am-back-forward` | the Back and Forward buttons beside the tab bar |
+| `am-status` | a bottom status bar with the pack's version; the pack's layout no longer shows it, layouts of your own may |
+| `am-tabs` | a tab bar; the pack's layout uses Herdr's own, layouts of your own may show this one |
+| `am-new-menu` | the `+` menu (the sidebar's `+`; the tab bar is Herdr's own and opens Herdr's) |
 | `am-markdown` | the terminal's right-click menu with its Markdown files |
 | `am-mods` | the mod manager (`⌘⇧M`) |
 | `am-automations` | the automations panel; installed switched off, turn it on in the Mods panel (it needs the `herdr-automations` scheduler: `install.sh` installs the build the pack pins, and where it is missing the panel shows the command that installs it, with an Install button) |
 | `am-quota` | the Accounts panel (your own CLIProxyAPI's accounts); installed switched off, turn it on in the Mods panel |
-| `../herdr-layout/layouts/automagik.json` | the layout that shows all of the above (its own folder: herdr.dev skips a pack folder that holds `layouts/`) |
+| `../herdr-layout/layouts/automagik.json` | the layout that shows the sidebar, the footer, Back and Forward and the Markdown menu beside Herdr's own tabs and panes; it needs Herdr 0.1.19 or later (its own folder: herdr.dev skips a pack folder that holds `layouts/`) |
 
 Releases up to v0.4.x shipped `automagik-herdr-<v>.tgz` instead: the sidebar alone (under its
 old folder name, see [From v0.2 to v0.4.x](#from-v02-to-v04x)), with no footer, tab bar, `+` menu, Markdown menu, mod manager, automations or quota. A
 checksum and a version number don't tell the two apart; the folder list does. After installing,
 the installer prints `Installed the pack <v> in <mods>: <folders>`; that list must name all
-nine. To check an install later:
+ten. To check an install later:
 
 ```bash
 sed -n 's/^mods=//p' ~/.config/herdr-app/automagik-herdr/installed-by-install.sh
-# am-automations,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs
+# am-automations,am-back-forward,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs
 ```
 
 It never touches anything it did not install:
@@ -82,7 +83,10 @@ It never touches anything it did not install:
   (`--uninstall` only checks that it is there, to leave the usagemeter it shares).
 
 It adds the `automagik` layout (Herdr's main layout with the whole pack in place) when you have
-none, and replaces it only while it is the unchanged copy v0.2 to v0.4 shipped. The pack shows
+none, and replaces it only while it is the unchanged copy v0.2 to v0.4 shipped. A new layout that
+shows a mod your Herdr doesn't have in `mods/` (an older Herdr, or a mod you switched off) is held:
+the one you have stays, the run names the missing mods, and the next update or run places it once
+they are there (Herdr would show plain Herdr instead of such a layout). The pack shows
 only in a layout that names it, so while Herdr shows another one the installer asks before
 switching (or prints the `herdr-app do layout.switch` command when it can't ask). A layout of
 your own that shows the sidebar keeps its blocks: the installer only renames the pack mods it
@@ -404,7 +408,7 @@ pack ships under a new name. v0.5.0 also renames every mod folder (there are no 
 The installer:
 
 - replaces the sidebar-only folder with `am-sidebar` (the old one is kept in
-  `automagik-herdr/.prev/`, its `.state` carried over) and adds the other seven mods;
+  `automagik-herdr/.prev/`, its `.state` carried over) and adds the other mods;
 - replaces the `automagik` layout while it is the unchanged one those releases shipped;
 - renames the pack mods your own layouts and `keys.json` name, each file backed up first in
   `automagik-herdr/backup/layouts-<date>/` (a mod you installed yourself keeps its name until
@@ -436,7 +440,7 @@ Install Automagik Herdr on this macOS or Linux machine and set up my first bot. 
 2. Verify, don't assume: a version and a checksum don't say what was installed. All must hold:
    am --version prints 0.5.0 or later (0.4.x and older are the sidebar alone);
    sed -n 's/^mods=//p' ~/.config/herdr-app/automagik-herdr/installed-by-install.sh prints
-   am-automations,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs;
+   am-automations,am-back-forward,am-footer,am-markdown,am-mods,am-new-menu,am-quota,am-sidebar,am-status,am-tabs;
    herdr-app check ~/.config/herdr-app/mods/<mod> succeeds for each on (am-automations, am-quota ship off).
    If anything is missing or fails, report the install as incomplete. If am is not
    found, use ~/.local/bin/am and tell me to add ~/.local/bin to my PATH.
@@ -498,12 +502,29 @@ focused from its label. A replaced pane (a new session at the same address) neve
 the old card's status or click; its own `bot=` label may draw it as the bot whose label it
 carries. A planned bot's card stays planned, and a pane labelled with a planned bot is drawn
 as a plain agent row.
-Right-click a running bot to open its pane, restart it, or start a new conversation. A stopped
-bot can start or link to the focused agent pane on the same machine. **Unlink pane** keeps the
-pane running. **Edit bot…** opens the form, including the bot’s instructions. For a paired Hermes
-bot, clear its pairing fields in Edit bot before switching agents or starting a new conversation.
+Right-click any agent row (a bot, a plain agent, a helper or a sub-agent, on this computer or a
+linked machine) for one menu: Restart, Update, Mark as unread, Pin, Rename tab, Copy address,
+Open in VS Code, Reveal, Link as bot and Close. What can't apply is left out. ↑ and ↓ move, Enter
+runs, Esc goes back a step and then closes.
 
-**Switch agent / model…** shows the agents and models on the bot’s machine, plus the approval
+- **Restart** starts a replacement in the same tab and closes the old terminal once the new one
+  is up. The address changes, and the notice shows the new one. The conversation resumes when
+  that agent can resume it. A failed start leaves the old terminal running.
+- **Update** updates the agent's program on that machine, not one conversation. It says the
+  version it read before and after, and says there is an update only when they differ.
+- **Restart, Close and Stop bot** act at once on an idle terminal. One that is working, waiting
+  for an answer, unknown, pinned (Close) or has helpers gets one question first. They act only on
+  the terminal the menu opened on, never on another program that took its address.
+- The sidebar on screen runs what the menu asks for and shows one notice with the result. With no
+  sidebar on screen, the menu says that nothing was done.
+
+A bot's menu has **Manage bot…** (New conversation, Switch agent or model, Edit, History, Unlink
+pane, Delete) and **Stop bot**. A stopped bot can start or link to the focused agent pane on the
+same machine. **Unlink pane** keeps the pane running. **Edit bot…** opens the form, including the
+bot’s instructions. For a paired Hermes bot, clear its pairing fields in Edit bot before switching
+agents or starting a new conversation.
+
+**Switch agent or model…** shows the agents and models on the bot’s machine, plus the approval
 mode for Antigravity. **Apply & restart** saves the selection and restarts an idle bot. A model
 or mode change on the same agent resumes its conversation. Changing the agent starts a new
 conversation. For a stopped bot, choose **Save** or **Save & start**. A planned bot offers
@@ -522,8 +543,9 @@ on the bots the sidebar already knows and refresh behind.
 assistant message's input plus cache-read and cache-creation tokens; `am ls --json` and
 `am show <bot>` report it. A bot may store a threshold in tokens (`restartAt`, set with
 `am edit <bot> --restart-at N`, dropped with `--restart-at default`): a main bot defaults to
-250000; a member defaults by the model it runs (claude-opus-5-5 160000, gemini-4-carbon 180000,
-gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000) and has none on any other model.
+250000; a member defaults by the model it runs (claude-opus-5-6 and claude-opus-5-5 160000,
+gemini-4-carbon 180000, gemini-4-neon, claude-sonnet-5-5 and gpt-6.2-sol 210000) and has none on
+any other model.
 `--no-restart-at` gives a member no threshold whatever its model. `am show --json` names where
 the threshold comes from (`restartAtSource`: `pinned`, `default` or `model`). `am restart --due [--dry-run] [--all]` asks every seat over
 its threshold to write a handoff to the exact path printed by the command, under
@@ -715,6 +737,9 @@ am start <bot> [--space ID] [--tab ID]
 am restart --queued [--project DIR] [--json]
 am restart --cancel <bot> [--project DIR] [--json]
 am restart <bot> [--fresh] [--agent A] [--model M [--save]] [--force]
+       [--expect-pane CORE/TERMINAL/CREATED_MS]
+am pane restart <terminal> --expect-pane CORE/TERMINAL/CREATED_MS [--machine M] [--check] [--force] [--fresh]
+am agent update <claude|codex|antigravity|grok|omp|kimi> [--machine M] [--check]
 am attach <bot> <terminal> [--move]
 am detach <bot>
 am import --from-hc [--squad-label L] [--apply]
@@ -746,6 +771,19 @@ am dsh-tui install | update | uninstall | doctor
   lead's direct members to the project's main bot in the same edit. If a pane is running without
   an attachment record, stop it in its own terminal before deleting. Conversations and worktrees
   are kept.
+- `pane restart <terminal>` replaces a terminal that is no bot's: an agent, a worker or a shell. It
+  starts the new one, waits until it is up, then ends the old one. `--expect-pane` names the exact
+  terminal, so a reused address is refused. The new one keeps the tab, folder, parent and labels,
+  and is named `<name>-r2`: hc has no rename, and the old one holds its name until it ends. An
+  agent resumes its own conversation, or is refused (`no-session`) until `--fresh` asks for a new
+  one. A working, waiting or unknown terminal, a shell with a program running and one with helpers
+  are refused until `--force`. `--check` changes nothing and answers whether it could go. A
+  refusal exits 1 with `{ "ok": false, "refused": "<code>" }`. A bot's terminal is refused
+  (`am restart` is for bots), and so is a call from a bot's or a worker's own pane.
+- `agent update <agent>` runs that agent's own update command and reads its version before and
+  after: `changed`, `same`, `failed` or `unconfirmed`. The command's exit code alone is never
+  reported as an update. `--check` only reads the version. With `--machine`, both commands are run
+  by the `am` installed on that machine.
 - `forget <project>` takes a project's folder off this CLI's project list (#229): only that
   entry, under the list's lock. Its folder, worktrees, bots file and panes stay as they are; a
   project not on the list is refused and the list left as it was. `ls --all` and the sidebar
@@ -2643,11 +2681,12 @@ with its own `RECIPE.md`:
 | Mod | Derived from | What it does |
 |---|---|---|
 | `am-footer` | Herdr's `workspace-chrome` | The sidebar's brand bar and a footer rail of icon tabs — Bots, Mods, Automations, Accounts (while am-quota is on), Settings, Add machine, and up to 4 buttons other mods add — so tabs never stack up. |
-| `am-status` | Herdr's `workspace-status` | The window's bottom status bar (machine, branch, agents, `⌘⇧P commands`) plus the installed Automagik Herdr version beside "commands": click it to check now; when a release is out, `0.8.0 → 0.8.1 · update` installs it after a confirm, the same way `am update` does. |
-| `am-tabs` | Herdr's `tabs` | The tab bar: pills named from the agent's own title, close ✕ on hover, middle-click to close, drag to reorder, per-space side-panel memory. Scrolling never switches tabs. Its `+` opens `am-new-menu`. |
+| `am-back-forward` | PostHog's `back-forward` (MIT), by way of herdr-powertools | Back and Forward beside the tab bar: return to the tab, pane and side panel you left. Right-click for recent spaces. No shortcut until you add one: its `RECIPE.md` has the two `keys.json` lines. |
+| `am-status` | Herdr's `workspace-status` | Not in the pack's layout any more (the sidebar's menu and the footer's dot cover updates). The window's bottom status bar (machine, branch, agents, `⌘⇧P commands`) plus the installed Automagik Herdr version beside "commands": click it to check now; when a release is out, `0.8.0 → 0.8.1 · update` installs it after a confirm, the same way `am update` does. |
+| `am-tabs` | Herdr's `tabs` | Not in the pack's layout any more (it shows Herdr's own tab bar). A tab bar: pills named from the agent's own title, close ✕ on hover, middle-click to close, drag to reorder, per-space side-panel memory. Scrolling never switches tabs. Its `+` opens `am-new-menu`. |
 | `am-automations` | `DnzzL/herdr-automations` (MIT) | Scheduled agent prompts as a side panel: inbox of finished runs, run now, pause all, and a form that previews the next runs. The panel draws and asks; the `herdr-automations` scheduler launches the work. **Ships switched off** (#220): a fresh install puts the mod in `mods-disabled/`; turn it on in the Mods panel (*Automagik Automations*), and the rail's Automations tab then opens it. `install.sh` installs the scheduler the pack pins to `~/.local/bin/herdr-automations`, checked against its sha256 (never over one it did not install; `--no-scheduler` skips it), writes `backend: hc` only where there is no `automations.yaml` yet, asks before starting the login service, and says whether Automations is ready. Without the scheduler (an update through the pack's own updater installs none), the panel shows the hash-checked command that installs it: Copy copies it, Install runs it. An install that already has it keeps its state. |
 | `am-markdown` | Herdr's `menu` + `ohneda/herdr-markdown-browser` (MIT) | Right-click a terminal: under Herdr's own items, the Markdown files that terminal printed. Pick one and it renders in a preview pane — live reload on save, `Default app` — that the next pick replaces in place. |
-| `am-new-menu` | Herdr's `new-menu` | The `+` menu (the sidebar's and the tab bar's, in place of Herdr's own): terminal, the agents actually installed (per machine), new space, worktree dialogs; `⌘1…9`/`⌘T`/`⌘N`. |
+| `am-new-menu` | Herdr's `new-menu` | The `+` menu (the sidebar's, and `am-tabs`' where a kept layout shows it): terminal, the agents actually installed (per machine), new space, worktree dialogs; `⌘1…9`/`⌘T`/`⌘N`. |
 | `am-mods` | `jacksonpires/herdr-app-mod-manager` (MIT) | The table over every installed mod — on/off, check result, version, source, drift — install, update, remove; `⌘⇧M`. |
 | `am-quota` | clean-room | **Accounts**, for people who run their own CLIProxyAPI: per tool (Claude Code or Codex), the account this computer uses and whether it lasts until its window resets, one button to switch to the next account on the proxy, and a restart of the bots still on the old one. **Ships switched off** (a fresh install puts it in `mods-disabled/`): turn it on in the Mods panel (*Automagik Accounts*), and the rail's Accounts tab then toggles it. An install that already has it keeps its state. |
 
@@ -2688,14 +2727,16 @@ The installer does this for the `automagik` layout. To give a layout of your own
 copy these from `~/.config/herdr-app/automagik-herdr/automagik.json` (the pack's copy) into it:
 
 1. root: `"terminal_menu": "am-markdown"`;
-2. the tab bar block: `"mod": "am-tabs"`, `"size": { "px": 42 }`;
-3. the `spaces` block: `"mod": "am-sidebar"`;
-4. the footer block: `"mod": "am-footer"` with `"props": { "footer": true }` and
-   `"size": { "px": 42 }`;
-5. the status bar block (`"id": "status"`, `"size": { "px": 28 }`): `"mod": "am-status"` in place of
-   `workspace-status`.
+2. the `spaces` block: `"mod": "am-sidebar"` (it draws the agents too, so an `agents` block beside it
+   is one list too many);
+3. the footer block: `"mod": "am-footer"` with `"props": { "footer": true, "compact": true }` and
+   `"size": { "px": 32 }` (without `compact`, the older rail at 42);
+4. the Back and Forward block, in a row beside your tab bar: `"mod": "am-back-forward"`,
+   `"size": { "px": 76 }`.
 
-`am-new-menu` (opened by the sidebar's and the tab bar's `+`), `am-mods` (`⌘⇧M`, the rail's
+A layout that still names `am-tabs` or `am-status` keeps working: both ship as before.
+
+`am-new-menu` (opened by the sidebar's **New coding agent…** and `am-tabs`' `+`), `am-mods` (`⌘⇧M`, the rail's
 Mods tab), `am-automations` and `am-quota` need no block. The rail's clock and Accounts tabs open
 those two as a popup over the rail. Don't give them a block: Herdr shows plain Herdr instead of a
 layout that names a mod that is off ("needs mods that aren't here"), even in a hidden block, and

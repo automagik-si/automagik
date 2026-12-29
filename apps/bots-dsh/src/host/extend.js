@@ -8,7 +8,9 @@
 //   around(name, fn)               wrap a plugin endpoint with fn(body, signal, next)
 //                                  next(nextBody = body) serves it once during that call
 //   view(fn)                       fields merged into the team view (revisioned)
-//   sessionOwner(fn)               the team Bot and label of an external run Session
+//   sessionOwner(fn)               the team Bot and label of an external run Session, and
+//                                  optionally `instructions`: the whole text an ACP agent is
+//                                  given there as that Bot (prompt.js)
 //   live(fn)                       fields merged into every state answer (no revision)
 //   mainRules(fn, { order })       a part of the Main Bot's rules, text or nothing, inside
 //                                  the bot-identity section (prompt.js)
@@ -161,7 +163,7 @@ export function install(rt) {
         if (owner === null || typeof owner !== 'object' || Array.isArray(owner)) return undefined
         const { botId, label } = owner
         if (typeof botId !== 'string' || (label !== undefined && typeof label !== 'string')) return undefined
-        owners.push({ botId, label })
+        owners.push({ hook: fn, declaration: owner, botId, label })
       } catch { return undefined }
     }
     return sessionOwnersRevision === revision ? owners : undefined
@@ -343,6 +345,44 @@ export function install(rt) {
       const { botId } = owners[0]
       if (owners.some(owner => owner.botId !== botId)) return undefined
       return rt.botOf?.(botId) === undefined ? undefined : botId
+    },
+    // What an ACP agent is told in an external run Session, as { botId, instructions }. The text
+    // is read once, from the declarations checked here, and is sent only if the hooks, the Bot and
+    // label they name, the Bot's record, name and role, and the team are still the same after it.
+    // An owner that cannot be read, two texts, or a text that is not one sends nothing. The text
+    // and a hook's error are never logged.
+    sessionInstructions(sessionId) {
+      if (typeof sessionId !== 'string' || sessionId === '') return undefined
+      const revision = sessionOwnersRevision
+      const owners = readSessionOwners(sessionId)
+      if (owners === undefined || owners.length === 0) return undefined
+      const { botId } = owners[0]
+      const bot = rt.botOf?.(botId)
+      if (bot === undefined || owners.some(owner => owner.botId !== botId)) return undefined
+      // The team edits a Bot in place, so its record alone does not show a new name or role.
+      const { name, role } = bot
+      const unchanged = () => {
+        const again = readSessionOwners(sessionId)
+        return again?.length === owners.length
+          && owners.every(({ hook, label }, i) => again[i].hook === hook && again[i].botId === botId && again[i].label === label)
+          && rt.teamCurrent?.() === true && rt.botOf(botId) === bot && bot.name === name && bot.role === role
+          && sessionOwnersRevision === revision
+      }
+      if (!unchanged()) return undefined
+      const found = []
+      try {
+        for (const { declaration } of owners) {
+          const { instructions } = declaration
+          if (instructions === undefined) continue
+          if (isPromise(instructions)) void instructions.catch(() => {})
+          if (typeof instructions !== 'string' || instructions.trim() === '') return undefined
+          found.push(instructions)
+        }
+      } catch {
+        rt.warn?.('ds-bot: the instructions of an external Session could not be read')
+        return undefined
+      }
+      return found.length === 1 && unchanged() ? { botId, instructions: found[0] } : undefined
     },
     view: () => merged(views),
     live: () => merged(lives),

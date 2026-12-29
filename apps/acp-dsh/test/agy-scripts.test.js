@@ -53,7 +53,7 @@ test('0: the scripts and the manifests are as a person last read them', async ()
   assert.equal(code, 0)
   assert.equal(report.moved, false)
   assert.equal(report.changed, false)
-  // The scripts are read first, then the 8 manifests.
+  // The scripts are read first, then every manifest.
   assert.deepEqual(net.asked.slice(0, 3), AGY_SCRIPTS.map(name => `${AGY_SCRIPTS_BASE}${name}`))
   assert.equal(net.asked.length, 3 + AGY_PLATFORMS.length)
 })

@@ -230,7 +230,7 @@ goes live.
 
 ## Links out
 
-Guides and help link to the docs site, `https://docs.automagik.dev`, with no deep paths
+Guides and help link to the docs site, `https://docs.automagik.si`, with no deep paths
 while that site is being redone. GitHub is linked for the downloads and once, quietly, at
 the end of the footer. No page links to an RFC or to the capture notes; both stay in the
 repository. The projects row on the home links each of its eleven projects to that

@@ -17,7 +17,7 @@ import { validJournal as oldJournal } from './fixtures/supervisor-5b/supervisor/
 import { runOf as runOf6 } from './fixtures/supervisor-6/supervisor/records.js'
 import { frozen6Bytes } from './fixtures/supervisor-6.mjs'
 import { healthReply } from './fixtures/supervisor-health-wire.mjs'
-import { BOTS, digest, eventsOf, fixture, FROM, HOST, read, REGISTRY, TO, WELCOME, write } from './fixtures/supervisor.mjs'
+import { BOTS, digest, eventsOf, fixture, FROM, HOST, read, REGISTRY, stopBeforeRemoval, TO, WELCOME, write } from './fixtures/supervisor.mjs'
 
 const here = fileURLToPath(import.meta.url)
 const frozen5b = fileURLToPath(new URL('./fixtures/supervisor-5b/', import.meta.url))
@@ -214,7 +214,7 @@ if (action === 'web' && mode !== 'exit' && process.env.REINSTALL_HOLD_FIXTURE) {
       child.once('error', reject)
       child.once('close', (code, signal) => resolve({ code, signal }))
     })
-    t.after(async () => {
+    stopBeforeRemoval(t, async () => {
       if (child.signalCode === null && child.exitCode === null) child.kill('SIGTERM')
       await exit
     })

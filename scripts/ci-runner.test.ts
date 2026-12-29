@@ -14,7 +14,7 @@ const releaseRunnerJobs: Record<string, readonly string[]> = {
     'cut', 'handoff', 'server-image', 'pocket', 'pocket-lane', 'am-lane', 'meter',
     'meter-attach', 'meter-lane', 'desktop-retry', 'list',
   ],
-  'desktop-build.yml': ['version', 'build', 'release'],
+  'desktop-build.yml': ['version', 'build', 'release', 'repeat'],
   'scheduler-release.yml': ['release'],
   'server-image.yml': ['publish', 'record', 'server-lane'],
 };

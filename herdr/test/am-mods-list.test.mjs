@@ -202,7 +202,7 @@ const STOCK_LAYOUT = JSON.parse(readFileSync(new URL("../../herdr-layout/layouts
 
 test("layoutNeeds: the stock layout's blocks (header and floating ones too) and its right-click menu", () => {
   const { blocks, menu } = core.layoutNeeds(STOCK_LAYOUT);
-  assert.deepEqual([...blocks].sort(), ["am-footer", "am-sidebar", "am-status", "am-tabs", "changes", "files", "pane", "workspace-chrome"]);
+  assert.deepEqual([...blocks].sort(), ["am-back-forward", "am-footer", "am-sidebar", "changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"]);
   assert.equal(menu, "am-markdown");
   const floating = { id: "root", children: [{ id: "a", floating: [{ id: "f", content: { mod: "float-mod" } }] }] };
   assert.deepEqual([...core.layoutNeeds(floating).blocks], ["float-mod"]);
@@ -211,7 +211,7 @@ test("layoutNeeds: the stock layout's blocks (header and floating ones too) and 
 });
 
 test("layoutGuard: a block's mod is refused with the layout's name; the menu's only noted; others pass", () => {
-  for (const mod of ["am-sidebar", "am-footer", "am-tabs", "am-status"]) {
+  for (const mod of ["am-sidebar", "am-footer", "am-back-forward"]) {
     const g = core.layoutGuard({ name: "automagik", tree: STOCK_LAYOUT, mod });
     assert.match(g?.refuse ?? "", new RegExp(`^${mod} stays on: the automagik layout shows it`));
     assert.match(g.refuse, /ctrl-shift-l/);
@@ -219,10 +219,10 @@ test("layoutGuard: a block's mod is refused with the layout's name; the menu's o
   const menu = core.layoutGuard({ name: "automagik", tree: STOCK_LAYOUT, mod: "am-markdown" });
   assert.equal(menu?.refuse, undefined);
   assert.match(menu?.note ?? "", /the automagik layout's right-click menu/);
-  for (const mod of ["am-quota", "am-automations", "am-new-menu", "scratch"]) {
+  for (const mod of ["am-quota", "am-automations", "am-new-menu", "am-tabs", "am-status", "scratch"]) {
     assert.equal(core.layoutGuard({ name: "automagik", tree: STOCK_LAYOUT, mod }), null, mod);
   }
-  assert.match(core.layoutGuard({ tree: STOCK_LAYOUT, mod: "am-tabs" }).refuse, /the shown layout shows it/);
+  assert.match(core.layoutGuard({ tree: STOCK_LAYOUT, mod: "am-back-forward" }).refuse, /the shown layout shows it/);
   assert.equal(core.layoutGuard({ name: "main", tree: {}, mod: "am-sidebar" }), null, "no tree: nothing to guard");
 });
 

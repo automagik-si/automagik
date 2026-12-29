@@ -20,13 +20,14 @@ test("botDeletionText refuses a sole row and invalid row indices", () => {
   }
 });
 
+// Open, Restart, New conversation and Stop are the row's own menu's (rowMenu.js, row-menu.test.mjs).
 test("menuItems uses the live pane, the confirmed binding and the eligible focused pane", () => {
   assert.deepEqual(menuItems({ planned: true, pane: "t3" }), ["configure", "inspect", "delete"]);
   assert.deepEqual(menuItems({ pane: "t3" }), ["start", "restart-on", "attach", "configure", "inspect", "delete"]);
-  assert.deepEqual(menuItems({ live: "t5", pane: "t9", canStop: true }),
-    ["focus", "restart", "restart-fresh", "restart-on", "stop", "configure", "inspect", "detach", "delete"]);
+  assert.deepEqual(menuItems({ live: "t5", pane: "t9" }),
+    ["restart-on", "configure", "inspect", "detach", "delete"]);
   assert.deepEqual(menuItems({ focus: "t5", pane: "t9" }),
-    ["focus", "restart", "restart-on", "configure", "inspect", "delete"]);
+    ["restart-on", "configure", "inspect", "delete"]);
   assert.deepEqual(menuItems({ offline: true }), ["inspect"]);
 });
 

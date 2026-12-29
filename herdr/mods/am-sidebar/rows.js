@@ -404,6 +404,44 @@ export function ownerQuestionOf(row, status = row?.status, now = Date.now()) {
   return line.length > OWNER_TEXT_MAX ? `${line.slice(0, OWNER_TEXT_MAX - 3)}...` : line;
 }
 
+/**
+ * What a folded machine's head says: the panes on machine `machine` (null for this computer)
+ * waiting on the person, so folding a machine never hides them. `blocked` holds the panes on
+ * a permission prompt (the core's blocked status, or `held` by the prompt scan), `owner` the
+ * stopped panes whose needs-owner label asks a question (ownerQuestionOf), each item
+ * "<space name>: <text>", one per terminal. `terminalOf(pane)` is the core's terminal row for a
+ * pane and `heldOf(address)` the scan's hold ({ question }) or null. The head draws one chip:
+ * NEEDS_YOU when any is blocked, else OWNER_QUESTION, with the count when more than one waits.
+ */
+export function machineAsksOf({ spaces = [], panes = [], machine = null, terminalOf = () => null, heldOf = () => null, now = Date.now() } = {}) {
+  const spaceOf = new Map(spaces.filter((s) => (s.machine ?? null) === machine).flatMap((s) => (s.tabs ?? []).map((c) => [c.id, s])));
+  const out = { blocked: [], owner: [] };
+  const seen = new Set();
+  for (const p of panes) {
+    const s = spaceOf.get(p?.tab);
+    if (!p?.terminal || !s || seen.has(p.terminal)) continue;
+    seen.add(p.terminal);
+    const k = terminalOf(p);
+    const held = heldOf(k?.address ?? p.terminal) ?? heldOf(p.terminal);
+    const name = s.name ?? "";
+    if (held || k?.status === "blocked" || p.status === "blocked") {
+      out.blocked.push(`${name}: ${held?.question ?? NEEDS_YOU_PERMISSION}`);
+      continue;
+    }
+    const q = ownerQuestionOf(k, k?.status, now);
+    if (q) out.owner.push(`${name}: ${q}`);
+  }
+  return out;
+}
+
+/** The folded machine head's chip text, or null when nothing waits (machineAsksOf). */
+export function machineAsksText(asks) {
+  const n = (asks?.blocked?.length ?? 0) + (asks?.owner?.length ?? 0);
+  if (!n) return null;
+  const word = asks.blocked.length ? NEEDS_YOU : OWNER_QUESTION;
+  return n > 1 ? `${word} ${n}` : word;
+}
+
 /** When the next idle bot turns asleep (ms since the epoch), or null: the view's one wake-up. */
 export function nextWake(live, now) {
   let next = null;

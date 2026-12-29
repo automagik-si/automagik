@@ -2,10 +2,14 @@
 // journalled (a failure undoes every one done). The routes that use it are layout-safe-matrix*.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { cmdUpdate } from "../mods/am-sidebar/bin/automagik-herdr.mjs";
 import { change, removePath } from "../mods/am-sidebar/layoutSafe.mjs";
+import { formatMarker, layoutNeeds, PACK_LAYOUT } from "../mods/am-sidebar/release.js";
+import { applyUpdate, placeLayout, prevSetOf, readMarker, restoreLayout, rollback, stateDirOf } from "../mods/am-sidebar/update.mjs";
 
 const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
 const layout = (...mods) => JSON.stringify({ id: "root", children: mods.map((m, i) => ({ id: `b${i}`, content: { mod: m } })) });
@@ -280,4 +284,166 @@ test("#494: a linked mods/ refuses an op in it before anything, in its own words
   const off = change(h.app, [{ op: "move", from: join(h.app, "mods-disabled", "c"), to: join(h.kept, "c"), mkdir: true }]);
   assert.equal(off.refused, null);
   assert.ok(existsSync(join(h.kept, "c", "main.js")));
+});
+
+// ---- N17: a rollback never leaves a layout naming a mod that came with the pack it rolls out ----
+
+/**
+ * The pack at 0.1.0 (am-sidebar, am-tabs) with its own layout shown, and a 0.2.0 that adds
+ * am-back-forward and a layout naming it and Herdr's sheet-tabs. `herdr`: this Herdr's own mods.
+ */
+function packHome(t, { herdr }) {
+  const h = home(t);
+  const state = join(h.app, "automagik-herdr"), live = join(h.app, "layouts", "automagik.json"), ref = join(state, "automagik.json");
+  const BEFORE = layout("am-sidebar", "am-tabs"), AFTER = layout("am-sidebar", "sheet-tabs", "am-back-forward");
+  const pack = (dir, version, mods) => {
+    for (const m of mods) { write(join(dir, m, "main.js"), `// ${m} ${version}\n`); write(join(dir, m, "mod.json"), "{}"); }
+    write(join(dir, "am-sidebar", "VERSION"), `${version}\n`);
+    write(join(dir, "am-sidebar", "release.js"), `export const PACK_MODS = ${JSON.stringify(mods)};\n`);
+    write(join(dir, "am-sidebar", "update.mjs"), "// the pack's updater\n");
+  };
+  pack(h.mods, "0.1.0", ["am-sidebar", "am-tabs"]);
+  for (const m of herdr) write(join(h.mods, m, "main.js"), `// Herdr's ${m}\n`);
+  write(join(h.app, "installed.json"), "{}");
+  write(join(state, "installed-by-install.sh"), formatMarker({ version: "0.1.0", mods: ["am-sidebar", "am-tabs"], layout: "added" }));
+  write(live, BEFORE);
+  write(ref, BEFORE);
+  const src = join(h.root, "src"), tgz = join(h.root, "pack.tgz"), mods = ["am-sidebar", "am-tabs", "am-back-forward"];
+  pack(src, "0.2.0", mods);
+  write(join(src, "layouts", "automagik.json"), AFTER);
+  execFileSync("tar", ["czf", tgz, "-C", src, ...mods, "layouts"], { env: { ...process.env, COPYFILE_DISABLE: "1" } });
+  const read = (path) => readFileSync(path, "utf8");
+  return { ...h, BEFORE, AFTER, live: () => read(live), ref: () => read(ref), file: live,
+    update: async () => {
+      await applyUpdate({ tgzPath: tgz, version: "0.2.0", modsDir: h.mods });
+      return placeLayout({ modsDir: h.mods, tgzDir: src, record: readMarker(h.mods) });
+    },
+    // Every mod the layout names is in mods/: what Herdr needs to show it.
+    shows: () => [...layoutNeeds(JSON.parse(read(live))).blocks].every((m) => existsSync(join(h.mods, m, "main.js"))) };
+}
+
+test("N17: a rollback puts the old layout back with the old folders: nothing names the new mod once it left", async (t) => {
+  const h = packHome(t, { herdr: ["sheet-tabs"] });
+  assert.equal(await h.update(), "replaced");
+  assert.equal(h.live(), h.AFTER);
+  const back = rollback({ modsDir: h.mods });
+  assert.equal(back.layout, "restored");
+  assert.equal(existsSync(join(h.mods, "am-back-forward")), false, "the new mod left with its pack");
+  assert.equal(h.live(), h.BEFORE);
+  assert.equal(h.ref(), h.BEFORE);
+  assert.ok(h.shows());
+  // And forward again: the new layout with the new mod.
+  assert.equal(rollback({ modsDir: h.mods }).layout, "restored");
+  assert.equal(h.live(), h.AFTER);
+  assert.ok(h.shows());
+});
+
+test("a mod switched off once the layout stopped showing it comes back on when a rollback puts back the layout that shows it", async (t) => {
+  for (const edited of [false, true]) {
+    const h = packHome(t, { herdr: ["sheet-tabs"] }), off = join(h.app, "mods-disabled", "am-tabs");
+    assert.equal(await h.update(), "replaced");
+    mkdirSync(dirname(off), { recursive: true });
+    renameSync(join(h.mods, "am-tabs"), off);
+    if (edited) write(h.file, layout("am-sidebar")); // the person's own layout stays, so the mod stays off
+    const lines = [], back = rollback({ modsDir: h.mods, log: (l) => lines.push(l) });
+    assert.equal(back.layout, edited ? "kept" : "restored");
+    assert.ok(h.shows());
+    assert.deepEqual([existsSync(off), existsSync(join(h.mods, "am-tabs"))], [edited, !edited]);
+    assert.equal(lines.some((l) => l.includes("am-tabs is on again")), !edited);
+    rollback({ modsDir: h.mods });
+    assert.ok(h.shows());
+  }
+});
+
+// Which layout is on screen can change between two swaps, and Herdr is not asked: what a layout put back shows is on.
+test("a layout a rollback puts back never misses a mod switched off earlier, going back or forward", async (t) => {
+  const turnOff = (h, m) => { const off = join(h.app, "mods-disabled", m); mkdirSync(dirname(off), { recursive: true }); renameSync(join(h.mods, m), off); };
+  const back = (h) => { const lines = []; rollback({ modsDir: h.mods, log: (l) => lines.push(l) }); return lines.filter((l) => l.includes("is on again")).length; };
+  const before = packHome(t, { herdr: ["sheet-tabs"] });
+  turnOff(before, "am-tabs");
+  assert.equal(await before.update(), "replaced");
+  const said = await cmdUpdate({ rollback: true }, [], { modsDir: before.mods, env: {} });
+  assert.match(said, / Switched on again, because the layout put back shows it: am-tabs\./);
+  assert.deepEqual([before.live(), before.shows()], [before.BEFORE, true]);
+  const forward = packHome(t, { herdr: ["sheet-tabs"] });
+  assert.equal(await forward.update(), "replaced");
+  turnOff(forward, "am-back-forward");
+  assert.equal(back(forward), 0);
+  assert.ok(forward.shows());
+  const json = await cmdUpdate({ rollback: true, json: true }, [], { modsDir: forward.mods, env: {} });
+  assert.deepEqual(json.rolledBack.switchedOn, ["am-back-forward"]);
+  assert.deepEqual([forward.live(), forward.shows()], [forward.AFTER, true]);
+  assert.ok(!existsSync(join(forward.app, "mods-disabled", "am-back-forward")));
+  const held = packHome(t, { herdr: [] });
+  assert.equal(await held.update(), "held");
+  turnOff(held, "am-tabs");
+  assert.equal(back(held), 0, "no layout is replaced, so nothing is switched");
+  assert.ok(existsSync(join(held.app, "mods-disabled", "am-tabs")));
+});
+
+test("N17: after a held layout, a rollback and a roll forward both keep the old one, never the held one", async (t) => {
+  const h = packHome(t, { herdr: [] });
+  assert.equal(await h.update(), "held");
+  assert.equal(h.live(), h.BEFORE);
+  for (const version of ["0.1.0", "0.2.0"]) {
+    const r = rollback({ modsDir: h.mods });
+    assert.deepEqual([r.version, r.layout], [version, "same"]);
+    assert.equal(h.live(), h.BEFORE);
+    assert.equal(h.ref(), h.BEFORE);
+    assert.equal(readFileSync(join(prevSetOf(h.mods), ".layout.json"), "utf8"), h.BEFORE);
+    assert.ok(h.shows());
+  }
+});
+
+test("N17: a rollback with an edited or linked layout naming the new mod is refused, nothing moved; a removed one stays removed", async (t) => {
+  for (const shape of ["edited", "linked"]) {
+    const h = packHome(t, { herdr: ["sheet-tabs"] });
+    assert.equal(await h.update(), "replaced");
+    const mine = shape === "edited" ? h.AFTER.replace('"root"', '"mine"') : h.AFTER;
+    if (shape === "linked") {
+      write(join(h.root, "ext.json"), mine);
+      rmSync(h.file);
+      symlinkSync(join(h.root, "ext.json"), h.file);
+    } else writeFileSync(h.file, mine);
+    assert.throws(() => rollback({ modsDir: h.mods }), /nothing rolled back: am-back-forward would leave mods\/, but the automagik layout still names it/, shape);
+    assert.equal(h.live(), mine);
+    assert.equal(lstatSync(h.file).isSymbolicLink(), shape === "linked");
+    assert.equal(readMarker(h.mods).version, "0.2.0");
+    assert.ok(h.shows(), shape);
+  }
+  const h = packHome(t, { herdr: ["sheet-tabs"] });
+  await h.update();
+  rmSync(h.file);
+  rollback({ modsDir: h.mods });
+  assert.equal(existsSync(h.file), false);
+  assert.equal(h.ref(), h.BEFORE);
+});
+
+// The pack that added am-back-forward ships a layout that names it. A rollback to the pack before it
+// takes that folder out of mods/, so the layout must go back with it: Herdr drops a layout that names
+// a mod that is gone. The person's own edit is never overwritten, and the mod then stays (refused).
+test("a rollback past am-back-forward puts the older layout back; an edited one that names it keeps the mod", (t) => {
+  const shipped = readFileSync(new URL("../../herdr-layout/layouts/automagik.json", import.meta.url), "utf8");
+  const older = layout("a", "b"), named = (text) => /"mod":\s*"am-back-forward"/.test(text);
+  assert.ok(named(shipped), "the shipped layout names it");
+  for (const edited of [false, true]) {
+    const h = home(t), live = join(h.app, PACK_LAYOUT), ref = join(stateDirOf(h.mods), "automagik.json");
+    write(join(h.mods, "am-back-forward", "main.js"), "// ours\n");
+    write(live, edited ? shipped.replace('"px": 268', '"px": 300') : shipped);
+    write(ref, shipped);
+    const move = [{ op: "move", from: join(h.mods, "am-back-forward"), to: join(h.kept, "am-back-forward"), mkdir: true }];
+    // As rollback() asks: the pack's own unedited layout doesn't count, restoreLayout replaces it.
+    const r = change(h.app, move, { needed: "refuse", then: "roll back", exclude: (name, body) => name === "automagik.json" && body().equals(readFileSync(ref)) });
+    if (edited) {
+      assert.match(r.refused, /^am-back-forward would leave mods\/, but the automagik layout still names it/);
+      assert.ok(existsSync(join(h.mods, "am-back-forward", "main.js")));
+      continue;
+    }
+    assert.equal(r.done, true);
+    assert.equal(restoreLayout({ modsDir: h.mods, body: Buffer.from(older) }), "restored");
+    const now = readFileSync(live, "utf8");
+    assert.equal(now, older);
+    assert.ok(!named(now), "no layout left naming a mod that is gone");
+    assert.equal(readFileSync(ref, "utf8"), older);
+  }
 });

@@ -67,7 +67,7 @@ const linux = `${repo}/releases/latest/download/Automagik-Linux.deb`
 const appImage = `${repo}/releases/latest/download/Automagik-Linux.AppImage`
 // LINKS OUT: guides and help live on the docs site (no deep paths yet). GitHub is linked for
 // the downloads and once, quietly, in the footer; nothing links to a design document.
-const docs = 'https://docs.automagik.dev'
+const docs = 'https://docs.automagik.si'
 const releases = JSON.parse(await readFile(new URL('../assets/releases.json', import.meta.url), 'utf8'))
 const artFiles = JSON.parse(await readFile(new URL('../assets/art/manifest.json', import.meta.url), 'utf8')).files
 // WE UNFOLD: the one place for its link and wording. The owner approves both lines before the
@@ -396,7 +396,9 @@ export function family(route) {
   html = once(html, '<ul class="fam-list">\n', `<ul class="fam-list">\n    <li>${arcaRow}</li>\n`)
   for (const [slot, name] of Object.entries(familyArt)) html = html.replaceAll(slot, `/assets/family/${name}`)
   html = once(html, 'href="https://automagik.si/', 'href="/', 6)
-  assert.doesNotMatch(html, /__FAM_|automagik\.si|fam-top|fam-home/, 'every slot is filled, every address is this site\'s own, and Automagik has no row of its own')
+  // The piece still names the first docs site, and stays a byte copy of the package's file.
+  html = once(html, 'href="https://docs.automagik.dev"', `href="${docs}"`)
+  assert.doesNotMatch(html, /__FAM_|(?<!docs\.)automagik\.si|fam-top|fam-home/, 'every slot is filled, every address is this site\'s own, and Automagik has no row of its own')
   if (route !== '/' && html.includes(`href="${route}" data-family-product=`)) html = once(html, `href="${route}" data-family-product=`, `href="${route}" aria-current="page" data-family-product=`)
   return html
 }

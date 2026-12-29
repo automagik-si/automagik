@@ -9,6 +9,19 @@ import { CHECKED, fakeCodex } from './codex-native-world.js'
 const wire = join(import.meta.dirname, 'fake-aside-agent.mjs')
 const shellQuote = value => "'" + value.replaceAll("'", "'\\''") + "'"
 
+// The fake CLI may be in the middle of a long row. Read again until its newline is there, for up to
+// a second; a row that never ends is then parsed as it is, and throws.
+export function readTrace(file) {
+  const deadline = Date.now() + 1000
+  for (;;) {
+    const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
+    if (text === '' || text.endsWith('\n') || Date.now() > deadline) {
+      return text.split('\n').filter(Boolean).map(row => JSON.parse(row))
+    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 2)
+  }
+}
+
 export function asideWorld(t, options = {}) {
   const { provider = 'acp-codex', start = CHECKED[0],
     version = provider === 'acp-codex' ? '2.12.0' : AGY_OFF_CHECKED,
@@ -91,8 +104,7 @@ export function asideWorld(t, options = {}) {
   }
   const cli = adapter?.agents.get(provider)
   wireCodex(cli)
-  const events = () => (existsSync(traceFile)
-    ? readFileSync(traceFile, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse) : [])
+  const events = () => readTrace(traceFile)
   const ready = async () => {
     if (provider === 'acp-codex' && confirm) await service.accountConfirm(provider)
   }

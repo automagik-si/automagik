@@ -289,7 +289,7 @@ test('exact 35-scope Alex MCP allowlist, CIMD exclusions, client registration, a
   const idJs = readFileSync(resolve(process.cwd(), 'pages/id.js'), 'utf8');
   for (const scope of alexMcpScopes) {
     const escaped = scope.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const match = idJs.match(new RegExp(`'${escaped}'\\s*:\\s*\\['([^']+)',\\s*'([^']+)'\\]`));
+    const match = idJs.match(new RegExp(`'${escaped}'\\s*:\\s*\\[t\\('([^']+)'\\),\\s*t\\('([^']+)'\\)\\]`));
     expect(match, `missing consent label for ${scope}`).not.toBeNull();
     expect(match![1].toLowerCase()).not.toContain(scope);
     if (alexMcpPrivilegedScopes.includes(scope)) {

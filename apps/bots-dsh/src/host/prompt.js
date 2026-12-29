@@ -5,6 +5,7 @@ import { nativeAgentOf } from '../shared/native-tools.js'
 import { solverLimitsPart } from '../shared/solver-method.js'
 import { solverTracked } from './solver-progress.js'
 import { claudeDenyPaths, solverWorkspace } from './solver-confine.js'
+import { sessionOwnerClaims } from './tool-deny.js'
 
 const TEAM_RULES = [
   '## How your Bot team works',
@@ -47,6 +48,29 @@ export function install(rt) {
   // default.
   const roleToolsInDsh = (bot, sessionId) =>
     rt.taskOwners?.has(sessionId) !== true && (bot.kind === 'genie' || rt.isBotSession?.(sessionId) === true)
+  const hostKnows = (sessionId) => {
+    const { direct, self, taskOwner, scheduledOwner, past } = sessionOwnerClaims(rt, sessionId)
+    return [direct, self, taskOwner, scheduledOwner, past].some(claim => claim !== undefined)
+      || rt.taskOwners?.has(sessionId) === true || rt.roomOf?.(sessionId) !== undefined
+      // A saved task is the host's even when no Bot asked for it. A DSH bot's chats and the tasks
+      // no longer saved are in the agents records.
+      || Object.hasOwn(rt.state?.tasks ?? {}, sessionId) || rt.agentOf?.(sessionId) !== undefined
+  }
+  // A Session another plugin runs for a Bot (an Omni thread, an Answer Mode child): ACP agents read
+  // no system prompt section, so its owner's text reaches them here (#2643). Never a Session this
+  // host knows as a Bot's, a task's, a schedule's or a group's. It opens no tool: the agent's own
+  // tools stay blocked, and no folder, role, speed or DSH tool request goes with it.
+  const externalIdentity = (sessionId) => {
+    if (hostKnows(sessionId)) return undefined
+    const given = rt.extended?.sessionInstructions?.(sessionId)
+    // Asked again: the other plugin's code just ran, and the host may know the Session now.
+    const bot = given === undefined || hostKnows(sessionId) ? undefined : rt.botOf(given.botId)
+    if (bot === undefined) return undefined
+    return {
+      name: bot.name, role: bot.role, instructions: given.instructions,
+      nativeTools: false, nativeToolsBlocked: true,
+    }
+  }
   const attachIdentity = (sub) => {
     // Only the switch, read when ACP creates a process.
     const nativeGetters = (identity, sessionId, bot) => Object.defineProperties(identity, {
@@ -82,6 +106,9 @@ export function install(rt) {
         const scheduled = owner === undefined && rt.nativeToolsEligible !== undefined
           ? rt.botOf(rt.scheduledNativeOwner?.(sessionId)) : undefined
         if (scheduled !== undefined) return policyGetters(nativeGetters({}, sessionId, scheduled))
+        // A policy read needs no text, so it never asks the other plugin.
+        const external = policy ? undefined : externalIdentity(sessionId)
+        if (external !== undefined) return policyGetters(external)
         return policy || solverPolicy().state === 'solver' ? policyGetters({}) : undefined
       }
       const { name, role } = bot

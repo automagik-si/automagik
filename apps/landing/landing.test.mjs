@@ -37,7 +37,7 @@ const generated = pages()
 const htmlAt = route => read(`${route.slice(1)}index.html`)
 const repo = 'https://github.com/automagik-si/automagik'
 const alexandria = 'https://github.com/automagik-si/alexandria'
-const docs = 'https://docs.automagik.dev'
+const docs = 'https://docs.automagik.si'
 const downloads = [...['Mac.dmg', 'Linux.deb', 'Linux.AppImage'].map(name => `${repo}/releases/latest/download/Automagik-${name}`), release.url]
 const googlePolicy = 'https://developers.google.com/terms/api-services-user-data-policy'
 const googlePermissions = 'https://myaccount.google.com/permissions'
@@ -956,6 +956,8 @@ test('the family drawer on every page: the piece\'s markup with Automagik in the
     undo(`</span><span>${familyHost.line}</span></span><span class="fam-here">`, `</span><span>${arca.line}</span></span><span class="fam-here">`)
     // 6. Addresses: this site's own pages are written from its root.
     undo('href="/', 'href="https://automagik.si/', 5)
+    // The piece still names the first docs site; this site's Support link leads to the docs of today.
+    undo(`href="${docs}"`, 'href="https://docs.automagik.dev"')
     // 7. The host is Automagik: Desktop and Mobile go back from the top block to the
     // Automagik row, and the row itself (the piece's own lines) goes back in.
     const apps = piece.match(/<span class="fam-apps" role="group" aria-label="The Automagik app">.*?<\/span>/)[0]
@@ -1473,7 +1475,7 @@ test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and
   const ogBytes = readFileSync(resolve(root, ogLocalPath.slice(1)))
   assert.deepEqual([ogBytes.readUInt32BE(16), ogBytes.readUInt32BE(20)], [OG_IMAGE.width, OG_IMAGE.height])
 
-  // Verify decoded + URL-normalized JSON-LD check rejects banned hosts/schemes while allowing exact https://docs.automagik.dev.
+  // Verify decoded + URL-normalized JSON-LD check rejects banned hosts/schemes while allowing exact https://docs.automagik.si.
   for (const ok of [
     JSON.stringify({ url: docs }),
     JSON.stringify({ url: `${docs}/guide` }),
@@ -1495,7 +1497,7 @@ test('OpenGraph, Twitter Card, and Schema.org JSON-LD entity graph ship on / and
     '{"url":"https://preview.pages.dev"}',
     '{"url":"https://automagik.dev"}',
     '{"url":"https://docs.automagik.dev.evil.example"}',
-    JSON.stringify({ url: `https://user@${docs.slice('https://'.length)}/guide` }),
+    JSON.stringify({ url: `https://user@${'docs.automagik.dev'}/guide` }),
     '{"url":"https://ａｕｔｏｍａｇｉｋ.dev"}',
     '{"description":"See https://%61utomagik.dev for details"}',
     '{"description":"See https://preview.pages%2edev for details"}',

@@ -254,7 +254,9 @@ export function install(ctx, part, source) {
       const live = join(ctx.appHome, PACK_LAYOUT);
       if (!exists(live)) {
         if (record.layout === "removed") record.layout = null;
-        const placed = placeLayout({ modsDir: ctx.modsDir, tgzDir: lazy().tree, record, log: ctx.log });
+        let held = null;
+        const placed = placeLayout({ modsDir: ctx.modsDir, tgzDir: lazy().tree, record, log: ctx.log, onHeld: (h) => { held = h; } });
+        if (held) throw new Error(`the automagik layout is not in place: ${held.missing.join(", ")} not in mods/ (above)`);
         if (!placed) throw new Error(`the pack ${record.version} ships no ${PACK_LAYOUT}`);
         changed = true;
       }
