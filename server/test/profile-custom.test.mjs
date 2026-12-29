@@ -437,6 +437,7 @@ test('the saved install output holds no URL, no credential and nothing after a p
     [`ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND link:${f.local}: not found`, 'ERR_PNPM_LINKED_PKG_DIR_NOT_FOUND <path>'],
     ['    at open (file:///srv/hidden/x.mjs:1:2)', '    at open (<path>'], ['linked ~/hidden/x', 'linked <path>'], ['linked ~hidden/x', 'linked <path>'],
     ['open //data/hidden client/x', 'open <path>'], ['clone git+file:///data/hidden client/x', 'clone git+<path>'], ['from ../../hidden client/x', 'from <path>'],
+    ['open /data/hidden client/x\r', 'open <path>'], ['token\x1b[39m: hidden', 'token: <redacted>'],
     ['rename ./hidden client/x', 'rename <path>'], ['node_modules/.pnpm/x@file+data+workspace+hidden/node_modules/x', 'node_modules/.pnpm/x@<path>'],
     [`${LOCAL}@1.0.0 needs dsh >=0.2.2-rc.2 <0.3.0-0; a/b.js failed 3 / 4`, `${LOCAL}@1.0.0 needs dsh >=0.2.2-rc.2 <0.3.0-0; a/b.js failed 3 / 4`],
   ]
@@ -493,6 +494,44 @@ test('failed updates leave no backup and one bounded log, however many and whate
   assert.equal((await start(f, f.next, { check: whole })).result, 'updated')
   assert.equal(backups(f).length, 1)
   assert.equal(existsSync(join(f.dshHome, INSTALL_LOG)), false, 'the log is of an attempt that no longer matters')
+})
+
+/** Run one start with a file operation replaced, as a disk that refuses it would. */
+async function startWith(t, f, method, replacement, options) {
+  const real = fs[method]
+  t.mock.method(fs, method, (...args) => replacement(real, ...args))
+  syncBuiltinESMExports()
+  try { return await start(f, f.next, { check: whole, install: installs(f.next), ...options }) }
+  finally { fs[method].mock.restore(); syncBuiltinESMExports() }
+}
+
+test('a disk the copies filled still gets the reason: they go before the status is written', async t => {
+  const f = await customServer(t), before = bytes(f.target)
+  const full = () => { throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }) }
+  const copies = () => [f.dshHome, join(f.dshHome, 'backups')].some(dir => existsSync(dir) && readdirSync(dir).some(name => name.startsWith('.image-update-')))
+  const { result } = await startWith(t, f, 'writeFileSync', (real, path, ...rest) =>
+    String(path).startsWith(join(f.dshHome, FOLLOW_STATUS)) && copies() ? full() : real(path, ...rest), { install: full })
+  assert.equal(result, 'update-rolled-back')
+  assert.equal(status(f).rollback.code, 'disk-full')
+  const report = await health(f)
+  assert.deepEqual([report.healthy, report.reason, report.update.rollback.code], [false, 'update-rolled-back', 'disk-full'])
+  assert.deepEqual([bytes(f.target), backups(f), leftovers(f)], [before, [], []])
+})
+
+test('a new profile that cannot take its place leaves the old one in it, in the same start', async t => {
+  const f = await customServer(t), before = bytes(f.target)
+  let refused = 0
+  const { result } = await startWith(t, f, 'renameSync', (real, from, to) => {
+    if (to === f.target && String(from).includes('.image-update-')) {
+      refused++
+      throw Object.assign(new Error('EIO: i/o error, rename'), { code: 'EIO' })
+    }
+    return real(from, to)
+  })
+  assert.equal(refused, 1)
+  assert.equal(result, 'update-rolled-back')
+  assert.deepEqual([status(f).rollback.code, status(f).rollback.detail], ['update-failed', 'EIO'])
+  assert.deepEqual([bytes(f.target), backups(f), leftovers(f), existsSync(`${f.target}.image-previous`)], [before, [], [], false])
 })
 
 /** Profiles a start or an owner would find that a delete left half done. */
@@ -698,6 +737,9 @@ test('the startup log says in words what the status file holds', () => {
   assert.equal(preset, 'Bot preset cannot start: preset-team needs @example/tool, which is not installed. Replace it.')
   assert.equal(kept, 'kept as this profile has them, not as the image ships them: web, preset-ptc')
   assert.deepEqual(reportLines({ whole: false, dsh: null, skippedPlugins: [], brokenPresets: [] }), ['this DSH cannot read the profile, so the server cannot start'])
+  const unnamed = { brokenPresets: [{ preset: null, tools: ['@example/tool'], step: 'Replace it.' }], defaultPresetBroken: false }
+  assert.deepEqual(reportLines(unnamed), ['Bot preset cannot start: one without a plain id needs @example/tool, which is not installed. Replace it.'])
+  assert.match(reportLines({ brokenPresets: [{ preset: null, tools: [], step: 'Choose one.' }] })[0], /: the default one is missing or switched off/)
   assert.deepEqual(reportLines({ whole: null }), ['could not check which plugins and Bot presets this DSH will load'])
 })
 

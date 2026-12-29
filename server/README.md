@@ -510,7 +510,7 @@ as `update`:
 |---|---|
 | `whole` | `true`: every plugin and Bot preset that is on can load. `false`: at least one cannot. `null`: the check could not run, so nothing is claimed and the update is not refused for it |
 | `skippedPlugins` | The plugins that are on in the profile and that DSH will not load: `name`, `version`, `reason` (`dsh-version`, `not-installed`, `not-loadable` or `unreadable`) and, for `dsh-version`, the DSH range it `requires` |
-| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` and the `step` to take. No `tools`: it is the default preset, and it is missing or switched off (`preset` is `null` when none is chosen) |
+| `brokenPresets` | The Bot presets that cannot start, each with its missing `tools` and the `step` to take. No `tools`: it is the default preset, and it is missing or switched off (`preset` is `null` when none is chosen). With `tools`, `preset` is `null` when its row has no id, or one with spaces or accents |
 | `defaultPresetBroken` | `true`: DSH's default preset is one of them, so every chat made without naming another preset fails, normally the main Bot's too. `null`: which preset is the default, or whether it is on, is not known here |
 | `dsh` | The DSH version the four fields above are about; `null` when this DSH cannot read the profile at all |
 | `keptRows` | The ids of image rows in `cordis.patch.yml` that this profile holds with other settings. An update keeps them. Older images left no record of what they shipped, so an owner's change and an old image's value can look the same: both are kept and named. The one exception is `applyPatch: false` in the presets of the images with DSH 0.2.2: it is what they shipped, so it is kept and not named. This does not change `whole` |

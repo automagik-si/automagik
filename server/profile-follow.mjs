@@ -102,6 +102,8 @@ class Rollback extends Error {
 const INSTALL_LOG = 'install.log'
 const LOG_TAIL = 64 * 1024
 const CREDENTIAL_NAME = /([\w-]{0,64}(?:cookie|auth|token|secret|passw|credential|session|signature|key)[\w-]{0,64})["']?\s*:.*$/i
+// Colour codes would part a name from its colon.
+const COLOUR = /\x1b\[[0-9;?]*[ -/]*[@-~]/g
 const URLS = /\b(?!(?:[\w.-]{1,20}\+)?file:)([a-z][a-z0-9+.-]{0,30}):\/\/\S*/gi
 // From the root, the home folder or a folder above or here, or as pnpm names a local plugin.
 const PATH = /(?:(?<![\w/])(?:~[\w.-]{0,64}|\.{1,2})?\/(?!\/<redacted>|\s)|\b(?:file|link)[:+]).*$/
@@ -137,7 +139,7 @@ function installFailure(error, staging, dshHome, lock) {
   try {
     const output = lastLines(readFileSync(join(staging, INSTALL_LOG)))
     log = output.toString()
-    const safe = lastLines(Buffer.from(`${log.trimEnd().split('\n').map(safeInstallLine).join('\n')}\n`))
+    const safe = lastLines(Buffer.from(`${log.replace(COLOUR, '').trimEnd().split(/\r\n?|\n/).map(safeInstallLine).join('\n')}\n`))
     writeFileSync(join(dshHome, FOLLOW_INSTALL_LOG), safe, { mode: 0o600, flag: 'wx' })
   } catch { /* The code below still names what it can. */ }
   if (error instanceof Rollback) return error
@@ -373,6 +375,12 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
 
   let staging, saving, saved, stage = 'copy-failed'
   const previous = `${target}.image-previous`
+  // An attempt that changed nothing needs no backup. With no live profile, not even the old one back, it
+  // stays. It loses its name first, so half of one never looks like a backup.
+  const clearCopies = () => {
+    if (saved && existsSync(target)) try { renameSync(saved, saving); saved = undefined } catch { /* A whole backup stays. */ }
+    for (const copy of [staging, saving]) if (copy) discard(copy)
+  }
   try {
     discard(join(dshHome, FOLLOW_INSTALL_LOG))
     const listing = profileListing(target)
@@ -458,12 +466,10 @@ async function followImageUnlocked({ dshHome, source, store, build, dshBin, inst
     try { renameSync(previous, profile) } catch { /* The next start removes it. */ }
   } catch (error) {
     if (!existsSync(target) && existsSync(previous)) renameSync(previous, target)
+    clearCopies() // They may have filled the disk, and the reason needs room there.
     return await rolledBack(error, stage)
   } finally {
-    // An attempt that changed nothing needs no backup. With no live profile, not even the old one back, it
-    // stays. It loses its name first, so half of one never looks like a backup.
-    if (saved && existsSync(target)) try { renameSync(saved, saving) } catch { /* A whole backup stays. */ }
-    for (const copy of [staging, saving]) if (copy) discard(copy)
+    clearCopies()
   }
   return done('updated')
 }

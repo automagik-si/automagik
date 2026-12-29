@@ -115,7 +115,7 @@ export function reportLines({ whole, dsh, skippedPlugins = [], brokenPresets = [
     lines.push('the default Bot preset cannot start: every chat made without naming another preset fails, normally the main Bot\'s too')
   }
   for (const { preset, tools, step } of brokenPresets) {
-    lines.push(`Bot preset cannot start: ${preset ?? 'the default one'} ${tools.length ? `needs ${tools.join(', ')}, which is not installed` : 'is missing or switched off'}. ${step}`)
+    lines.push(`Bot preset cannot start: ${preset ?? (tools.length ? 'one without a plain id' : 'the default one')} ${tools.length ? `needs ${tools.join(', ')}, which is not installed` : 'is missing or switched off'}. ${step}`)
   }
   if (keptRows.length) lines.push(`kept as this profile has them, not as the image ships them: ${keptRows.join(', ')}`)
   return lines
