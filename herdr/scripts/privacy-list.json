@@ -367,6 +367,21 @@
       "file": "apps/landing/waitlist.test.mjs",
       "text": "15555550100@s.whatsapp.net",
       "why": "A reserved fictional +1 555 phone used as a WhatsApp JID in isolated tests; not an email address."
+    },
+    {
+      "file": "herdr/mods/am-markdown/vendor/mermaid.min.js",
+      "text": "ust,g9,vge",
+      "why": "a minified variable name in the vendored mermaid library, not a private name"
+    },
+    {
+      "file": "herdr/mods/am-markdown/vendor/mermaid.min.js",
+      "text": "g9=hst",
+      "why": "a minified variable name in the vendored mermaid library, not a private name"
+    },
+    {
+      "file": "herdr/mods/am-markdown/vendor/mermaid.min.js",
+      "text": "g9(t)!==e.nodeCount",
+      "why": "a minified variable name in the vendored mermaid library, not a private name"
     }
   ],
   "pending": [

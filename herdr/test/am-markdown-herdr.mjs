@@ -25,3 +25,5 @@ export const layout = () => ui.layout ?? ({});
 export const nextCommand = () => new Promise(() => {});
 export const closeOverlay = () => { ui.closed += 1; };
 export const openOverlay = (o) => { ui.overlays.push(o); };
+// Not a check: the views draw and exec as in a live window.
+export const checking = () => false;

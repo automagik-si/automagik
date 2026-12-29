@@ -8,6 +8,7 @@
 // The preview carries a `slot`, and shared `am.markdown.slots` / `.show` / `.last` (the merged Markdown panel's
 // before the rename, copied over once) let the next file replace the current one in place instead of piling up panes. Only
 // this mod writes them: a preview opened from a shell's own `pane.split` carries no slot.
+// A ```mermaid block in the previewed file is drawn as a picture (mermaid.js), at a size the person picks.
 // The menu face: Herdr's items (an item is [label, command, args]; "worktree" opens the worktree
 // dialog), then the Markdown files this terminal's text shows, newest first. ↑/↓ move, Enter runs,
 // Esc closes. Clicking a file opens it in a preview pane: the tab's preview switches in place, a
@@ -15,11 +16,12 @@
 // After a partial read on a working, blocked, or errored pane, the menu watches `terminals()`
 // and re-reads once when the pane stops.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
-import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, hc, shared, setShared, notify, focused, nextCommand, readTextFile, watchFolder } from "herdr";
+import { run, props, closeOverlay, openOverlay, theme, keys, terminals, spaces, panes, exec, hc, shared, setShared, notify, focused, nextCommand, readTextFile, watchFolder, checking } from "herdr";
 import { markdownCandidates, resolve, label, nameAndFolder } from "./marks.js";
 import { openDefault } from "./open.js";
+import { parts, draw, keyOf, isDark } from "./mermaid.js";
 
 
 // The mod previews are opened into, and the shared state that lets a click switch an existing
@@ -551,8 +553,61 @@ export default class MdMenu extends View {
     });
   }
 
-  renderPreview() {
+  // A file with mermaid blocks is a column of its parts, scrolled as
+  // one; the pictures come later, and a block that can't be drawn stays as code with the reason.
+  renderDrawn(list, t, cx) {
+    const dark = isDark(t.background);
+    this.drawn ??= {};
+    this.asked ??= new Set();
+    const wanted = list.filter((p) => p.code !== undefined && !this.asked.has(keyOf(p.code, dark))).map((p) => p.code);
+    if (wanted.length && !checking()) {
+      for (const code of wanted) this.asked.add(keyOf(code, dark));
+      cx.spawn(async (cx) => {
+        Object.assign(this.drawn, await draw(wanted, dark));
+        cx.notify();
+      });
+    }
+    const body = v_flex().w_full().gap(10);
+    return div().id(`md-parts-${this.textFile}`).size_full().overflow_y_scroll().child(list.reduce((el, p, i) => {
+      const md = (text) => div().w_full().child(TextView.markdown(`md-part-${i}-${this.textFile}`, text).selectable(true).w_full());
+      if (p.md !== undefined) return el.child(md(p.md));
+      const key = keyOf(p.code, dark), pic = this.drawn[key];
+      if (!pic?.path) {
+        const fence = "`".repeat(Math.max(3, ...(p.code.match(/`+/g) ?? []).map((s) => s.length + 1)));
+        return el.child(v_flex().w_full().gap(4).child(md(`${fence}\n${p.code}\n${fence}`))
+          .child(div().text_size(11).text_color(t.dim).child(pic ? `Can't draw this diagram: ${pic.error}` : "Drawing…")));
+      }
+      // Auto: fits the pane's width, and a tall one shrinks to AUTO_H but never below half size (its
+      // text must stay readable). − and + pick a size, kept per diagram in shared state; a picture
+      // wider than the pane then scrolls sideways. A click switches between full size and auto.
+      const AUTO_H = 700, STEPS = [0.2, 0.3, 0.4, 0.5, 0.6, 0.75, 1, 1.25, 1.5, 2];
+      const auto = Math.min(1, Math.max(0.5, AUTO_H / pic.h));
+      const sizes = shared("am.markdown.zoom") ?? {}, zoom = sizes[key] ?? null, now = zoom ?? auto;
+      const set = (z, cx) => {
+        const rest = Object.entries(sizes).filter(([k]) => k !== key).slice(-49);
+        setShared("am.markdown.zoom", Object.fromEntries(z === null ? rest : [...rest, [key, z]]));
+        cx.notify();
+      };
+      const button = (id, label, z) => div().id(`md-${id}-${i}`).px(7).py(1).rounded(5).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).on_click((_e, cx) => set(z, cx)).child(label);
+      return el.child(v_flex().w_full().flex_none().gap(2)
+        .child(h_flex().gap(2).items_center().text_size(12).text_color(t.muted)
+          .child(button("less", "−", [...STEPS].reverse().find((z) => z < now - 0.001) ?? STEPS[0]))
+          .child(div().w(38).text_center().child(`${Math.round(now * 100)}%`))
+          .child(button("more", "+", STEPS.find((z) => z > now + 0.001) ?? STEPS[STEPS.length - 1]))
+          .when(zoom !== null, (e) => e.child(button("auto", "Auto", null))))
+        .child(div().id(`md-pic-${i}`).w_full().flex_none().cursor_pointer()
+          .when(zoom !== null, (e) => e.overflow_x_scroll())
+          .on_click((_e, cx) => set(zoom === null ? 1 : null, cx))
+          .child(zoom !== null
+            ? image(pic.path).w(Math.round(pic.w * zoom)).h(Math.round(pic.h * zoom)).flex_none()
+            : image(pic.path).w_full().max_w(Math.round(pic.w * auto)))));
+    }, body));
+  }
+
+  renderPreview(cx) {
     const t = theme();
+    const list = this.text && !this.error ? parts(prose(this.text, this.textFile)) : [];
     const name = this.file.split(/[\\/]/).pop();
     return v_flex().id("am-markdown").size_full().min_h(0).bg(t.background).text_color(t.foreground)
       .child(h_flex().h(32).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border).text_size(12)
@@ -568,7 +623,8 @@ export default class MdMenu extends View {
         : this.text === null
           ? div().p(16).text_size(12.5).text_color(t.dim).child("Loading…")
           : div().flex_1().min_h(0).px(20).py(14).text_size(14)
-            .child(TextView.markdown(`md-body-${this.textFile}`, prose(this.text, this.textFile)).scrollable(true).selectable(true).size_full()));
+            .child(list.some((p) => p.code !== undefined) ? this.renderDrawn(list, t, cx)
+              : TextView.markdown(`md-body-${this.textFile}`, prose(this.text, this.textFile)).scrollable(true).selectable(true).size_full()));
   }
 
   // Which face this copy is.
@@ -578,6 +634,6 @@ export default class MdMenu extends View {
     if (want && (want.file !== this.file || (want.on ?? null) !== this.on)) this.show(want, cx);
     const pane = this.paneId(), me = pane && panes().find((p) => p.pane === pane);
     if (me?.focused && lastByTab()[me.tab] !== pane) setShared(LAST, { ...lastByTab(), [me.tab]: pane });
-    return this.renderPreview();
+    return this.renderPreview(cx);
   }
 }
