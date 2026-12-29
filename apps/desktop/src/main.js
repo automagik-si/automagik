@@ -754,12 +754,13 @@ async function cycleDsh(prepare, status, reason = forcing ? 'force' : 'lane') {
   }
 }
 
+const ownMode = () => updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env, resources: process.resourcesPath })
 // How this copy updates now: a deb whose package did not install is on the notice (update.js).
-const modeNow = () => updates?.mode ?? updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env })
+const modeNow = () => updates?.mode ?? ownMode()
 
 // See update.js. Its log is logs/update.log.
 function watchUpdates() {
-  const mode = updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env })
+  const mode = ownMode()
   if (!mode || updates) return
   const out = createWriteStream(join(home, 'logs', 'update.log'), { flags: 'a' })
   const line = level => message => out.write(`${new Date().toISOString()} ${level} ${message}\n`)

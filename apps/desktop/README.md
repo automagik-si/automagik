@@ -88,7 +88,7 @@ A build follows its own channel: a stable release only moves to newer stable rel
 
 ## Was it called Omni?
 
-Until October 2026 this app was called Omni. That old app does not update itself into Automagik: install Automagik fresh, as described above. It starts empty, because it keeps its data in a folder of its own, and your old app's data stays where it is (`.omni/desktop` in your home folder). Remove the old app when you no longer need it.
+Until October 2026 this app was called Omni. Install Automagik fresh, as described above, instead of waiting for the old app to update. Automagik starts empty, because it keeps its data in a folder of its own, and your old app's data stays where it is (`.omni/desktop` in your home folder). Remove the old app when you no longer need it.
 
 ## Your data
 
@@ -109,4 +109,4 @@ Something not working, or an idea? [Open an issue](https://github.com/automagik-
 
 ---
 
-<sub>For developers: this is the Automagik desktop app (until 3.261023.x named Omni): Automagik's Bot team and welcome with [Omni](https://github.com/automagik-si/omni)'s channels and canvases, on a DeepSeek Harness of its own. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. It was automagik-dev/omni-desktop until 2.261023.x; builds up to 3.11.x do not update into it. How it's built, released and updated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Apache-2.0.</sub>
+<sub>For developers: this is the Automagik desktop app (until 3.261023.x named Omni): Automagik's Bot team and welcome with [Omni](https://github.com/automagik-si/omni)'s channels and canvases, on a DeepSeek Harness of its own. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. It was automagik-dev/omni-desktop until 2.261023.x; builds up to 3.11.x are replaced by a fresh install. How it's built, released and updated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Apache-2.0.</sub>

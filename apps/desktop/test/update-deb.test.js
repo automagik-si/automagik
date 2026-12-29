@@ -21,7 +21,7 @@ import { forceUpdate } from '../src/force-update.js'
 import { updatePresentation, versionsAnswer } from '../src/frame.js'
 import { startUpdates, updateMode, updatesEnabled, versionFromArtifact } from '../src/update.js'
 
-const { DebUpdater } = updaterModule
+const { AppImageUpdater, DebUpdater } = updaterModule
 process.env.TEST_UPDATER_ARCH = 'x64' // read by electron-updater only; see debUpdater()
 const CURRENT = '3.203.0'
 const NEXT = '3.204.0'
@@ -116,6 +116,13 @@ function fakePkexec(run = () => 0) {
   return { prompts, spawn }
 }
 
+// The app's resources folder: electron-builder writes `package-type` into a deb's, and none into an AppImage's.
+function resourcesOf(t, type = 'deb') {
+  const dir = folder(t)
+  if (type) writeFileSync(join(dir, 'package-type'), type)
+  return dir
+}
+
 async function start(t, { pkexec = fakePkexec(), served, releases = () => [NEXT, CURRENT] } = {}) {
   const dir = folder(t)
   const feed = await feedServer(t, { served })
@@ -123,7 +130,7 @@ async function start(t, { pkexec = fakePkexec(), served, releases = () => [NEXT,
   const states = []
   const closed = []
   const processEnv = { HOME: dir, AUTOMAGIK_PRELOAD: 'omni' }
-  const mode = updateMode({ packaged: true, platform: 'linux', env: {} })
+  const mode = updateMode({ packaged: true, platform: 'linux', env: {}, resources: resourcesOf(t) })
   assert.equal(mode, 'deb', 'the copy installed from the deb downloads its update')
   const updates = startUpdates({
     updater, current: CURRENT, platform: 'linux', env: {}, log: quiet, timers: noTimers, mode,
@@ -143,16 +150,41 @@ async function downloaded(h, version = NEXT) {
   assert.equal(h.updates.ready, version)
 }
 
-test('a packaged deb downloads its update (deb); the AppImage, macOS and Windows stay auto, and off stays off', () => {
-  assert.equal(updateMode({ packaged: true, platform: 'linux', env: {} }), 'deb')
-  assert.equal(updatesEnabled({ packaged: true, platform: 'linux', env: {} }), true)
+test('a packaged deb downloads its update (deb); the AppImage, macOS and Windows stay auto, and off stays off', (t) => {
+  const resources = resourcesOf(t)
+  assert.equal(updateMode({ packaged: true, platform: 'linux', env: {}, resources }), 'deb')
+  assert.equal(updatesEnabled({ packaged: true, platform: 'linux', env: {}, resources }), true)
   assert.equal(updateMode({ packaged: true, platform: 'linux', env: { APPIMAGE: '/x.AppImage' } }), 'auto')
   assert.equal(updateMode({ packaged: true, platform: 'darwin', env: {} }), 'auto')
   assert.equal(updateMode({ packaged: true, platform: 'win32', env: {} }), 'auto')
   for (const platform of ['linux', 'darwin', 'win32']) {
-    assert.equal(updateMode({ packaged: true, platform, env: { OMNI_DESKTOP_UPDATES: 'off' } }), null)
-    assert.equal(updateMode({ packaged: false, platform, env: {} }), null)
+    assert.equal(updateMode({ packaged: true, platform, env: { OMNI_DESKTOP_UPDATES: 'off' }, resources }), null)
+    assert.equal(updateMode({ packaged: false, platform, env: {}, resources }), null)
   }
+})
+
+// `omni desktop` and `genie desktop` unpack the AppImage and run its AppRun, which exports no APPIMAGE.
+// electron-updater turns itself off there, so only the notice can tell the person.
+test('an unpacked AppImage is no deb: it says a release is out and links its page', async (t) => {
+  const copy = { packaged: true, platform: 'linux', env: {} }
+  for (const resources of [resourcesOf(t, null), resourcesOf(t, 'rpm'), join(folder(t), 'gone'), undefined]) {
+    assert.equal(updateMode({ ...copy, resources }), 'notify')
+    assert.equal(updatesEnabled({ ...copy, resources }), false)
+  }
+  const states = []
+  const updates = startUpdates({
+    updater: new AppImageUpdater(null, { version: CURRENT, isPackaged: true, whenReady: () => Promise.resolve() }),
+    current: CURRENT, platform: 'linux', env: {}, log: quiet, timers: noTimers, mode: updateMode({ ...copy, resources: resourcesOf(t, null) }),
+    onState: state => states.push(state), releases: async () => [release(`v${NEXT}`)],
+  })
+  t.after(() => updates.stop())
+  assert.deepEqual(await updates.check(), { result: 'found', version: NEXT })
+  assert.deepEqual(states, [notice])
+  assert.equal(updates.mode, 'notify')
+  // The app asks with its own resources folder, the one electron-updater reads too.
+  const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
+  assert.equal(main.match(/updateMode\(/g).length, 1)
+  assert.match(main, /updateMode\(\{[^}]*resources: process\.resourcesPath \}\)/)
 })
 
 test("a deb in the updater's cache has a version, so an installed one is never offered again", () => {
@@ -290,7 +322,7 @@ function rootStep(t, managers) {
   }
 }
 
-for (const [managers, command] of [[{ 'apt-get': 0, dpkg: 0 }, /^apt-get .*\binstall\b.* \/.+\.deb$/], [{ dpkg: 0 }, /^dpkg -i \/.+\.deb$/]]) {
+for (const [managers, command] of [[{ 'apt-get': 0, dpkg: 0 }, /^apt-get .*\binstall\b.* --no-remove \/.+\.deb$/], [{ dpkg: 0 }, /^dpkg -i \/.+\.deb$/]]) {
   test(`the one privileged step installs the checked package with ${Object.keys(managers)[0]} alone`, linux, async (t) => {
     const root = rootStep(t, managers)
     const h = await start(t, { pkexec: root.pkexec })

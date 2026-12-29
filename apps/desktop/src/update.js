@@ -1,6 +1,5 @@
 // Updates: the app follows its own releases, `v<version>` in automagik-si/automagik on
-// GitHub (the ones `omni desktop` downloads). Builds released from automagik-dev/omni-desktop
-// (up to 2.261023.x) reach these through that repository's last release, which is this app. A newer one downloads in the background and installs when
+// GitHub (the ones `omni desktop` downloads). A newer one downloads in the background and installs when
 // the app quits, or at once from the title bar's Restart now. electron-updater downloads
 // it, checks its sha512 and installs it (on macOS through Squirrel, which also requires the
 // update to carry the running app's signature; on Windows by running the release's NSIS
@@ -70,20 +69,26 @@ export function feedFileOf(platform) {
 /**
  * How this copy of the app updates: `auto` (a packaged build on macOS or Windows, or run from
  * an AppImage), `deb` (a packaged Linux build installed from the deb: it downloads like `auto`,
- * and only the person's Restart installs), or null (a dev run, another platform, or
- * OMNI_DESKTOP_UPDATES=off). A third way, `notify` (the app only says a release is out), is what
- * a `deb` copy falls back to for a release that did not install (see startUpdates).
+ * and only the person's Restart installs), `notify` (any other packaged Linux copy, such as the
+ * AppImage `omni desktop` and `genie desktop` unpack: the app only says a release is out, and a
+ * `deb` copy falls back to it for a release that did not install, see startUpdates), or null (a
+ * dev run, another platform, or OMNI_DESKTOP_UPDATES=off). `resources` is the app's resources
+ * folder: electron-builder writes `package-type` there in a deb, where electron-updater reads it.
  */
-export function updateMode({ packaged, platform, env }) {
+export function updateMode({ packaged, platform, env, resources }) {
   if (!packaged || env.OMNI_DESKTOP_UPDATES === 'off') return null
   if (platform === 'darwin' || platform === 'win32') return 'auto'
-  if (platform === 'linux') return env.APPIMAGE ? 'auto' : 'deb'
+  if (platform === 'linux') return env.APPIMAGE ? 'auto' : packageTypeOf(resources) === 'deb' ? 'deb' : 'notify'
   return null
+}
+
+function packageTypeOf(resources) {
+  try { return readFileSync(join(resources, 'package-type'), 'utf8').trim() } catch { return null }
 }
 
 /** Whether this copy of the app replaces itself (see updateMode). */
 export function updatesEnabled(options) {
-  return updateMode(options) !== null
+  return ['auto', 'deb'].includes(updateMode(options))
 }
 
 /**
