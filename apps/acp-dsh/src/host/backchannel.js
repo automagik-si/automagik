@@ -143,7 +143,7 @@ function historyRequestAllowed(record, name, callId, prompt) {
 // Tools that only write files: a Session in DSH's read-only sandbox cannot run them, so they
 // are not offered. Shell tools stay (read-only commands are legitimate; the sandbox denies the
 // writes) and every other tool is DSH's own decision at execution time.
-export const MUTATING_TOOLS = Object.freeze(new Set(['write', 'edit', 'apply_patch', 'str_replace_editor', 'office_convert', 'office_recalculate', 'office_render']))
+export const MUTATING_TOOLS = Object.freeze(new Set(['write', 'edit', 'apply_patch', 'str_replace_editor', 'document_convert', 'document_recalculate', 'document_render']))
 // User-owned terminals are outside the Session's read-only filesystem boundary.
 export const READ_ONLY_DENIED_TOOLS = new Set([...MUTATING_TOOLS, 'user_terminal_list', 'user_terminal_read'])
 // Native-tools mode (`nativeTools`, #1564): the agent keeps its own built-in tools, so the
