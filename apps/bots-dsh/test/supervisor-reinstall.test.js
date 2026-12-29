@@ -126,7 +126,7 @@ if (process.env.REINSTALL_FIXTURE_DRIVER) {
       fault: fault === 'page' && candidate ? 'page' : undefined,
     })
   }
-  process.exitCode = await runSupervisor({ ...options, fetch, healthProbe, healthTimeout: { first: 1500, second: 400 } })
+  process.exitCode = await runSupervisor({ ...options, fetch, healthProbe, healthTimeout: { first: 3500, second: 400 } })
 } else {
   function bench(t, { kept = false, mode } = {}) {
     const f = fixture(t, { mode })

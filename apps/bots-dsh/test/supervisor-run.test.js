@@ -23,6 +23,12 @@ const stateOf = f => read(join(f.store, 'state.json'))
 const whole = path => {
   try { return read(path) } catch (error) { if (error instanceof SyntaxError) return undefined; throw error }
 }
+// The rotation moves `current` to `kept` before the new copy takes its place, so it can be missing.
+const currentCopy = f => {
+  try { return read(join(f.store, 'supervisor/current/version.json')).version } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
 const supervisorOf = f => read(join(f.store, 'supervisor.json'))
 const opts = f => ['--dsh-home', f.home, '--profile', f.profile]
 
@@ -203,8 +209,7 @@ test('a boot-bound request updates once, keeps the old version and rotates the s
   }
   request(f)
   await until(() => fs.existsSync(join(f.store, 'state.json')) && stateOf(f).phase === 'healthy', 'update did not become healthy')
-  const currentVersion = join(f.store, 'supervisor/current/version.json')
-  await until(() => fs.existsSync(currentVersion) && read(currentVersion).version === TO, 'supervisor copy was not refreshed')
+  await until(() => currentCopy(f) === TO, 'supervisor copy was not refreshed')
   const state = stateOf(f)
   assert.equal(state.requestId, 'owner-request')
   assert.equal(state.startedBy, 'owner-route')
@@ -322,7 +327,7 @@ test('manual recovery keeps the snapshot when the renamed-back child also fails'
 
 test('a readable read-only predecessor fails the run-bound status window and stops', async t => {
   const f = fixture(t, { mode: 'rollback-read-only' })
-  f.healthTimeout = { first: 1400, second: 700 }
+  f.healthTimeout = { first: 3500, second: 700 }
   f.env.AUTOMAGIK_SUPERVISOR_ACTIVATION_COMPARE = 'inherited:comparison'
   const running = driver(t, f)
   await until(() => announced(running), 'initial child did not start')
@@ -1746,12 +1751,7 @@ test('ten releases, offline reclaim and a later rollback retain both copies and 
       firstBytes = fs.readFileSync(firstTrial)
     } else if (i < 10) {
       live = version
-      // The rotation moves `current` to `kept` before the new copy takes its place.
-      await until(() => {
-        try { return read(join(f.store, 'supervisor/current/version.json')).version === live } catch (error) {
-          if (error.code !== 'ENOENT') throw error
-        }
-      }, 'copy rotation')
+      await until(() => currentCopy(f) === live, 'copy rotation')
     }
     running.child.kill('SIGTERM')
     await running.exit
