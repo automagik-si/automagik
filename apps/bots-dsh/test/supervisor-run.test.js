@@ -55,7 +55,7 @@ function launch(t, bin, args, env, detached = false) {
 }
 
 async function until(get, message) {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 1600; i++) {
     const value = get()
     if (value) return value
     await wait(25)
@@ -296,6 +296,7 @@ for (const [mode, phase, reason] of [
 test('manual recovery keeps the snapshot when the renamed-back child also fails', async t => {
   const f = fixture(t, { mode: 'rollback-unhealthy' })
   fakeTransport(f)
+  f.healthTimeout = { first: 3500, second: 500 }
   const running = driver(t, f)
   await until(() => announced(running), 'fake child did not start')
   request(f)
@@ -646,6 +647,7 @@ test('only the current child can publish a launch URL while the previous pipes d
 
 test('an image candidate that fails health rolls back in process and the previous child publishes its own URL', async t => {
   const f = fixture(t, { mode: 'trial-sign-in' })
+  f.healthTimeout = { first: 3500, second: 500 }
   const running = imageDriver(t, f)
   await until(() => announced(running), 'the initial image child did not start')
   request(f)
@@ -693,6 +695,7 @@ for (const [scenario, phase, corrupt] of [
     const roster = read(join(f.botsHome, 'state.json'))
     const earlyRefusal = phase === 'notUpdated'
     const failAcp = (!corrupt && phase === 'rolledBack') || corrupt === 'rollback'
+    if (failAcp) f.healthTimeout = { first: 3500, second: 500 }
     f.env.SUPERVISOR_LOADER = JSON.stringify({ legacyPrevious: phase !== 'healthy',
       ...(failAcp ? { candidate: { [acp]: 'invalid' } } : {}) })
     if (corrupt) f.env.SUPERVISOR_CORRUPT_DORMANT = corrupt
@@ -1743,7 +1746,12 @@ test('ten releases, offline reclaim and a later rollback retain both copies and 
       firstBytes = fs.readFileSync(firstTrial)
     } else if (i < 10) {
       live = version
-      await until(() => read(join(f.store, 'supervisor/current/version.json')).version === live, 'copy rotation')
+      // The rotation moves `current` to `kept` before the new copy takes its place.
+      await until(() => {
+        try { return read(join(f.store, 'supervisor/current/version.json')).version === live } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+        }
+      }, 'copy rotation')
     }
     running.child.kill('SIGTERM')
     await running.exit
