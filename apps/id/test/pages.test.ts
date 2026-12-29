@@ -460,6 +460,9 @@ async function world(options: {
   const recover = async (sub: string) => `${origin}/sign-in#recover=${await tickets.mint({ use: 'recover', sub })}`;
   return { origin, db, send, invite, recover };
 }
+// The local workerd closes an idle connection after about 5 s. A GET that reuses it at that moment
+// fails with ECONNRESET ("socket hang up"), the one error Playwright's maxRetries retries.
+const RETRY_RESET = { maxRetries: 1 };
 const RECEIVING = '15555550100';
 const INBOUND_TOKEN = 'test-only-inbound-token-placeholder-not-deployed';
 
@@ -992,7 +995,7 @@ describe('pages: a real browser on the real Worker', () => {
     if (!(await chromium())) return skip();
     const { origin, db, invite } = await world();
     const { context, page, check, devtools, authenticatorId, addAuthenticator } = await visitor(origin, '192.0.2.73');
-    const get = (path: string) => page.request.get(origin + path).then((response: BrowserResponse) => response.json());
+    const get = (path: string) => page.request.get(origin + path, RETRY_RESET).then((response: BrowserResponse) => response.json());
     const credentials = (id: string) => devtools.send('WebAuthn.getCredentials', { authenticatorId: id });
     const removeAuthenticator = (id: string) => devtools.send('WebAuthn.removeVirtualAuthenticator', { authenticatorId: id });
     try {
@@ -1279,7 +1282,7 @@ describe('pages: a real browser on the real Worker', () => {
       await page.goto(await invite(`${origin}/sign-in`));
       await page.locator('#create-passkey').click();
       await page.locator('#sign-out').waitFor();
-      const original = await (await context.request.get(`${origin}/api/auth/get-session`)).json();
+      const original = await (await context.request.get(`${origin}/api/auth/get-session`, RETRY_RESET)).json();
       expect(original.user.id).toBeTruthy();
       const originalCookie = (await context.cookies(origin))
         .map((cookie: { name: string; value: string }) => `${cookie.name}=${cookie.value}`).join('; ');
@@ -1290,7 +1293,7 @@ describe('pages: a real browser on the real Worker', () => {
       await page.goto(await invite(authorize(origin, { prompt: 'login' })));
       await page.locator('#create-passkey').click();
       expect((await landed(exits[0])).get('code')).toBeTruthy();
-      const current = await (await context.request.get(`${origin}/api/auth/get-session`)).json();
+      const current = await (await context.request.get(`${origin}/api/auth/get-session`, RETRY_RESET)).json();
       expect(current.user.id).not.toBe(original.user.id);
       // A replacement cookie alone would leave the original session replayable.
       expect((await (await readOriginal()).json()) === null).toBe(true);
@@ -1421,7 +1424,7 @@ describe('pages: a real browser on the real Worker', () => {
     const first = await visitor(origin, '192.0.2.41');
     const second = await visitor(origin, '192.0.2.42');
     const other = await visitor(origin, '192.0.2.43');
-    const session = async (page: any) => (await page.request.get(`${origin}/api/auth/get-session`)).json();
+    const session = async (page: any) => (await page.request.get(`${origin}/api/auth/get-session`, RETRY_RESET)).json();
     try {
       await first.page.goto(await invite(`${origin}/sign-in`));
       await first.page.locator('#create-passkey').click();
