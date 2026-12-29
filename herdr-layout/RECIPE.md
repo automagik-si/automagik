@@ -24,7 +24,7 @@ terminal menu changed; `main`'s options (pane gaps, space marks, helpers) are ke
 
 1. Add the Automagik Herdr mod entry first:
    https://github.com/automagik-si/automagik/tree/dev/herdr
-   On a Mac with Node 22.7 or later, its install line
+   On macOS or Linux with Node 22.7 or later, its install line
    ([herdr/README.md](https://github.com/automagik-si/automagik/blob/dev/herdr/README.md#install)) is:
 
    ```bash

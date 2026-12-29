@@ -31,7 +31,7 @@ Automagik Desktop runs on Mac with Apple silicon (macOS 13 or newer) and Linux o
 
 **Team mode** is the desktop app: a team of long-lived Bots, each with its own name, role, model and memory. They talk to you, to each other and in group chats, run scheduled tasks, and each drives a browser of its own. With an [Omni](https://github.com/automagik-si/omni) connected, your WhatsApp, Telegram, Slack and other channels sit in the same window, and the Bot you put on a chat acts when something happens there. The team runs on [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) (DSH).
 
-**Code mode** is your code agents in the real [Herdr](https://herdr.dev) window, with the Automagik pack: a sidebar of spaces, Bots and workers across coding harnesses. Nothing in Herdr is rebuilt. The app's **Team | Code** switch shows the Code side inside the app; **Open in Herdr** on a Code row brings the Herdr window forward on the space for that Bot's folder, and the **Work** button in Herdr brings you back. The app download alone does not set Code mode up: it needs Herdr and the pack, and [the pack's installer](herdr/README.md#install) sets up both.
+**Code mode** is your code agents in the real [Herdr](https://herdr.dev) window, with the Automagik pack: a sidebar of spaces, Bots and workers across coding harnesses. Nothing in Herdr is rebuilt. The app's **Team | Code** switch shows the Code side inside the app; the **Herdr** button on a Code row brings the Herdr window forward on the space for that Bot's folder, and the **Work** button (a briefcase) in Herdr's footer brings you back. The app download alone does not set Code mode up: it needs Herdr and the pack, and [the pack's installer](herdr/README.md#install) sets up both.
 
 ## Building blocks
 
@@ -157,7 +157,7 @@ node scripts/boot-check.mjs                     # boot the plugins with Omni's i
 <details>
 <summary>Versions and releases</summary>
 
-One version for the whole repository, `3.N.P` (`scripts/version.ts`), above the 2.x builds `omni-desktop` released. A merge into `dev` is a release when it changes something that ships, decided by path (`scripts/lane.ts`). A desktop change cuts a full release, `3.N.0`, with the app (`desktop-build.yml`); a change to one part alone (the plugins, the Herdr pack, Pocket, `am` or usagemeter) cuts a patch without a desktop build. `release.yml` tags `v<version>`, publishes what that release carries, lists it in [`marketplace/automagik.json`](marketplace/automagik.json), and moves `main` to it. `follow-omni.yml` moves the desktop app to each newer Omni release and cuts a release with it.
+One version for the whole repository, `3.N.P` (`scripts/version.ts`), above the 2.x builds `omni-desktop` released. A merge into `dev` is a release when it changes something that ships, decided by path (`scripts/lane.ts`). A desktop change, or a plugin change that moves DSH or what a plugin installs with, cuts a full release, `3.N.0`, with the app (`desktop-build.yml`); any other change to one part alone (the plugins, the Herdr pack, Pocket, `am` or usagemeter) cuts a patch without a desktop build. `release.yml` tags `v<version>`, publishes what that release carries and moves `main` to it; a release that carries the plugins is also listed in [`marketplace/automagik.json`](marketplace/automagik.json). `follow-omni.yml` moves the desktop app to each newer Omni release and cuts a release with it.
 
 | Branch | What |
 |---|---|
