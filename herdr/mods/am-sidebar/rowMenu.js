@@ -61,7 +61,7 @@ export const machineOf = (terminal) => (typeof terminal === "string" && terminal
 
 /**
  * The first step's rows. `row`: { kind: "agent" | "bot" | "stopped" | "helper", terminal, name,
- * agent (its key), status, machine (a linked one's name), offline, pinned, unread, tab (it has
+ * agent (its key), status, machine (a linked one's name), shown (its made-up name, while names are hidden), offline, pinned, unread, tab (it has
  * one), folder, finder (what this computer calls its file manager), queued (a bot's restart
  * waits), planned, linkable (the focused pane a stopped bot can take), pinnable, stoppable (false:
  * a bot's pane with no attachment on record, which Stop would refuse) }.
@@ -75,7 +75,7 @@ export function menuItems(r) {
     ? r.pinned ? row("unpin", "Unpin", chrome("pin-off")) : row("pin", "Pin to the top", chrome("pin")) : null;
   const manage = row("manage", "Manage bot…", chrome("settings"), { more: true });
   if (r.offline) {
-    return grouped([text(`${r.machine} is offline`)], [copy, pin], [r.kind === "bot" || r.kind === "stopped" ? manage : null]);
+    return grouped([text(`${r.shown ?? r.machine} is offline`)], [copy, pin], [r.kind === "bot" || r.kind === "stopped" ? manage : null]);
   }
   if (r.kind === "stopped") {
     return grouped([r.planned ? null : row("start", "Start", chrome("plus"))], [manage],
@@ -170,7 +170,7 @@ export function answerFlags(facts) {
 /** Update's step. `version`: null while it is read, "" when it can't be. */
 export function updateItems(r, version = null) {
   const name = UPDATES[r.agent]?.name ?? "agent";
-  const where = r.machine ? `on ${r.machine}` : r.computer ?? "on this computer";
+  const where = r.machine ? `on ${r.shown ?? r.machine}` : r.computer ?? "on this computer";
   const has = version === null ? `Reading the version ${where}…` : version ? `${version} ${where}.` : `Its version ${where} could not be read.`;
   return grouped([back(`Update ${name}`), text(`${has} Running agents keep it until they restart.`)], [
     row("update-now", "Update", chrome("panel-bottom")),

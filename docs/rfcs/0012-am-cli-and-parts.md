@@ -209,7 +209,7 @@ As built on `feat/herdr-parts` (t2zx, `6b5dbba5`, WIP), with the changes D35 and
 need. All are `targets: local`, `set: ["code"]`, artifact `automagik-herdr-pack-{version}.tgz`.
 
 - One `herdr-mod` part per pack mod: `herdr.am-sidebar`, `herdr.am-automations`,
-  `herdr.am-footer`, `herdr.am-markdown`, `herdr.am-mods`, `herdr.am-new-menu`, `herdr.am-quota`,
+  `herdr.am-back-forward`, `herdr.am-footer`, `herdr.am-markdown`, `herdr.am-mods`, `herdr.am-new-menu`, `herdr.am-quota`,
   `herdr.am-status`, `herdr.am-tabs`. `part.json` ships inside each mod folder of the tarball.
   `select` is the tarball's real layout (`am-sidebar/`, `am-footer/`), which has no `mods/`.
 - **`herdr.pack`, its own part (proposed; was folded into `herdr.am-sidebar`).** It provides

@@ -1,8 +1,9 @@
 // #682: .github/scripts/herdr-app-check.mjs keeps "verified bad" (herdr-app ran and a pack mod
 // failed to load: always fail, with the app's own output) apart from "could not verify" (the
 // pinned build could not be downloaded or started: warn in PR CI, fail with --strict). A sha256
-// mismatch stays loud in both modes. The app and the pack here are fakes built in a temp folder:
-// no network, no herdr-app, no release.
+// mismatch stays loud in both modes. Two builds are pinned, the 0.1.13 floor and 0.1.21, and every
+// run judges both. The app and the pack here are fakes built in a temp folder: no network, no
+// herdr-app, no release.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -12,11 +13,14 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { run } from "../../.github/scripts/herdr-app-check.mjs";
+import { PINS, run } from "../../.github/scripts/herdr-app-check.mjs";
 
 const REPO = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const { PACK_MODS } = await import(pathToFileURL(join(REPO, "herdr", "mods", "am-sidebar", "release.js")).href);
-const BUILD = "https://releases.herdr.dev/app/0.1.13/herdr-app-linux-x86_64.tar.gz";
+const urlOf = (version) => `https://releases.herdr.dev/app/${version}/herdr-app-linux-x86_64.tar.gz`;
+const [FLOOR, NEXT] = ["0.1.13", "0.1.21"];
+/** The floor's pin alone, for the rows about one build; the two-build rows are at the end. */
+const floorOnly = (sha256) => [{ version: FLOOR, sha256, url: urlOf(FLOOR) }];
 const skip = process.platform !== "linux" || process.arch !== "x64"
   ? "the pinned herdr-app build is linux-x86_64" : false;
 const symlinkSkip = process.platform === "win32" ? "a directory symlink needs extra privilege on Windows" : false;
@@ -45,11 +49,13 @@ function packTarball(dir) {
 }
 
 /** A fake herdr-app: it answers --version and check like the pinned one, except when told to fail. */
-function appTarball(dir, { failMod = null, exitsOnVersion = 0, versionLine = "herdr-app 0.1.13" } = {}) {
+function appTarball(dir, { failMod = null, exitsOnVersion = 0, versionLine = "herdr-app 0.1.13", log = null } = {}) {
   const top = join(dir, "app");
   mkdirSync(join(top, "herdr-app"), { recursive: true });
   const lines = ["#!/bin/sh", 'if [ "$1" = "--version" ]; then', `  echo "${versionLine}"`, `  exit ${exitsOnVersion}`, "fi",
     'if [ "$1" = "check" ]; then'];
+  // One line per check: the version, the pack folder and the app home it was given.
+  if (log) lines.push(`  printf '%s\\t%s\\t%s\\n' "${versionLine.split(" ").at(-1)}" "$(dirname "$2")" "$HERDR_APP_HOME" >> "${log}"`);
   if (failMod) {
     lines.push('  case "$2" in', `    */${failMod}) echo "cannot resolve module node:url" >&2; exit 9 ;;`, "  esac");
   }
@@ -79,7 +85,7 @@ test("a pack mod that fails to load is verified bad and fails in both modes", { 
   const dir = scratch(t);
   const pack = packTarball(dir);
   const app = appTarball(dir, { failMod: "am-footer" });
-  const deps = { fetchImpl: serve(app), sha256: sha256Of(app), buildUrl: BUILD };
+  const deps = { fetchImpl: serve(app), pins: floorOnly(sha256Of(app)) };
   for (const strict of [false, true]) {
     const label = strict ? "--strict" : "default";
     const r = await invoke(["--pack", pack, ...(strict ? ["--strict"] : [])], deps);
@@ -94,8 +100,7 @@ test("a download failure warns and exits 0 by default, and fails with --strict",
   const pack = packTarball(dir);
   const deps = {
     fetchImpl: async () => { throw new Error("getaddrinfo ENOTFOUND releases.herdr.dev"); },
-    sha256: "0".repeat(64),
-    buildUrl: BUILD,
+    pins: floorOnly("0".repeat(64)),
   };
   const relaxed = await invoke(["--pack", pack], deps);
   assert.equal(relaxed.code, 0, "PR CI does not block on an unreachable release feed");
@@ -117,8 +122,7 @@ test("a download body that aborts mid-read is could-not-verify", { skip }, async
       status: 200,
       arrayBuffer: async () => { throw new Error("terminated: other side closed"); },
     }),
-    sha256: "0".repeat(64),
-    buildUrl: BUILD,
+    pins: floorOnly("0".repeat(64)),
   };
   const relaxed = await invoke(["--pack", pack], deps);
   assert.equal(relaxed.code, 0, "a body cut mid-read is still a failed download, not verified bad");
@@ -134,7 +138,7 @@ test("a sha256 mismatch fails loudly in both modes", { skip }, async (t) => {
   const dir = scratch(t);
   const pack = packTarball(dir);
   const app = appTarball(dir);
-  const deps = { fetchImpl: serve(app), sha256: "0".repeat(64), buildUrl: BUILD };
+  const deps = { fetchImpl: serve(app), pins: floorOnly("0".repeat(64)) };
   for (const strict of [false, true]) {
     const label = strict ? "--strict" : "default";
     const r = await invoke(["--pack", pack, ...(strict ? ["--strict"] : [])], deps);
@@ -148,7 +152,7 @@ test("an app that cannot start warns by default and fails with --strict", { skip
   const dir = scratch(t);
   const pack = packTarball(dir);
   const app = appTarball(dir, { exitsOnVersion: 7 });
-  const deps = { fetchImpl: serve(app), sha256: sha256Of(app), buildUrl: BUILD };
+  const deps = { fetchImpl: serve(app), pins: floorOnly(sha256Of(app)) };
   const relaxed = await invoke(["--pack", pack], deps);
   assert.equal(relaxed.code, 0);
   assert.match(relaxed.out, /::warning::/);
@@ -163,7 +167,7 @@ test("a --version text mismatch is hard in both modes", { skip }, async (t) => {
   const dir = scratch(t);
   const pack = packTarball(dir);
   const app = appTarball(dir, { versionLine: "herdr-app 0.1.12" });
-  const deps = { fetchImpl: serve(app), sha256: sha256Of(app), buildUrl: BUILD };
+  const deps = { fetchImpl: serve(app), pins: floorOnly(sha256Of(app)) };
   for (const strict of [false, true]) {
     const label = strict ? "--strict" : "default";
     const r = await invoke(["--pack", pack, ...(strict ? ["--strict"] : [])], deps);
@@ -177,7 +181,7 @@ test("a clean pack passes with no warning", { skip }, async (t) => {
   const dir = scratch(t);
   const pack = packTarball(dir);
   const app = appTarball(dir);
-  const deps = { fetchImpl: serve(app), sha256: sha256Of(app), buildUrl: BUILD };
+  const deps = { fetchImpl: serve(app), pins: floorOnly(sha256Of(app)) };
   const r = await invoke(["--pack", pack], deps);
   assert.equal(r.code, 0, r.err);
   assert.match(r.out, new RegExp(`herdr-app check: ${PACK_MODS.length} pack mods loaded`));
@@ -196,7 +200,7 @@ test("--keep-app keeps only the verified pinned app and names it in GITHUB_OUTPU
   const outFile = join(dir, "out");
   writeFileSync(outFile, "");
   const r = await invoke(["--pack", pack, "--keep-app"], {
-    fetchImpl: serve(app), sha256: sha256Of(app), buildUrl: BUILD, githubOutput: outFile, tmpRoot: runs,
+    fetchImpl: serve(app), pins: floorOnly(sha256Of(app)), githubOutput: outFile, tmpRoot: runs,
   });
   assert.equal(r.code, 0, r.err);
   const folders = runFolders(runs);
@@ -231,7 +235,7 @@ test("--keep-app keeps nothing when the run could not verify or a mod failed", {
     writeFileSync(outFile, "");
     const fetchImpl = row.app ? serve(app) : async () => { throw new Error("download failed"); };
     const r = await invoke(["--pack", pack, "--keep-app"], {
-      fetchImpl, sha256: sha256Of(app), buildUrl: BUILD, githubOutput: outFile, tmpRoot: runs,
+      fetchImpl, pins: floorOnly(sha256Of(app)), githubOutput: outFile, tmpRoot: runs,
     });
     assert.equal(r.code, row.code, row.name);
     if (row.warning) assert.match(r.out, row.warning, row.name);
@@ -251,11 +255,135 @@ test("without --keep-app nothing is kept or written, even with GITHUB_OUTPUT set
   const outFile = join(dir, "out");
   writeFileSync(outFile, "");
   const r = await invoke(["--pack", pack], {
-    fetchImpl: serve(app), sha256: sha256Of(app), buildUrl: BUILD, githubOutput: outFile, tmpRoot: runs,
+    fetchImpl: serve(app), pins: floorOnly(sha256Of(app)), githubOutput: outFile, tmpRoot: runs,
   });
   assert.equal(r.code, 0, r.err);
   assert.equal(readFileSync(outFile, "utf8"), "");
   assert.deepEqual(runFolders(runs), []);
+});
+
+test("the pins are the 0.1.13 floor, first, and 0.1.21, each with the feed's url and sha256", () => {
+  assert.deepEqual(PINS, [
+    { version: "0.1.13", sha256: "77b0be72a46ca14bb367365a04164641f914b3a69712bac391d39c56a959bef4", url: urlOf("0.1.13") },
+    { version: "0.1.21", sha256: "bcd5055b2309268cdd9e7fa4b6ddfa3e3abc5c6ffb133dcbe61cea44a4a51d35", url: urlOf("0.1.21") },
+  ]);
+});
+
+/**
+ * Both builds as fakes, each told how to behave: `appTarball` options, plus `down` (the download
+ * fails) and `badPin` (the pin names another sha256). `asked` collects the urls fetched, in order.
+ */
+function twoBuilds(dir, { floor = {}, next = {} } = {}) {
+  const asked = [];
+  const files = new Map();
+  const pins = [[FLOOR, floor], [NEXT, next]].map(([version, { down, badPin, ...app }]) => {
+    const own = join(dir, version);
+    mkdirSync(own);
+    const file = appTarball(own, { versionLine: `herdr-app ${version}`, ...app });
+    files.set(urlOf(version), down ? null : file);
+    return { version, sha256: badPin ? "0".repeat(64) : sha256Of(file), url: urlOf(version) };
+  });
+  const fetchImpl = async (url) => {
+    asked.push(url);
+    if (!files.get(url)) throw new Error("getaddrinfo ENOTFOUND releases.herdr.dev");
+    return serve(files.get(url))();
+  };
+  return { asked, deps: { pins, fetchImpl } };
+}
+
+test("both builds are judged on every run, whatever the first one's result", { skip }, async (t) => {
+  const failMod = "am-footer";
+  // name, the two builds, exit code by default and with --strict, the line that names each result
+  const rows = [
+    ["both load", {}, 0, 0, `${FLOOR} passed, ${NEXT} passed`],
+    ["only 0.1.21 refuses a mod", { next: { failMod } }, 1, 1, `${FLOOR} passed, ${NEXT} FAILED`],
+    ["only the floor refuses a mod", { floor: { failMod } }, 1, 1, `${FLOOR} FAILED, ${NEXT} passed`],
+    ["the floor is unreachable and 0.1.21 refuses a mod", { floor: { down: true }, next: { failMod } }, 1, 1, `${FLOOR} NOT VERIFIED, ${NEXT} FAILED`],
+    ["the floor refuses a mod and 0.1.21 is unreachable", { floor: { failMod }, next: { down: true } }, 1, 1, `${FLOOR} FAILED, ${NEXT} NOT VERIFIED`],
+    ["only 0.1.21 is unreachable", { next: { down: true } }, 0, 1, `${FLOOR} passed, ${NEXT} NOT VERIFIED`],
+    ["only the floor is unreachable", { floor: { down: true } }, 0, 1, `${FLOOR} NOT VERIFIED, ${NEXT} passed`],
+    ["0.1.21 is not the pinned bytes", { next: { badPin: true } }, 1, 1, `${FLOOR} passed, ${NEXT} FAILED`],
+    ["0.1.21's tarball holds the floor", { next: { versionLine: `herdr-app ${FLOOR}` } }, 1, 1, `${FLOOR} passed, ${NEXT} FAILED`],
+  ];
+  const pack = packTarball(scratch(t));
+  for (const [name, builds, relaxed, strict, line] of rows) {
+    const { asked, deps } = twoBuilds(scratch(t), builds);
+    for (const [args, code] of [[[], relaxed], [["--strict"], strict]]) {
+      const label = `${name}${args.length ? ", --strict" : ""}`;
+      asked.length = 0;
+      const r = await invoke(["--pack", pack, ...args], deps);
+      assert.equal(r.code, code, `${label}: ${r.err}`);
+      assert.deepEqual(asked, [urlOf(FLOOR), urlOf(NEXT)], `${label}: both builds are asked for`);
+      assert.ok(r.out.includes(`herdr-app check: ${line}\n`), `${label}: ${r.out}`);
+      for (const [version, build] of [[FLOOR, builds.floor], [NEXT, builds.next]]) {
+        if (!build?.down) continue;
+        const said = args.length ? `herdr-app check: herdr-app ${version}` : `::warning::herdr-app ${version}`;
+        assert.ok(`${r.out}${r.err}`.includes(`${said} could not be downloaded from ${urlOf(version)}`), label);
+      }
+      assert.equal(r.err.includes("::error::herdr-app check failed"), code === 1, label);
+    }
+  }
+});
+
+test("with no pins handed in, a run asks for both real builds and --strict fails on them", { skip }, async (t) => {
+  const pack = packTarball(scratch(t));
+  for (const [args, code] of [[[], 0], [["--strict"], 1]]) {
+    const asked = [];
+    const r = await invoke(["--pack", pack, ...args], {
+      fetchImpl: async (url) => { asked.push(url); return { ok: false, status: 503 }; },
+    });
+    assert.equal(r.code, code, r.err);
+    assert.deepEqual(asked, PINS.map((p) => p.url));
+    assert.match(r.out, /herdr-app check: 0\.1\.13 NOT VERIFIED, 0\.1\.21 NOT VERIFIED\n/);
+  }
+});
+
+test("each build gets its own app home and its own copy of the pack", { skip }, async (t) => {
+  const dir = scratch(t);
+  const log = join(dir, "log");
+  const { deps } = twoBuilds(dir, { floor: { log }, next: { log } });
+  const r = await invoke(["--pack", packTarball(dir)], deps);
+  assert.equal(r.code, 0, r.err);
+  const seen = readFileSync(log, "utf8").trim().split("\n").map((line) => line.split("\t"));
+  assert.equal(seen.length, 2 * PACK_MODS.length);
+  const of = (version, column) => new Set(seen.filter((row) => row[0] === version).map((row) => row[column]));
+  for (const column of [1, 2]) { // the pack folder, then the app home
+    const [floor, next] = [of(FLOOR, column), of(NEXT, column)];
+    assert.equal(floor.size, 1);
+    assert.equal(next.size, 1);
+    assert.notDeepEqual(floor, next);
+  }
+});
+
+test("--keep-app keeps the floor, never 0.1.21, and only when no build failed", { skip }, async (t) => {
+  const pack = packTarball(scratch(t));
+  const rows = [
+    ["both load", {}, 0, "floor"],
+    ["0.1.21 is unreachable", { next: { down: true } }, 0, "floor"],
+    ["the floor is unreachable", { floor: { down: true } }, 0, "unverified"],
+    ["0.1.21 refuses a mod", { next: { failMod: "am-footer" } }, 1, "nothing"],
+  ];
+  for (const [name, builds, code, keeps] of rows) {
+    const dir = scratch(t);
+    const runs = join(dir, "runs");
+    mkdirSync(runs);
+    const outFile = join(dir, "out");
+    writeFileSync(outFile, "");
+    const r = await invoke(["--pack", pack, "--keep-app"], { ...twoBuilds(dir, builds).deps, githubOutput: outFile, tmpRoot: runs });
+    assert.equal(r.code, code, `${name}: ${r.err}`);
+    const folders = runFolders(runs);
+    const written = readFileSync(outFile, "utf8");
+    if (keeps !== "floor") {
+      assert.deepEqual(folders, [], name);
+      assert.equal(written, keeps === "unverified" ? "outcome=unverified\n" : "", name);
+      continue;
+    }
+    assert.equal(folders.length, 1, name);
+    assert.deepEqual(readdirSync(join(runs, folders[0])), ["app"], name);
+    const bin = join(runs, folders[0], "app", "herdr-app", "herdr-app");
+    assert.equal(written, `outcome=verified\nbin=${bin}\n`, name);
+    assert.equal(spawnSync(bin, ["--version"], { encoding: "utf8" }).stdout.trim(), `herdr-app ${FLOOR}`, name);
+  }
 });
 
 test("a symlinked invocation still runs the entry guard", { skip: symlinkSkip }, (t) => {

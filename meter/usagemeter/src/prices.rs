@@ -34,7 +34,8 @@ impl Price {
 
 /// Anthropic first-party list prices (2026-10-06), OpenAI list prices (2026-11-01, with GPT-6.2
 /// checked 2026-12-09) and Google's Gemini API list price (2026-12-09), USD per million tokens.
-/// Claude Fable 5.2 prices and Claude Sonnet 5.5 cache reads were checked on 2026-12-09.
+/// Claude Fable 5.2 prices and Claude Sonnet 5.5 cache reads were checked on 2026-12-09, Claude
+/// Opus 5.6 and Sonnet 5.6 prices on 2026-12-21.
 /// Anthropic cache writes are 1.25x (5 minutes) and 2x (1 hour) the input price. The table's date
 /// is its oldest entry's.
 pub const BUNDLED_DATE: &str = "2026-10-06";
@@ -57,11 +58,16 @@ const BUNDLED: &[(&str, Price)] = &[
     ("claude-mythos-5-1", p(10.0, 50.0, 0.25)),
     ("claude-fable-5", p(10.0, 50.0, 1.0)),
     ("claude-mythos-5", p(10.0, 50.0, 1.0)),
+    // Claude Opus 5.6 and Sonnet 5.6 from
+    // https://platform.claude.com/docs/en/models/opus-5-6/overview and
+    // https://platform.claude.com/docs/en/models/sonnet-5-6/overview, read 2026-12-21.
+    ("claude-opus-5-6", p(4.0, 20.0, 0.20)),
     ("claude-opus-5-5", p(4.0, 20.0, 0.20)),
     ("claude-opus-5", p(5.0, 25.0, 0.50)),
     ("claude-opus-4-8", p(5.0, 25.0, 0.50)),
     ("claude-opus-4-7", p(5.0, 25.0, 0.50)),
     ("claude-opus-4-6", p(5.0, 25.0, 0.50)),
+    ("claude-sonnet-5-6", p(2.0, 10.0, 0.10)),
     ("claude-sonnet-5-5", p(2.0, 10.0, 0.10)),
     ("claude-sonnet-5", p(2.0, 10.0, 0.20)),
     ("claude-sonnet-4-6", p(3.0, 15.0, 0.30)),
@@ -237,6 +243,32 @@ mod tests {
             ..Default::default()
         });
         assert!((cost - 0.10).abs() < 1e-9);
+    }
+
+    #[test]
+    fn opus_5_6_and_sonnet_5_6_have_their_published_prices() {
+        let table = PriceTable::bundled();
+        // Anthropic, read 2026-12-21, USD per million tokens: input, 5m write, 1h write, cache
+        // read, output. Written out, so the test also checks p()'s cache-write factors.
+        for (model, input, write_5m, write_1h, cache_read, output) in [
+            ("claude-opus-5-6[1m]", 4.0, 5.0, 8.0, 0.20, 20.0),
+            ("claude-sonnet-5-6", 2.0, 2.5, 4.0, 0.10, 10.0),
+        ] {
+            let price = table
+                .get(model)
+                .unwrap_or_else(|| panic!("{model} has no price"));
+            assert_eq!(
+                *price,
+                Price {
+                    input,
+                    output,
+                    cache_read,
+                    cache_write_5m: write_5m,
+                    cache_write_1h: write_1h,
+                },
+                "{model}"
+            );
+        }
     }
 
     #[test]

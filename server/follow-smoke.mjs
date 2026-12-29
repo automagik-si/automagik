@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { parse } from 'yaml'
 import { ADAPTER, compareRelease, LEGACY_PLUGINS, pluginsOf, validBuild } from './profile-state.mjs'
+import { waitForLaunch } from './smoke-launch.mjs'
 
 const run = promisify(execFile)
 const pin = JSON.parse(readFileSync(new URL('./follow-companion.json', import.meta.url)))
@@ -84,16 +85,6 @@ async function start(image, { online = false, reason = 'matching-image' } = {}) 
     await pause()
   }
   throw new Error(`update report did not reach ${reason}`)
-}
-
-// Health can answer before the entrypoint has written the launch URL. The line it logs next comes
-// from this container, so a URL left on the volume by an earlier start never passes for it.
-export async function waitForLaunch(logs, timeoutMs = 15_000) {
-  const deadline = Date.now() + timeoutMs
-  while (!/automagik-web: startup: http:\/\/127\.0\.0\.1:3081\//.test(await logs())) {
-    if (Date.now() > deadline) throw new Error(`no startup line within ${timeoutMs} ms of a healthy report`)
-    await pause()
-  }
 }
 
 async function containerLogs() {

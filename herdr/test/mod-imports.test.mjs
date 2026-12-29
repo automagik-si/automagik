@@ -38,6 +38,17 @@ const FIXTURES = join(HERE, "fixtures", "mod-imports");
 // gpui-shell 0.7.1's modules, exactly the `declare module "<name>"` names of the gpui-kit.d.ts
 // (gpui-kit 0.7.1) the Herdr app writes into a mod folder. This is the one list: the clean-pack
 // row also compares it with an installed gpui-kit.d.ts whenever one is readable from this checkout.
+//
+// CI loads the pack in Herdr 0.1.13 (the floor) and 0.1.21 (.github/scripts/herdr-app-check.mjs), and
+// this list is right for both: read from the two linux-x86_64 builds' own declarations, each names
+// gpui-shell 0.7.1, the same modules, and the same exports for `buffer` to `websocket` (SURFACES).
+// 0.1.21 only adds exports, inside two modules. No pack file may import these by name, since the
+// floor does not have them:
+//   - "herdr": checking, layoutOptions, pickFiles, setBadge, setWindowTitle, terminalRows,
+//     unavailableLayoutOptions
+//   - "gpui-base": ScrollHandle
+// This walk does not see a breach of that rule: neither module is in SURFACES. Only the load in
+// 0.1.13 could catch one, so that pin stays when a newer one is added.
 const RUNTIME = "gpui-shell 0.7.1";
 const RUNTIME_MODULES = new Set([
   "gpui-kit", "gpui", "gpui-base", "gpui-component", "gpui-shell", "gpui-fps",

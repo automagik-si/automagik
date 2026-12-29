@@ -4,6 +4,7 @@ import { index, nodes } from "./gpui-stub.mjs";
 import { load, setSnapshot, sidebar, state } from "./sidebar-tree.mjs";
 import { parseBots } from "../mods/am-sidebar/model.js";
 import { projectId } from "../mods/am-sidebar/rows.js";
+import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 
 const agent = { key: "claude", name: "Claude Code", agent: true };
 const shell = { key: "sh", shell: true };
@@ -57,6 +58,8 @@ test("a full sidebar draw does bounded work on terminal history across projects"
   const view = sidebar(await load(), snap);
   setSnapshot(snap);
   view.ledger = snap.ledger;
+  // Stopped bots are behind one folded row per project: all open, so every card is drawn.
+  for (const p of snap.bots) view.open.set(stoppedFold(p), true);
   let reads = 0;
   const history = state.terminals.filter((row) => row.state === "exited");
   for (const row of history) {

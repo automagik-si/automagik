@@ -1,6 +1,6 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { theme, run, props, window, shared, setShared, updates, layout, panes, readTextFile, appHome, home, exec, openOverlay, closeOverlay, watchFolder } from "herdr";
+import { theme, run, props, window, shared, setShared, updates, layout, panes, spaces, readTextFile, appHome, home, exec, openOverlay, closeOverlay, watchFolder } from "herdr";
 import { badgeCount, oneAtATime, scanFooter, touchesFooter } from "./contributions.js";
 import { notify } from "herdr";
 import { openWork } from "./work.js";
@@ -112,6 +112,29 @@ function openBotsMenu() {
   openOverlay({ mod: "am-footer", kind: "popup", width: 200, height: 90, props: { botsMenu: true } });
 }
 
+// The compact footer (`props.compact`, 32 px, the pack's own layout): the machine on the left, the
+// same tabs as quiet icons on the right. It has no version text, so its one dot says an Automagik
+// update is out or failed, and opens the sidebar's update step (am-sidebar/sideUpdate.js), where the
+// version, the check and the automatic updates switch are.
+export const UPDATE_STATE = "am.update.state"; // am-sidebar/updateCheck.js STATE_KEY; a test keeps them equal
+export const UPDATE_STEP = Object.freeze({ mod: "am-sidebar", kind: "popup", width: 280, height: 220, props: Object.freeze({ side: "update" }) });
+
+/** What the compact footer's dot says: "update", "failed", or null for no dot. The sidebar's root
+ *  menu reads the same state the same way (am-sidebar/paneActions.js automagikRow). */
+export function updateMark(state) {
+  const s = state && typeof state === "object" ? state : {};
+  if (s.busy?.what === "apply") return null;
+  if (s.kind === "update" && s.update?.version && s.update.version !== s.current) return s.applyError ? "failed" : "update";
+  return s.kind === "retry" || s.kind === "restore-failed" ? "failed" : null;
+}
+
+// Herdr's own machines popup, when this layout shows the mod it belongs to; else the settings page.
+const names = (node, mod) => node?.content?.mod === mod || (node?.children ?? []).some((c) => names(c, mod));
+function openMachines() {
+  if (names(layout(), "sheet-side")) openOverlay({ mod: "sheet-side", kind: "popup", width: 220, height: 320, props: { menu: "machines" } });
+  else run("app.settings", { section: "machines" });
+}
+
 export default class WorkspaceChrome extends View {
   // Pocket Link belongs to automagik-pocket, not this pack: its tab shows only while that mod is
   // installed, looked up again every 30 s (a read of its mod.json; nothing of it is written).
@@ -206,10 +229,48 @@ export default class WorkspaceChrome extends View {
         .on_click(() => { openOverlay(BOT_FORMS[item.form]); close(); })
         .child(item.label)));
   }
+  // `narrow`: the sidebar folded to its rail. On macOS the window buttons fill the rail's top row, so
+  // the way back to the full width is here.
+  compact(t, narrow) {
+    const tab = (id, icon, label, action, path = `mods/am-footer/${icon}.svg`) => div().id(id).size(22).flex_none().relative()
+      .flex().items_center().justify_center().rounded(6).text_color(t.muted).cursor_pointer()
+      .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(svg(path).size(14).flex_none());
+    const dotOn = (color) => div().absolute().top(3).right(3).size(5).rounded_full().bg(color);
+    const mark = updateMark(shared(UPDATE_STATE));
+    const update = mark && div().id("am-update").w(14).h(22).flex_none().flex().items_center().justify_center().cursor_pointer()
+      .tooltip(mark === "failed" ? "Automagik update failed" : "Automagik update available")
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => openOverlay(UPDATE_STEP))
+      .child(div().size(6).rounded_full().bg(mark === "failed" ? t.blocked : t.accent));
+    const machine = spaces().find((s) => s.active)?.machine ?? null;
+    const label = !machine ? "This computer" : shared("names.hidden") ? "Another machine" : machine;
+    const icon = machine ? "server" : "monitor";
+    const row = h_flex().size_full().bg(t.chrome).items_center();
+    if (narrow) {
+      return row.justify_center().child(tab("sidebar-expand", "chevron-right", "Expand sidebar", toggleSidebar))
+        .when(Boolean(mark), (el) => el.child(update))
+        .when(window()?.platform === "macos", (el) => el.child(tab("machines", icon, label, openMachines)));
+    }
+    const count = (b) => (b.badge ? badgeCount(shared(b.badge)) : null);
+    return row.px(6).gap(1).border_t(1).border_color(t.border)
+      .child(h_flex().id("machines").h(24).flex_1().min_w(22).px(4).gap(6).items_center().rounded(6).text_size(12).text_color(t.muted).cursor_pointer()
+        .hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(label).on_click(openMachines)
+        .child(svg(`mods/am-footer/${icon}.svg`).size(14).flex_none()).child(div().min_w(0).truncate().child(label)))
+      .when(Boolean(mark), (el) => el.child(update))
+      .when(this.bots, (el) => el.child(tab("bots", "bot", "Bots", openBotsMenu)))
+      .child(tab("mods", "puzzle", "Mods", openMods))
+      .child(tab("work", "briefcase", "Work: open Automagik", () => openWork({ exec, notify, platform: window()?.platform })))
+      .children(PANELS.filter((p) => this.on[p.mod]).map((p) => tab(p.tab, p.icon, p.label, () => togglePanel(p))))
+      .when(this.pocket, (el) => el.child(tab("pocket", "smartphone", this.phone ? "Pocket Link: phone connected" : "Pocket Link", () => run("mod.open", { name: "pocket-link" }))))
+      .when(this.contributed.length > 0, (el) => el.child(h_flex().id("footer-contributed").gap(1).items_center().flex_shrink(1).min_w(0).overflow_hidden()
+        .children(this.contributed.map((b) => tab(b.key, null, count(b) === null ? b.label : `${b.label}: ${count(b)}`, () => run(b.command, b.args), b.glyph)))))
+      .child(tab("settings", "settings", "Settings", () => run("app.settings")).when(Boolean(updates().app.ready), (el) => el.child(dotOn(t.accent))));
+  }
   render() {
     const t = theme();
     const collapsed = narrow();
     if (props()?.botsMenu) return this.botsMenu(t);
+    if (props()?.footer && props()?.compact) return this.compact(t, collapsed);
     if (props()?.footer) {
       // A rail of tabs, one row however many there are: icon only, so none of them stacks up.
       // Icon only, so none of them stacks up; the name appears in the rail while the pointer is on

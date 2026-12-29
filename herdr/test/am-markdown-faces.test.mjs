@@ -8,7 +8,7 @@
 // case must not write into the next one's `slots`/`show`.
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerHooks } from "node:module";
@@ -504,4 +504,24 @@ test("the wait is bounded", async () => {
   const full = await open(dir, () => ({ code: 0, stdout: whole(`see ${dir}/NOTES.md\n`) }), "t1", working);
   await until(() => !full.searching, "the whole first read");
   assert.equal(timers.length, 0);
+});
+
+test("a row shows the file's name whole and its folder shortened from the front", async () => {
+  const { nameAndFolder } = await import("../mods/am-markdown/marks.js");
+  assert.deepEqual(nameAndFolder("CLAUDE.md"), { name: "CLAUDE.md", folder: "" });
+  assert.deepEqual(nameAndFolder("docs/a.md"), { name: "a.md", folder: "docs" });
+  assert.deepEqual(nameAndFolder("/x.md"), { name: "x.md", folder: "/" });
+  assert.deepEqual(nameAndFolder("/data/poc/RESULTADO.md"), { name: "RESULTADO.md", folder: "/data/poc" });
+  assert.deepEqual(nameAndFolder("/home/ana/.cache/review/x/RESULTADO.md"), { name: "RESULTADO.md", folder: "…/review/x" });
+  assert.deepEqual(nameAndFolder("/Users/ana/notes/a.md"), { name: "a.md", folder: "~/notes" });
+  assert.deepEqual(nameAndFolder("/root/a.md"), { name: "a.md", folder: "~" });
+
+  const dir = folder();
+  const deep = join(dir, "one", "two", "three", "four");
+  mkdirSync(deep, { recursive: true });
+  writeFileSync(join(deep, "PLAN.md"), "# p\n");
+  const view = await open(dir, () => ({ code: 0, stdout: `wrote ${join(deep, "PLAN.md")}\n`, stderr: "" }));
+  await until(() => view.marks.length === 1, "the deep file");
+  const text = textOf(view.render(cxFor()));
+  assert.match(text, /PLAN\.md.*…\/three\/four/, "the name comes first, then the folder's tail");
 });
