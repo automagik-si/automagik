@@ -1,0 +1,17 @@
+{
+  "entry": "main.js",
+  "place": "none",
+  "title": "Automagik Back and Forward",
+  "palette": [
+    {
+      "title": "Go Back",
+      "command": "am-back-forward.back",
+      "group": "Navigation"
+    },
+    {
+      "title": "Go Forward",
+      "command": "am-back-forward.forward",
+      "group": "Navigation"
+    }
+  ]
+}

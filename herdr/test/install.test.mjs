@@ -20,7 +20,7 @@ const PRE_PR_939 = join(ROOT, "test", "fixtures", "pre-pr-939-cli.mjs");
 // The layout is its own top-level entry beside herdr/ (RFC 0011); the tarball carries it as layouts/automagik.json.
 const LAYOUT_SRC = join(ROOT, "..", "herdr-layout", "layouts", "automagik.json");
 /** The blocks of the pack's layout that are Herdr's own mods: every Herdr the layout is placed on has them. */
-const STOCK_MODS = ["changes", "files", "pane", "workspace-chrome"];
+const STOCK_MODS = ["changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"];
 const { OFF_BY_DEFAULT, OLD_PACK_NAME, PACK_MODS, V020_LAYOUT_SHA256, parseMarker } = await import("../mods/am-sidebar/release.js");
 const { meterKey, publishMeter: publishMeterLane, writePointer } = await import("./meter-lane-fake.mjs");
 /** The meter build the test lane names (sequence 2000005). */
@@ -1350,11 +1350,13 @@ test("a layout already showing the pack (the owner's main-agents): --yes switche
 // ---- #387: a kept layout still placing Herdr's workspace-status gets am-status in that block ----
 
 const SWAPPED = /swapped Herdr's workspace-status for am-status in /;
+/** A status bar block, as the pack's layout had until it stopped showing one: kept layouts still do. */
+const withStatus = (layout, mod) => ({ ...layout, children: [...layout.children, { id: "status", type: "block", size: { px: 28 }, content: { mod } }] });
 /** The owner's kept layouts: automagik.json (4-space, the status block still Herdr's) and a compact main-agents. */
 const keptLayouts = (s) => {
   const dir = join(s.appHome, "layouts");
   mkdirSync(dir, { recursive: true });
-  const automagik = `${JSON.stringify(JSON.parse(readFileSync(LAYOUT_SRC, "utf8")), null, 4)}\n`.replace('"mod": "am-status"', '"mod": "workspace-status"');
+  const automagik = `${JSON.stringify(withStatus(JSON.parse(readFileSync(LAYOUT_SRC, "utf8")), "workspace-status"), null, 4)}\n`;
   const agents = JSON.stringify({ id: "root", type: "row", children: [
     { id: "spaces", type: "block", content: { mod: "am-sidebar" } }, { id: "main", type: "block", content: { mod: "terminal" } },
     { id: "status", type: "block", size: { px: 28 }, content: { mod: "workspace-status" } }] });
@@ -1410,7 +1412,7 @@ test("#387: fresh install and repair change only unambiguous workspace-status bl
         neither: `${JSON.stringify({ id: "root", children: [sidebar] }, null, 2)}\n`,
       },
       runs: 1,
-      notices: [/Your layout neither \(.*\) shows the Automagik sidebar, but not the rest of the pack: .*the status bar with the pack version \(am-status\)/],
+      notices: [/Your layout neither \(.*\) shows the Automagik sidebar, but not the rest of the pack: .*the Back and Forward buttons \(am-back-forward\)/],
     },
     {
       what: "workspace-status placed twice",
@@ -1438,7 +1440,7 @@ test("#387: same-version repair preserves edits to the layout added by the pack"
   assert.equal(installed.code, 0, installed.err);
   assert.match(s.mark(), /^layout=added$/m);
 
-  const edited = JSON.parse(readFileSync(layout, "utf8"));
+  const edited = withStatus(JSON.parse(readFileSync(layout, "utf8")), "am-status");
   edited.children.find(({ id }) => id === "sidebar").size.px += 20;
   const expected = `${JSON.stringify(edited, null, 4)}\n`;
   writeFileSync(layout, expected.replace('"mod": "am-status"', '"mod": "workspace-status"'));
@@ -1478,7 +1480,7 @@ test("install.sh holds the pack's layout while Herdr lacks a mod it names, says 
   s.publish("9.9.0");
   const r = s.run("--yes");
   assert.equal(r.code, 0, r.err);
-  assert.match(r.out, /Held the automagik layout 9\.9\.0 ships: it shows changes, files, pane, workspace-chrome, not in mods\/.*update Herdr/);
+  assert.match(r.out, /Held the automagik layout 9\.9\.0 ships: it shows changes, files, sheet-pane, sheet-side, sheet-tabs, not in mods\/.*update Herdr/);
   // The old layout stays; only the migration's edits are in it (the sidebar's new name, #387's am-status).
   const held = readFileSync(layout, "utf8");
   assert.deepEqual(JSON.parse(held), JSON.parse(readFileSync(join(ROOT, "test", "fixtures", "layout-v0.2.0.json"), "utf8")
@@ -2174,12 +2176,12 @@ test("#487, #525: uninstall reports what it knows about the pack's layout before
   const legacy = /Removing the pack with this script \(no Node 22\.7 or later\)\./;
   const unreadable = (why) => new RegExp(`${prefix} \\(${why}\\), and its own layout \\(${path}\\) does not read: its text names am-sidebar, ${drops}${AFTER}$`, "m");
   const stockNotice = new RegExp(`${removal}: ${textNames}, which leave mods/ with the pack\\. If Herdr shows it, Herdr drops it \\(plain Herdr instead\\): switch layouts \\(ctrl-shift-l\\), or run this installer again to put the pack back\\.$`, "m");
-  const stockMods = ["am-sidebar", "am-tabs"];
+  const stockMods = ["am-sidebar", "am-back-forward"];
   const uncheckedNotice = new RegExp(`${prefix} \\(${BAD_NAME}\\), and its own layout \\(${path}\\) could not be checked without Node 22\\.7 or later: ${textNames}, ${drops}${AFTER}$`, "m");
   const rows = [
     { what: "no answer, stock layout, Node", notice: stockNotice, mods: stockMods, route: /through its updater/ },
     { what: "no answer, stock layout, shell", node: false, notice: stockNotice, mods: stockMods, route: legacy },
-    { what: "no answer, linked stock layout", link: true, notice: new RegExp(`^Keeping the pack's own layout ${path} without knowing the layout Herdr shows \\(no layout from herdr-app status: [^)]*\\): \\S+/layouts is a link, your own folder, so it stays, but ${textNames}, which leave mods/ with the pack\\.`, "m"), mods: ["am-tabs"], quiet: /Removing the pack's own layout/ },
+    { what: "no answer, linked stock layout", link: true, notice: new RegExp(`^Keeping the pack's own layout ${path} without knowing the layout Herdr shows \\(no layout from herdr-app status: [^)]*\\): \\S+/layouts is a link, your own folder, so it stays, but ${textNames}, which leave mods/ with the pack\\.`, "m"), mods: ["am-back-forward"], quiet: /Removing the pack's own layout/ },
     { what: "bad shown name, stock layout, Node", shown: true, quiet: /its own layout|pack's own layout/ },
     { what: "no answer, truncated layout, Node", body: CUT_OFF, notice: unreadable(NO_ANSWER), quiet: /Removing the pack's own layout|could not be checked without Node/, route: /through its updater/ },
     { what: "bad shown name, truncated layout, Node", body: CUT_OFF, shown: true, notice: /and its own layout \(\S+\) does not read: its text names am-sidebar/, quiet: /could not be checked without Node/ },

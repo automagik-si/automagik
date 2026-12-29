@@ -1,9 +1,9 @@
 // A space's icon: an emoji, or an image kept under the app home (PNG, SVG, or an ICO
 // converted to PNG). Mapped by full space id in shared "am.sidebar.icons"; the tile's
-// colour behind it, by the same id, in shared "am.space.colors". Pure: the icon dialog
+// colour behind it, by the same id, in shared "space.colors", the sidebar's own. Pure: the icon dialog
 // (spaceIcon.js) and the tests share it.
 export const KEY = "am.sidebar.icons";
-export const COLORS_KEY = "am.space.colors";
+export const COLORS_KEY = "space.colors";
 // The sidebar's palette for a space's tile; "transparent" or a hex of your own also do.
 export const COLORS = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
 export const isHex = (v) => /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v);
@@ -77,6 +77,35 @@ export function colorError(value) {
 // The colours map with `id` set to `value` (checked first with colorError).
 export function withColor(colors, id, value) {
   return { ...(colors ?? {}), [id]: String(value).trim() };
+}
+
+// The older sidebar's colours map, only read here, and what this one remembers of each space:
+// `own`, the colour it gave the space itself or last took over, and `old`, the older one's last seen.
+export const OLD_COLORS_KEY = "am.space.colors";
+export const TAKEN_COLORS_KEY = "am.sidebar.colors-taken";
+
+/**
+ * The older sidebar's colours (`old`) taken into the ones drawn (`now`): all on the first run (`taken`
+ * unset), later one that is new or changed since last seen. Over a colour chosen here (not the `own`
+ * one, or any hex or "transparent", which no sidebar hands out) only a hex or "transparent" goes: the
+ * older sidebar hands out palette colours by itself. With
+ * nothing usable remembered for a space, its colour here counts as chosen and the older one as seen.
+ * `{ colors, taken }`: the two maps as they are now, without damaged values.
+ */
+export function takeOldColors(now, old, taken) {
+  const map = (v) => (v && typeof v === "object" && !Array.isArray(v) ? v : {});
+  const valid = (c) => typeof c === "string" && !colorError(c);
+  const colors = Object.fromEntries(Object.entries(map(now)).filter(([, c]) => typeof c === "string" && c !== ""));
+  const first = taken === null || taken === undefined, next = {};
+  for (const id of new Set([...Object.keys(map(taken)), ...Object.keys(colors), ...Object.keys(map(old))])) {
+    const { own, old: last } = map(map(taken)[id]), c = valid(map(old)[id]) ? map(old)[id] : null;
+    const known = [own, last].every((v) => v === null || valid(v));
+    const moved = first || (known && c !== last), chosen = !first && (own !== colors[id] || !COLORS.includes(colors[id]));
+    const take = c && (!colors[id] || (moved && (!chosen || !COLORS.includes(c))));
+    if (take) colors[id] = c;
+    next[id] = { own: take || first ? colors[id] ?? null : known ? own : null, old: c ?? (known ? last : null) };
+  }
+  return { colors, taken: next };
 }
 
 // The kept image a change leaves behind, to delete: only one of ours, under space-icons/.

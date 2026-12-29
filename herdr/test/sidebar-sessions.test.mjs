@@ -10,6 +10,7 @@ import { index, nodes } from "./gpui-stub.mjs";
 import { load, setSnapshot, sidebar, state } from "./sidebar-tree.mjs";
 import { parseBots } from "../mods/am-sidebar/model.js";
 import { liveOf } from "../mods/am-sidebar/rows.js";
+import { stoppedFold } from "../mods/am-sidebar/sideBots.js";
 
 const Spaces = await load();
 const BOT = "b-reviewbotx";
@@ -42,6 +43,8 @@ function draw({ address = "t12", machine = null, ledger = null, label = BOT, cre
   setSnapshot(snapshot);
   const view = sidebar(Spaces, snapshot);
   view.ledger = ledger;
+  // A bot with no pane is behind the project's folded "stopped bots" row: opened here.
+  view.open.set(stoppedFold({ key: PROJECT, machine }), true);
   index(view.render(context));
   const tree = view.trees.find((t) => t.key === PROJECT && t.machine === machine);
   const bot = tree.main;

@@ -1,7 +1,7 @@
 Automagik Herdr pack (am-sidebar)
 Licensed under the Apache License, Version 2.0 (see LICENSE).
 
-This pack holds code derived from two Apache-2.0 works, listed below with their
+This pack holds code derived from three Apache-2.0 works, listed below with their
 attributions. Every file derived from them says so at its top and says that it was
 changed; the repository history shows each change.
 
@@ -14,6 +14,42 @@ version 0.1.7 (Herdr, dev.herdr.app), by way of the owner's clone of it,
 licensed under the Apache License, Version 2.0
 (see LICENSE-herdr, copied from Herdr.app/Contents/Resources/LICENSE).
 Both files are changed by this pack.
+
+==============================================================================
+Herdr Power Tools
+==============================================================================
+
+The sidebar's view, its folders, menus and dialogs are ported from
+https://github.com/stefanoginella/herdr-powertools
+(packages/spaces-sidebar and packages/mark-agents-unread, commit
+9211d2929e2db74cf32f39b9d6ef33fb53886297), licensed under the Apache
+License, Version 2.0 (see LICENSE). Every file below is changed by this pack and
+says so at its top:
+
+  sideAgentRow.js, sideAgents.js, sideAlias.js, sideAppConfig.js,
+  sideAppearance.js, sideApps.js, sideColors.js, sideMarks.js, sideMenu.js,
+  sideModel.js, sideNames.js, sideNaming.js, sideOpen.js, sidePastedSvg.js,
+  sideSh.js, sideShortcut.js, sideUnread.js, sideView.js
+
+These icons are unchanged copies of the ones in packages/spaces-sidebar:
+
+  book, bookmark, box, briefcase, cloud, devcontainer, flag, globe, heart, home,
+  lab, lock, music, open, play, site, star, stat-cpu, stat-disk, stat-power,
+  stat-temp (.svg)
+
+arrow-down.svg is this pack's own. The upstream NOTICE reads, for those parts:
+
+  Herdr Power Tools
+  Copyright 2026 Stefano Ginella
+
+  This repository includes files derived from Herdr (https://herdr.dev), which is
+  licensed under the Apache License, Version 2.0:
+
+  - packages/spaces-sidebar/mods/spaces-sidebar/main.js is a modified copy of Herdr's `spaces` mod
+    (version 0.1.21), with parts of its successor `sheet-side` (version 0.1.21). It adds folders to the sidebar.
+  - packages/mark-agents-unread/mods/mark-agents-unread/main.js is a modified copy of Herdr's `agents` mod
+    (version 0.1.21), with parts of its successor `sheet-side` (version 0.1.21). It lets an idle agent be marked unread.
+    The `shortcut.js` in both of these mods is copied from `sheet-side` (version 0.1.21).
 
 ==============================================================================
 Automagik

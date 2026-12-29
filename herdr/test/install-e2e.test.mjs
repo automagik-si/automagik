@@ -280,7 +280,7 @@ function assertFullPack(m, r) {
   const shipped = readFileSync(join(x, PACK_LAYOUT));
   assert.deepEqual(readFileSync(join(m.appHome, PACK_LAYOUT)), shipped, "the automagik layout is the pack's");
   assert.deepEqual(readFileSync(join(m.state, "automagik.json")), shipped);
-  // Activation: the layout shows the sidebar, the footer rail, the tab bar and the Markdown menu;
+  // Activation: the layout shows the sidebar, the footer rail, Back and Forward and the Markdown menu;
   // the sidebar's + opens am-new-menu; every pack mod it names is installed. It names no panel the
   // footer opens itself (Automations, Accounts): Herdr shows plain Herdr instead of a layout that
   // names a mod that is off (#221).
@@ -289,12 +289,12 @@ function assertFullPack(m, r) {
   const walk = (n) => { if (n.content?.mod) blocks.push(n.content); (n.children ?? []).forEach(walk); };
   walk(layout);
   const named = blocks.map((c) => c.mod);
-  for (const mod of ["am-sidebar", "am-tabs", "am-footer", "am-status"]) assert.ok(named.includes(mod), `the layout names ${mod}`);
+  for (const mod of ["am-sidebar", "am-back-forward", "am-footer"]) assert.ok(named.includes(mod), `the layout names ${mod}`);
   for (const mod of ["am-automations", "am-quota", ...OFF_BY_DEFAULT]) assert.ok(!named.includes(mod), `the layout does not name ${mod}`);
-  assert.deepEqual(blocks.find((c) => c.mod === "am-footer")?.props, { footer: true }, "the footer rail");
+  assert.deepEqual(blocks.find((c) => c.mod === "am-footer")?.props, { footer: true, compact: true }, "the footer rail");
   assert.equal(layout.terminal_menu, "am-markdown");
-  assert.match(readFileSync(join(m.mods, "am-sidebar", "main.js"), "utf8"), /openOverlay\(\{ mod: "am-new-menu"/, "the sidebar's + opens am-new-menu");
-  // The tab bar's + too: the pack's menu replaces Herdr's stock new-menu (owner, Group 7).
+  assert.match(readFileSync(join(m.mods, "am-sidebar", "sideMenu.js"), "utf8"), /openOverlay\(\{ mod: "am-new-menu"/, "the sidebar's + opens am-new-menu");
+  // A kept layout that still shows am-tabs: its + too, the pack's menu replaces Herdr's stock new-menu (owner, Group 7).
   const tabs = readFileSync(join(m.mods, "am-tabs", "main.js"), "utf8");
   assert.match(tabs, /button\("tab-new", "\+", \(\) => openOverlay\(\{ mod: "am-new-menu"/, "the tab bar's + opens am-new-menu");
   assert.doesNotMatch(tabs, /mod: "new-menu"/, "never the stock new-menu");
@@ -398,7 +398,7 @@ test(`e2e (b): a v0.4.0 sidebar-only install is replaced by the whole pack (${la
   mkdirSync(join(m.appHome, "layouts"), { recursive: true });
   writeFileSync(join(m.appHome, PACK_LAYOUT), v03layout);
   // Herdr's own mods the release's layout names: without them it is held, not placed.
-  for (const mod of ["changes", "files", "pane", "workspace-chrome"]) mkdirSync(join(m.mods, mod));
+  for (const mod of ["changes", "files", "sheet-pane", "sheet-side", "sheet-tabs"]) mkdirSync(join(m.mods, mod));
   mkdirSync(m.state, { recursive: true });
   writeFileSync(join(m.state, "installed-by-install.sh"), `version=${OLD}\nbefore=none\nlayout=added\n`);
   mkdirSync(dirname(m.link), { recursive: true });
@@ -462,7 +462,7 @@ test(`e2e (b): a v0.4.0 sidebar-only install is replaced by the whole pack (${la
   const lines = r.out.split("\n"), at = lines.findIndex((l) => l.includes("Your layout") && l.includes(personal));
   assert.ok(at >= 0, `the output names ${personal}:\n${r.out}`);
   const note = `${lines[at]}\n${lines[at + 1]}`;
-  for (const what of ["footer rail (am-footer)", "tab bar (am-tabs)", "Markdown menu (am-markdown)"]) {
+  for (const what of ["footer rail (am-footer)", "Back and Forward buttons (am-back-forward)", "Markdown menu (am-markdown)"]) {
     assert.ok(note.includes(what), `it names the ${what}: ${note}`);
   }
   // The panels the footer opens itself are never missed: the pack's layout has no block for them.
