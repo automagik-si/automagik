@@ -642,8 +642,8 @@ const STAND_IN = drop => `#!/bin/sh
 [ "$#" -eq 1 ] || exit 0
 case "$1" in
   https://*) ;;
-  'http://127.0.0.1:'*'/onboarding?login=true&acpOnboarding=1') ;;
-  *) exit 0 ;;
+  'http://127.0.0.1:'*'/onboarding?login=true&acpOnboarding=1'*) ;;
+  *) set -- 'automagik:unknown-address' ;;
 esac
 umask 077
 printf '%s\\n' "$1" >> '${drop}/links'
@@ -713,10 +713,12 @@ test('I10: the stand-in hands over only an https link, and the read never follow
   const script = join(dir, 'xdg-open')
   writeFileSync(script, STAND_IN(dir), { mode: 0o700 })
   for (const args of [['http://example.com/x'], ['file:///etc/passwd'], [LOCAL_GOOGLE, 'extra'], [],
-    ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&x=1'], ['http://localhost:40997/onboarding?login=true&acpOnboarding=1']]) {
+    ['http://localhost:40997/onboarding?login=true&acpOnboarding=1']]) {
     assert.equal(spawnSync(script, args).status, 0)
   }
-  assert.equal(existsSync(join(dir, 'links')), false)
+  // An address it does not know leaves only the marker, never the address; no address leaves nothing.
+  assert.deepEqual(readSignInLinks(join(dir, 'links')), Array(3).fill('automagik:unknown-address'))
+  rmSync(join(dir, 'links'))
   assert.equal(spawnSync(script, [LOCAL_GOOGLE]).status, 0)
   assert.equal(mode(join(dir, 'links')), 0o600)
   assert.deepEqual(readSignInLinks(join(dir, 'links')), [LOCAL_GOOGLE])
@@ -734,7 +736,9 @@ test('I10: the stand-in hands over only an https link, and the read never follow
   mkdirSync(pageDir)
   writeFileSync(join(pageDir, 'xdg-open'), STAND_IN(pageDir), { mode: 0o700 })
   assert.equal(spawnSync(join(pageDir, 'xdg-open'), [page]).status, 0)
-  assert.deepEqual(readSignInLinks(join(pageDir, 'links')), [page])
+  // agy 1.6.3 adds a flag to it.
+  assert.equal(spawnSync(join(pageDir, 'xdg-open'), [`${page}&useWebSocket=false`]).status, 0)
+  assert.deepEqual(readSignInLinks(join(pageDir, 'links')), [page, `${page}&useWebSocket=false`])
 })
 
 test('I11: on Linux, no acceptable link soon after authenticate ends the attempt as no-browser', unixOnly, async (t) => {
@@ -1313,9 +1317,40 @@ test('I27: agy 1.5.31 hands over its own sign-in page: the app presses Continue 
   noSecret(w, JSON.stringify(done))
 })
 
+test('I27: agy 1.6.3 adds a flag to its page: the app still reaches Google\'s link', unixOnly, async (t) => {
+  plant(t)
+  const w = world(t, { agentEnv: { FAKE_ACP_AUTH_LISTEN: '1', FAKE_ACP_AUTH_ONBOARDING: '1',
+    FAKE_ACP_AUTH_ONBOARDING_PATH: 'onboarding?login=true&acpOnboarding=1&useWebSocket=false' } })
+  await w.service.refresh()
+  await w.service.signInNative(ID)
+  const row = await linked(w)
+  assert.ok(isSignInUrl(SPEC, row.signInUrl))
+  assert.deepEqual(w.traces().filter(entry => entry.event === 'onboarding-login').map(entry => entry.right), [true])
+  assert.doesNotMatch(JSON.stringify([await w.row(), w.logs, w.events]), /acpOnboarding|\/onboarding\?/)
+  await w.service.signInCallback(ID, row.signInAttempt, pasteFor(row))
+  assert.equal((await w.signedIn()).signedIn, true)
+})
+
+test('I30: an address this version does not know ends the attempt soon, and is neither shown nor logged', unixOnly, async (t) => {
+  plant(t)
+  // The link timer is far away: only the unknown address can end this attempt.
+  const w = world(t, { agentEnv: { FAKE_ACP_AUTH_LISTEN: '1', FAKE_ACP_AUTH_ONBOARDING: '1',
+    FAKE_ACP_AUTH_ONBOARDING_PATH: 'welcome?step=google' }, deps: { nativeSignInLinkMs: 600_000, nativeSignInUnknownMs: 100 } })
+  await w.service.refresh()
+  await w.service.signInNative(ID)
+  const row = await w.signedIn()
+  assert.equal(row.signInError, 'no-browser', w.logs.join('\n'))
+  assert.equal(row.signInUrl, undefined)
+  assert.ok(w.logs.some(line => line.includes('sign-in to Antigravity failed: sign-in link not known (starting')), w.logs.join('\n'))
+  assert.doesNotMatch(JSON.stringify([row, w.logs, w.events]), /welcome\?step/)
+})
+
 test('I28: only agy\'s exact local page is pressed; any other link handed over is neither pressed nor shown', () => {
   for (const ok of ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1', 'http://127.0.0.1:1024/onboarding?login=true&acpOnboarding=1',
-    'http://127.0.0.1:65535/onboarding?login=true&acpOnboarding=1']) assert.equal(isAgyOnboardingUrl(ok), true, ok)
+    'http://127.0.0.1:65535/onboarding?login=true&acpOnboarding=1',
+    // agy 1.6.3, and a flag a later agy may add.
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&useWebSocket=false',
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&useWebSocket=false&theme=dark']) assert.equal(isAgyOnboardingUrl(ok), true, ok)
   for (const bad of [
     'http://localhost:40997/onboarding?login=true&acpOnboarding=1',
     'http://[::1]:40997/onboarding?login=true&acpOnboarding=1',
@@ -1325,8 +1360,11 @@ test('I28: only agy\'s exact local page is pressed; any other link handed over i
     'http://127.0.0.1:80/onboarding?login=true&acpOnboarding=1',
     'http://127.0.0.1:99999/onboarding?login=true&acpOnboarding=1',
     'http://user@127.0.0.1:40997/onboarding?login=true&acpOnboarding=1',
-    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&x=1',
     'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1#x',
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&next=http://evil.example',
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1&next=%2F%2Fevil.example',
+    'http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=12',
+    `http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1${'&a=1'.repeat(9)}`,
     'http://127.0.0.1:40997/other?login=true&acpOnboarding=1',
     'http://127.0.0.1.evil.example:40997/onboarding?login=true&acpOnboarding=1',
     undefined, 42,

@@ -397,12 +397,13 @@ differs from Claude Code and Codex:
   (`src/host/sign-in-opener.js`): it opens nothing and hands the link over in an owner-only
   folder under `acp/sign-in`. A link reaches the status as `signInUrl` only when it is one of
   Google's own OAuth entry points with a loopback return address (`isSignInUrl`), and the app
-  shows it as a link with Copy. agy 1.5.31 first hands over its own local sign-in page
-  (`http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1`) and Google's link only once
+  shows it as a link with Copy. agy 1.5.31 and later first hands over its own local sign-in page
+  (`http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1`, then flags of its own) and Google's link only once
   that page's Continue with Google is pressed: acp-dsh presses it itself
   (`src/host/agy-onboarding.js`: a plain GET of that exact page for its token, then its `Login`
-  call, on 127.0.0.1 only) and never shows, keeps or logs the page. On Linux, no link 15
-  seconds after `authenticate` ends the attempt as `no-browser`. An in-app attempt that fails
+  call, on 127.0.0.1 only) and never shows, keeps or logs the page. Any other address agy hands
+  over is not kept, and ends the attempt as `no-browser` after 3 seconds with nothing better. On Linux, no link 15 seconds
+  after `authenticate` ends it as `no-browser` too; on macOS, only when agy's page came first. An in-app attempt that fails
   writes the same host log line as `loginStart`'s (`sign-in to Antigravity failed: <class>
   (<phase>[, <exit>]; CLI <version>)`). agy's D-Bus session bus address is one that never connects
   (`NO_BUS_ADDRESS`), because agy finds the bus by the user id when the address is unset.
