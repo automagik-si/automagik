@@ -50,8 +50,9 @@ class NodeExecutor extends executorModule.ElectronHttpExecutor {
 
 // The release's files as electron-builder writes them: the feed's path is the AppImage, and the
 // deb is one of its files. `served` may differ from what the feed says, `names` is
-// a version the feed names in place of its release's own, and `packs` the version of its package.
-async function feedServer(t, { served = bytesOf, names, packs, hold, imageOnly } = {}) {
+// a version the feed names in place of its release's own, `packs` the version of its package, and
+// `also` one more file, listed before it.
+async function feedServer(t, { served = bytesOf, names, packs, also, hold, imageOnly } = {}) {
   const requests = []
   const server = http.createServer(async (request, response) => {
     const path = new URL(request.url, 'http://x').pathname
@@ -63,7 +64,7 @@ async function feedServer(t, { served = bytesOf, names, packs, hold, imageOnly }
     if (file === 'latest-linux.yml') {
       const image = sha512(Buffer.from('image'))
       const bytes = bytesOf(pack)
-      return response.end(`version: ${version}\nfiles:\n  - url: Automagik-${version}-linux-x86_64.AppImage\n    sha512: ${image}\n    size: 5\n${imageOnly ? '' : `  - url: ${debName(pack)}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n`}path: Automagik-${version}-linux-x86_64.AppImage\nsha512: ${image}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`)
+      return response.end(`version: ${version}\nfiles:\n  - url: Automagik-${tag.slice(1)}-linux-x86_64.AppImage\n    sha512: ${image}\n    size: 5\n${also?.() ? `  - url: ${also()}\n    sha512: ${sha512(bytesOf(NEXT))}\n    size: ${bytesOf(NEXT).length}\n` : ''}${imageOnly ? '' : `  - url: ${debName(pack)}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n`}path: Automagik-${tag.slice(1)}-linux-x86_64.AppImage\nsha512: ${image}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`)
     }
     if (file === debName(pack)) return response.end(served(pack))
     response.statusCode = 404
@@ -125,9 +126,9 @@ function resourcesOf(t, type = 'deb') {
   return dir
 }
 
-async function start(t, { pkexec = fakePkexec(), served, names, packs, hold, imageOnly, env = {}, releases = () => [NEXT, CURRENT] } = {}) {
+async function start(t, { pkexec = fakePkexec(), served, names, packs, also, hold, imageOnly, env = {}, releases = () => [NEXT, CURRENT] } = {}) {
   const dir = folder(t)
-  const feed = await feedServer(t, { served, names, packs, hold, imageOnly })
+  const feed = await feedServer(t, { served, names, packs, also, hold, imageOnly })
   const { updater, app } = debUpdater(dir, feed)
   const states = []
   const closed = []
@@ -338,7 +339,10 @@ test('every refused release stays refused: after two, the older one is not offer
   assert.deepEqual([h.updates.ready, h.updates.mode, h.prompts.length], [null, 'notify', 2])
 })
 
-for (const [what, odd] of [['names', NEXT], ['names', `v${LATER}`], ['packs', NEXT]]) test(`a release whose file ${what} ${odd} is not downloaded, and nobody waits for it`, async (t) => {
+for (const [what, odd] of [['names', NEXT], ['names', `v${LATER}`], ['packs', NEXT],
+  // The updater reads the path of each address, in any case; it would take each of these first.
+  ...[debName(NEXT), `${debName(NEXT)}?download=1`, debName(NEXT).replace('.deb', '.DEB'), `Automagik-${LATER}-linux-/../${debName(NEXT)}#x`].map(url => ['also', url]),
+]) test(`a release whose file ${what} ${odd} is not downloaded, and nobody waits for it`, async (t) => {
   let list = [NEXT, CURRENT]
   let wrong
   const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => list, [what]: () => wrong })
@@ -346,7 +350,7 @@ for (const [what, odd] of [['names', NEXT], ['names', `v${LATER}`], ['packs', NE
   assert.equal(await h.updates.installPackage(), false)
   list = [LATER, NEXT, CURRENT]
   wrong = odd
-  const debs = () => h.feed.requests.filter(path => path.endsWith('.deb')).length
+  const debs = () => h.feed.requests.filter(path => /\.deb$/i.test(path)).length
   const before = debs()
   assert.equal((await h.updates.check()).result, 'error')
   assert.deepEqual([debs(), h.updates.ready, h.prompts.length], [before, null, 1])

@@ -622,8 +622,10 @@ export function startUpdates({
       if (deb) {
         // The update file must name this release and its own package: another could be one that was refused.
         const { version: named, files = [] } = answer?.updateInfo ?? {}
-        const debs = files.filter(file => file.url.endsWith('.deb'))
-        if (named !== update.version || !debs.length || !debs.every(file => file.url.startsWith(`Automagik-${update.version}-linux-`))) {
+        // Every entry is a plain file name of this version: the updater reads other addresses in its own way.
+        const start = `Automagik-${update.version}-linux-`
+        const own = ({ url }) => url.startsWith(start) && /^\w+\.\w+$/.test(url.slice(start.length))
+        if (named !== update.version || !files.every(own) || !files.some(file => file.url.endsWith('.deb'))) {
           throw new Error(`the update file of release ${update.version} names another version, or no package of its own`)
         }
         // Its own step, so that its failure is a download's and is shown at once.
