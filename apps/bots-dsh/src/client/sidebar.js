@@ -6,7 +6,8 @@ import { createPortal } from 'react-dom'
 import { Lockup, OmniMark, Wordmark } from './logo.js'
 import { isMainOf } from './sources.js'
 import { currentPart, previewOf, relativeShort } from './text.js'
-import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, PlugIcon, GearIcon, PinMarkIcon, ConnectorIcon, SwitchIcon, CloudDownloadIcon, TasksIcon, SignOutIcon, SparkIcon } from './icons.js'
+import { PlusIcon, SearchIcon, SidebarIcon, GaugeIcon, PlugIcon, GearIcon, PinMarkIcon, ConnectorIcon, SwitchIcon, CloudDownloadIcon, TasksIcon, SignOutIcon, SparkIcon, PeopleIcon, ChevronDownIcon } from './icons.js'
+import { Avatar, personOf, useAccountActions, useDesktopAccount } from './desktop-account.js'
 import { botState, BotAvatar, BotMark, RoomAvatar } from './mark.js'
 import { DSH_LOOK } from './characters.js'
 import { reducedMotion } from './activity-row.js'
@@ -431,7 +432,7 @@ export function TeamSidebar(props) {
   // An open seat keeps polling even where the bar is a narrow rail, so its switch learns a
   // pane that starts or stops while the panel stays open.
   const openSeat = useSyncExternalStore(seatChatView.subscribe, seatChatView.getSnapshot).seat
-  const { front } = useSeatRoster()
+  const { front, coding } = useSeatRoster()
   const seats = useSeats(actions.seatList, wide || openSeat !== null || code.barSelected !== null)
   useFreshSeat(openSeat, seats)
   const markedUnread = useUi(value => value.unread)
@@ -524,7 +525,8 @@ export function TeamSidebar(props) {
     return h(LeftBar, {
       roster, order, marked: markedUnread, seats, front, useSessions, useSessionStatus: props.useSessionStatus, useWork: props.useWork, actions: rowActions,
       open, menu, renderAfter, notice, onKeyDown: typeToSearch,
-      sideSwitch: h(CodeSideSwitch, { current: code, onSelect: setCodeSide }),
+      // Only a computer that runs coding agents has a second list: for anybody else it is empty.
+      sideSwitch: code.side === 'code' || coding ? h(CodeSideSwitch, { current: code, onSelect: setCodeSide }) : null,
       codeList: code.side === 'code' ? h(CodeBarList, { current: code, onSelect: (selected, options) => navigate(actions.openCodePane, selected, options) }) : null,
       // Badges other Omni plugins add at the end of a Bot's row (extend.js), as on today's rows.
       renderEnd: (row) => {
@@ -790,6 +792,11 @@ const NO_SNAPSHOT = () => null
 export function AccountLauncher({ seat = true, settingsOpen, openSettings, openOnboarding, actions }) {
   const [open, setOpen] = useState(false)
   const navRows = useEntries(nav)
+  // The desktop's Automagik ID: the signed-in person names this row, and their account's actions
+  // are in its menu, so the bar has one place for the person and the settings.
+  const { bridge: idBridge, status: idStatus } = useDesktopAccount()
+  const person = personOf(idStatus)
+  const id = useAccountActions(idBridge)
   useLayoutEffect(() => {
     if (!seat) return undefined
     actions.seatAccount(true)
@@ -867,7 +874,19 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
     const left = Math.max(8, Math.min(rect.left, window.innerWidth - menuWidth - 8))
     const top = Math.max(viewportTop + 12, Math.min(rect.top - menuHeight - 5, bottom - menuHeight - 12))
     setBox({ left, top })
-  }, [open, tick, navRows, signedIn, confirm, signOutError])
+  }, [open, tick, navRows, signedIn, confirm, signOutError, person?.name, id.failure])
+  // A menu opens with its first item in hand, so the arrows and Enter work at once.
+  useEffect(() => { if (open) menu.current?.querySelector('[role="menuitem"]')?.focus({ preventScroll: true }) }, [open])
+  const onMenuKey = (event) => {
+    if (event.key === 'Tab') { setOpen(false); button.current?.focus(); return }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return
+    const items = [...menu.current.querySelectorAll('[role="menuitem"]:not([disabled])')]
+    if (items.length === 0) return
+    event.preventDefault()
+    event.stopPropagation()
+    const at = items.indexOf(document.activeElement)
+    items[event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (at + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length]?.focus()
+  }
   const toggle = () => setOpen(value => !value)
   // Closing the menu drops a half-finished sign-out confirm with it.
   useEffect(() => {
@@ -878,37 +897,55 @@ export function AccountLauncher({ seat = true, settingsOpen, openSettings, openO
   }, [open])
   const groups = [
     [
+      [t('Bot settings'), GearIcon, () => actions.openSettings('general')],
       [t('Usage'), GaugeIcon, () => actions.openSettings('usage')],
-      [t('Plugins'), PlugIcon, () => actions.selectPanel('plugins')],
+    ],
+    [
       [t('Apps'), ConnectorIcon, () => actions.openConnectors()],
       ...(canManageSkills() ? [[t('Skills'), SparkIcon, () => { actions.closePanel?.(); actions.selectPanel(SKILLS_PANEL) }]] : []),
       // Rows other Omni plugins add (extend.js), such as Automations.
       ...navRows.map(row => [row.label(), row.icon, () => row.run(actions)]),
-      [t('Bot settings'), GearIcon, () => actions.openSettings('general')],
+      [t('Plugins'), PlugIcon, () => actions.selectPanel('plugins')],
     ],
     [
       [t('Switch to classic Agent mode'), SwitchIcon, () => actions.setSurface('agent')],
     ],
   ]
+  if (person) {
+    groups.push([
+      [t('Manage account'), PeopleIcon, () => { window.open(person.accountUrl, '_blank', 'noopener,noreferrer') }],
+      [id.pending === 'signOut' ? t('Signing out…') : t('Sign out of Automagik ID'), SignOutIcon, () => id.run('signOut'), undefined, true],
+    ])
+  }
   if (signedIn) groups.push([[accountT('signOut'), SignOutIcon, askSignOut, undefined, true]])
+  const label = person ? `${person.name}, ${t('Account')}` : t('Settings')
   return h(Fragment, null,
-    h('button', { ref: button, type: 'button', className: 'bt-account', 'aria-label': t('Account'), 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
-      h('span', { className: 'bt-you', 'aria-hidden': true }, h(PersonFace)),
-      // The new left bar shows the word beside the face (left-bar-css.js); the rail does not.
-      h('span', { className: 'bt-account-name', 'aria-hidden': true }, t('Account'))),
-    open ? createPortal(h('div', { ref: menu, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': t('Account'), style: box },
+    h('button', { ref: button, type: 'button', className: 'bt-account', title: person?.name, 'aria-label': label, 'aria-haspopup': 'menu', 'aria-expanded': open, onClick: toggle },
+      person ? h(Avatar, { key: person.picture, name: person.name, picture: person.picture })
+        : h('span', { className: 'bt-you', 'aria-hidden': true }, h(GearIcon)),
+      // The new left bar shows the words beside the face (left-bar-css.js); the rail does not.
+      h('span', { className: 'bt-account-name', 'aria-hidden': true },
+        h('span', { className: 'bt-account-line' }, person ? person.name : t('Settings')),
+        person?.detail ? h('span', { className: 'bt-account-line bt-account-detail' }, person.detail) : null),
+      h('span', { className: 'bt-account-more', 'aria-hidden': true }, h(ChevronDownIcon))),
+    open ? createPortal(h('div', { ref: menu, className: 'bt-menu bt-menu-up bt-account-menu', role: 'menu', 'aria-label': label, style: box, onKeyDown: onMenuKey },
       confirm !== null ? h('div', { className: 'bt-confirm', role: 'alertdialog', 'aria-label': accountT('signOut') },
         h('p', { className: 'bt-confirm-text' }, accountT(confirm === 'running' ? 'signOutRunningDescription' : confirm === 'unknown' ? 'signOutUnknownDescription' : 'signOutDescription')),
         signOutError !== '' ? h('p', { className: 'bt-confirm-error', role: 'alert' }, signOutError) : null,
         h('div', { className: 'bt-confirm-row' },
           h('button', { type: 'button', className: 'bt-soft bt-soft-sm', onClick: cancelSignOut }, t('Cancel')),
           h('button', { type: 'button', className: 'bt-confirm-go', disabled: busy, onClick: () => { void runSignOut() } }, accountT('signOut'))))
-        : groups.map((group, index) => h(Fragment, { key: index },
+        : h(Fragment, null, person ? h('div', { className: 'bt-account-who' },
+          h('strong', { className: 'bt-account-line' }, person.name),
+          person.detail ? h('span', { className: 'bt-account-line bt-account-detail' }, person.detail) : null,
+          person.temporary ? h('span', { className: 'bt-account-detail' }, t('This session ends when you close the app.')) : null) : null,
+        groups.map((group, index) => h(Fragment, { key: index },
           index > 0 ? h('div', { className: 'bt-menu-sep', role: 'separator' }) : null,
           group.map(([label, Icon, run, hint, stay]) => h('button', {
             key: label, type: 'button', role: 'menuitem',
             onClick: () => { if (stay !== true) setOpen(false); void Promise.resolve(run()).catch(error => actions.reportError(error, 'menu')) },
-          }, h(Icon), h('span', { className: 'bt-menu-label' }, label), hint ? h('span', { className: 'bt-menu-hint' }, hint) : null))))), document.body) : null)
+          }, h(Icon), h('span', { className: 'bt-menu-label' }, label), hint ? h('span', { className: 'bt-menu-hint' }, hint) : null)))),
+        id.failure ? h('p', { className: 'bt-confirm-error', role: 'alert' }, t(id.failure.text)) : null)), document.body) : null)
 }
 
 // Opens the Main Bot whenever the main view holds no Bot conversation, the way

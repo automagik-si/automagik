@@ -9,6 +9,10 @@
 
 ## Summary
 
+*The left bar since 2026-12-29.* Its Team / Code switch reads **Chats** and **Coding agents**
+(RFC 0030 says when it shows). The rail of spaces, and its "+", are drawn only when there is more
+than one space to choose. The foot has one row for the person and the settings.
+
 The owner talks to Automagik Chat, the main bot, in a terminal: a Claude Code seat in an hc
 terminal on the Linux box. Chat runs the team and drives the squads under it. This RFC makes
 the desktop app's main chat a second view of that same session, the way Pocket already shows

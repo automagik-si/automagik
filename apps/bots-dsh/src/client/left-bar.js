@@ -1,5 +1,4 @@
-import { createElement as h, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createElement as h, useEffect, useMemo, useState } from 'react'
 import { OmniMark } from './logo.js'
 import { currentPart } from './text.js'
 import { PlusIcon, SearchIcon, TasksIcon } from './icons.js'
@@ -45,14 +44,13 @@ export function channelGlyph(channel) {
 
 // -------------------------------------------------------------------------
 // The new left bar in the Bot team's sidebar (RFC 0022 (i), direction C on the themed ground):
-// the rail of spaces, "This computer" first and then the "+", beside the Team list with one
-// line per row and one status mark. Search, New, the update button and the account menu stay
-// (the account menu is the shell's footer, under the list).
+// the Team list with one line per row and one status mark, and the rail of spaces beside it once
+// there is more than one space. Search, New, the update button and the account menu stay (the
+// account menu is the shell's footer, under the list).
 //
 // Read, never run: every row comes from what the team already has (the roster, the Sessions'
-// status, the work the host reports), and a press only opens what today's rows open. The "+"
-// makes nothing yet: creating or joining a space comes with Automagik Cloud, and the "+" says
-// so in a note. Sign-in and Cloud's own tiles are separate.
+// status, the work the host reports), and a press only opens what today's rows open. Cloud's own
+// tiles are separate.
 
 /** The one tile the rail has today: this computer, the local team. */
 export const LOCAL_SPACE = 'local'
@@ -226,34 +224,6 @@ export const renderArt = (bot, size, state) => {
   return drawBot(bot, size, state)
 }
 
-// What the "+" says while it makes nothing: a note under it, closed by a press anywhere else,
-// by Escape or by the "+" again.
-function SpaceNote({ anchor, onClose }) {
-  const ref = useRef(null)
-  const [place, setPlace] = useState(null)
-  useLayoutEffect(() => {
-    // Under the "+", from its left edge: the rows beside the rail, the open one among them, stay
-    // in sight.
-    const box = anchor.getBoundingClientRect()
-    setPlace({ left: Math.max(8, box.left), top: box.bottom + 8 })
-  }, [anchor])
-  useEffect(() => {
-    const away = (event) => {
-      if (ref.current?.contains(event.target) || anchor.contains(event.target)) return
-      onClose()
-    }
-    const key = (event) => { if (event.key === 'Escape') onClose() }
-    document.addEventListener('pointerdown', away, true)
-    document.addEventListener('keydown', key, true)
-    return () => {
-      document.removeEventListener('pointerdown', away, true)
-      document.removeEventListener('keydown', key, true)
-    }
-  }, [anchor, onClose])
-  return createPortal(h('div', { ref, className: 'lb-note', role: 'status', style: place ?? { visibility: 'hidden' } },
-    t('Creating or joining a space comes with Automagik Cloud. Nothing is made from here yet.')), document.body)
-}
-
 /**
  * The bar. `order` and the stores are the sidebar's (sidebar.js TeamSidebar); `tools` are the
  * head's other buttons (the update button, other plugins' tools); `notice` is a line above
@@ -262,8 +232,10 @@ function SpaceNote({ anchor, onClose }) {
  * `renderEnd(row)` what other plugins add at the end of a Bot's row.
  *
  * Search and New are in the head; the sidebar tools and update controls sit at the foot.
+ * `spaces` are the places a person can move between (RFC 0024). With one there is nothing to
+ * choose, so the rail is not drawn and the button that folds the bar stands in the head.
  */
-export function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSessionStatus, useWork, actions, open, menu, renderAfter, renderEnd, tools, notice, empty, collapse, onKeyDown, sideSwitch, codeList }) {
+export function LeftBar({ roster, order, marked, seats = [], front, useSessions, useSessionStatus, useWork, actions, open, menu, renderAfter, renderEnd, tools, notice, empty, collapse, onKeyDown, sideSwitch, codeList, spaces = [] }) {
   const shownId = useSessions(list => list.ids.find(id => (list.byId[id]?.retainedBy?.mainView ?? 0) > 0) ?? '')
   const current = currentKey(roster, shownId)
   const status = useTeamStatus({ roster, useSessionStatus, useWork })
@@ -275,7 +247,6 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
   }, [currentId, marked?.[currentId]])
   const narrow = useNarrow()
   const touchMenus = useTouchMenus()
-  const [note, setNote] = useState(null)
   // Sources may load after the bar is up (a plugin's shell installer); draw their rows then.
   useEntries(botChannels)
   // A channel is unfolded by default once its chats are known; a person's fold is kept here. A
@@ -295,25 +266,23 @@ export function LeftBar({ roster, order, marked, seats = [], front, useSessions,
   const folds = useMemo(() => channelFolds({ folded, opened, pressed: wanted, current }), [folded, opened, wanted, current])
   // A channel folds and unfolds here; every other row opens as today.
   const press = row => (row.kind === 'channel' ? fold(row, !row.folded) : open(row))
-  const spaces = [{ id: LOCAL_SPACE, name: t('This computer'), icon: h(OmniMark, { size: 26 }) }]
-  return h('div', { className: 'bt-side lb-host', onKeyDown },
+  const rail = spaces.length > 1
+  return h('div', { className: rail ? 'bt-side lb-host' : 'bt-side lb-host lb-alone', onKeyDown },
     h('div', { className: 'lb-bar', 'data-lb-host': '', 'data-lb-skin': LEFT_BAR_SKIN },
       // The rail's column: the spaces, and at its foot the button that folds the bar (where the
       // shell shows no toggle of its own, as on the web: sidebar.js's rules decide).
-      h('div', { className: 'lb-railcol' },
-        h(ProjectRail, {
-          projects: spaces, currentId: LOCAL_SPACE, addLabel: t('Create or join a space'), addExpanded: note !== null,
-          onAdd: event => setNote(now => (now ? null : event.currentTarget)),
-        }),
-        collapse ?? null),
+      rail ? h('div', { className: 'lb-railcol' },
+        h(ProjectRail, { projects: spaces, currentId: LOCAL_SPACE }),
+        collapse ?? null) : null,
       h('div', { className: 'lb-list' },
         h('div', { className: 'lb-head' },
-          h('button', { type: 'button', className: 'bt-round', 'aria-label': t('Search'), title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon)),
-          h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon))),
+          h('span', { className: 'lb-home', 'aria-hidden': true }, h(OmniMark, { size: 24 })),
+          h('button', { type: 'button', className: 'lb-search', title: t('Search'), onClick: () => actions.openPalette() }, h(SearchIcon), h('span', { className: 'lb-search-word' }, t('Search'))),
+          h('button', { type: 'button', className: 'bt-round', 'aria-label': t('New…'), title: t('New…'), onClick: () => actions.openNewChat('new') }, h(PlusIcon)),
+          rail ? null : collapse ?? null),
         sideSwitch ?? null,
         notice,
         codeList ?? (team.bots.length === 0 && empty ? empty
           : h(TeamRows, { team, current, skin: LEFT_BAR_SKIN, renderArt, renderGlyph: channelGlyph, onOpen: press, onMenu: menu, touchMenus, renderAfter, renderEnd, folded: folds, loads, worded: narrow ? NO_WORDS : undefined, label: t('Bot list') })),
-        h('div', { className: 'lb-foot' }, tools))),
-    note ? h(SpaceNote, { anchor: note, onClose: () => setNote(null) }) : null)
+        h('div', { className: 'lb-foot' }, tools))))
 }

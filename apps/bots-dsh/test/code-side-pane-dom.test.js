@@ -299,7 +299,7 @@ test('a tree read error stays visible and only the next Terminal press retries t
   await window.pressTerminal()
   window.mountCodeBody('en')
   const message = () => window.document.querySelector('.cs-empty')?.textContent
-  await waitFor(() => message() === 'The Code side could not read this computer’s team.', 'the read error stayed visible')
+  await waitFor(() => message() === 'The coding agents on this computer could not be read.', 'the read error stayed visible')
   const reads = () => window.__calls.filter(call => call.body?.endpoint === 'code-tree').length
   assert.equal(reads(), 1)
 

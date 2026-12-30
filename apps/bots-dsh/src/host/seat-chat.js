@@ -83,6 +83,9 @@ async function listSeats(chat) {
   return {
     seats: [...seats, ...registry.remote.map((bot, index) => seatRow(bot, seats.length + index, registry.front))],
     front: registry.front,
+    // Whether this computer has coding agents at all, picked as seats or not: the bar offers its
+    // Coding agents list only then.
+    coding: registry.bots.length > 0 || registry.projects.length > 0,
   }
 }
 

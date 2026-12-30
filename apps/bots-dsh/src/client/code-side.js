@@ -1,5 +1,5 @@
 // The Code side's flip (RFC 0030 delivery 1): the seat's Chat / Terminal face, the bar's
-// independent Team / Code list, and the lazy seam to the renderer.
+// independent list (the words are Chats / Coding agents), and the lazy seam to the renderer.
 //
 // Nothing of the renderer loads at app start: this module carries only the switch's state, the
 // tree read (on a press) and the registration that swaps the body while Terminal is chosen.
@@ -209,10 +209,13 @@ export function CodeSideSwitch({ current, onSelect }) {
     (sum, bot) => sum + Number(bot.status === 'needs-you') + bot.workers.filter(worker => worker.status === 'needs-you').length, 0,
   ), 0)
   const badge = needs > 0 ? h('span', { className: 'lb-count', title: t('Needs you') }, needs > 99 ? '99+' : String(needs)) : null
-  return h(TwoPartSwitch, {
-    current: current.side, onSelect, label: t('Team or Code'),
-    parts: [{ name: 'team', content: [t('Team')] }, { name: 'code', content: [t('Code'), badge] }],
-  })
+  return h('div', { className: 'lb-side' }, h(TwoPartSwitch, {
+    current: current.side, onSelect, label: t('What the list shows'),
+    parts: [
+      { name: 'team', content: [t('Chats')], title: t('The Bots and groups you talk to') },
+      { name: 'code', content: [t('Coding agents'), badge], title: t('The coding agents working on this computer') },
+    ],
+  }))
 }
 
 /** A root panel overlays the retained Session or seat panel, with its own terminal selection. */
@@ -331,7 +334,7 @@ function CodeRenderer({ current, render, showLoading }) {
   }, [shouldLoadPane])
   if (desktopOnly) return h('div', { className: 'cs-host' }, h('p', { className: 'cs-empty' }, t('Terminals show in the Automagik desktop app.')))
   if (shouldLoadPane && pane) return render(pane)
-  if (failed) return h('div', { className: 'cs-host' }, h('p', { className: 'cs-empty' }, t('The Code side could not load here.')))
+  if (failed) return h('div', { className: 'cs-host' }, h('p', { className: 'cs-empty' }, t('The coding agents could not be shown. Close Automagik and open it again.')))
   return showLoading ? h('p', { className: 'bt-hint', role: 'status' }, t('Reading this computer’s team…')) : null
 }
 

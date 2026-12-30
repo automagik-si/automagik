@@ -2,11 +2,11 @@ import { nativeCss } from './native-css.js'
 import { reactSource } from './fixtures/react-source.mjs'
 // #1502: the sidebar toggle has one seat in each state. In a real browser, with the pinned DSH
 // SidebarRoot around the Bot team's sidebar (fixtures/rail-toggle-browser-app.js): the visible
-// toggle is centred under the tiles with the bar open and centred in the rail's card when folded,
+// toggle is at the card's bottom left with the bar open and centred in the rail's card when folded,
 // at one height, anchored at the card's bottom under every footer entry; it stays on its seat
 // through the fold and the unfold, with the keyboard too; the rail's Account is centred in the
-// card; the drawer, a Windows title bar and macOS keep their own controls; and the rail's "This
-// computer" mark, which opens nothing, has no hover state. RAIL_TOGGLE_SHOTS=<folder> saves
+// card; the drawer, a Windows title bar and macOS keep their own controls; and with one space no
+// rail is drawn. RAIL_TOGGLE_SHOTS=<folder> saves
 // screenshots of both states there.
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, readdirSync } from 'node:fs'
@@ -79,7 +79,7 @@ const look = page => page.evaluate(() => {
     }
     return true
   }
-  const toggles = [...document.querySelectorAll('.bt-foot-toggle, .lb-railcol .bt-side-collapse, [data-sidebar-toggle]')].filter(shown)
+  const toggles = [...document.querySelectorAll('.bt-foot-toggle, .lb-head .bt-side-collapse, [data-sidebar-toggle]')].filter(shown)
   const card = document.querySelector('[data-slot=sidebar]>[class*="_root"]')
   const [one] = toggles
   const center = one ? box(one) : null
@@ -92,7 +92,7 @@ const look = page => page.evaluate(() => {
   const rail = [...document.querySelectorAll('.lb-tile, .bt-rail .bt-round, .bt-rail .bt-row, [class*="_collapsed"] [class*="_newSession"]')].filter(shown).map(box)
   return {
     count: toggles.length,
-    kinds: toggles.map(node => (node.matches('[data-sidebar-toggle]') ? 'shell' : node.matches('.bt-foot-toggle') ? 'foot' : 'railcol')),
+    kinds: toggles.map(node => (node.matches('[data-sidebar-toggle]') ? 'shell' : node.matches('.bt-foot-toggle') ? 'foot' : 'head')),
     box: center, card: card ? box(card) : null,
     icon: icon ? box(icon) : null,
     hit: hit ? (one.contains(hit) ? 'toggle' : hit.tagName + '.' + hit.className) : null,
@@ -128,7 +128,7 @@ const near = (a, b, label) => {
 const middle = box => box.left + box.width / 2
 const close = (a, b, label) => assert.ok(Math.abs(a - b) <= 0.5, `${label}: ${a} vs ${b}`)
 const shot = async (page, name) => { if (SHOTS) await page.screenshot({ path: join(SHOTS, `${name}.png`) }) }
-test('the toggle is centred under the tiles when open and in the card on the rail, at one height, under every footer entry', { concurrency: SIZES.length }, async (t) => {
+test('the toggle keeps the card\'s bottom left when open and is centred in the card on the rail, at one height, clear of every footer entry', { concurrency: SIZES.length }, async (t) => {
   await Promise.all(SIZES.map(size => t.test(`${size.width}x${size.height}`, async (t) => {
     for (const [theme, dark] of [['deepseek', false], ['deepseek', true], ['clay', false]]) {
       const page = await fixture(t, { ...size, theme, dark })
@@ -147,10 +147,7 @@ test('the toggle is centred under the tiles when open and in the card on the rai
         assert.equal(rail.count, 1, `${label} rail: one toggle (${rail.kinds})`)
         assert.deepEqual([wide.kinds[0], rail.kinds[0]], ['foot', 'shell'], label)
         assert.equal(rail.collapsed, true)
-        // Open: centred in the rail column, under every tile, 10px inside the card.
-        assert.ok(wide.tiles.length > 0 && wide.column.length === 1, `${label} open: the rail column and its tiles are drawn`)
-        for (const tile of wide.tiles) close(middle(wide.box), middle(tile), `${label} open: the toggle's centre under a tile`)
-        close(middle(wide.box), middle(wide.column[0]), `${label} open: the toggle's centre in the rail column`)
+        // Open: at the card's bottom left, 10px inside it; one space draws no rail over it.
         close(wide.box.left - wide.card.left, 10, `${label} open: the toggle's offset in the card`)
         // Rail: the card sits 4px inside the 56px column on every side, and the toggle is centred in it.
         close(rail.card.left, 4, `${label} rail: the card's left`)
@@ -322,13 +319,13 @@ test('the last Bot of a long list still scrolls fully into view, on the rail and
 })
 
 test('the drawer, a Windows title bar and macOS keep their own controls', async (t) => {
-  // The phone drawer: the rail-foot button, where it stood, and no footer seat.
+  // The phone drawer: the button in the bar's head, and no footer seat.
   const drawer = await fixture(t, { width: 700, height: 800 })
   if (!drawer) return
   await drawer.evaluate(() => window.mount({ drawer: true }))
   await settle(drawer)
   const inDrawer = await look(drawer)
-  assert.ok(inDrawer.kinds.includes('railcol'), `drawer: ${inDrawer.kinds}`)
+  assert.ok(inDrawer.kinds.includes('head'), `drawer: ${inDrawer.kinds}`)
   assert.equal(inDrawer.kinds.includes('foot'), false)
   // Windows title bar and macOS: no footer seat; the shell's own switch is left alone.
   for (const html of [{ windows: true }, { darwin: true }]) {
@@ -350,33 +347,19 @@ test('the drawer, a Windows title bar and macOS keep their own controls', async 
   }
 })
 
-test('the "This computer" mark opens nothing and has no hover state; the "+" keeps its own', async (t) => {
+test('with one space the open bar draws no rail and no "+", and its last row stands beside the toggle', async (t) => {
   for (const dark of [false, true]) {
     const page = await fixture(t, { dark })
     if (!page) return
-    await page.evaluate(() => window.mount())
+    await page.evaluate(() => window.mount({ seated: true }))
     await settle(page)
-    const read = selector => page.evaluate((selector) => {
-      const tile = document.querySelector(selector)
-      const face = tile.querySelector('.lb-tile-face')
-      const s = getComputedStyle(tile)
-      const f = getComputedStyle(face)
-      return { background: f.backgroundColor, shadow: f.boxShadow, color: f.color, outline: `${s.outlineStyle} ${s.outlineWidth} ${s.outlineColor}`, cursor: s.cursor }
-    }, selector)
-    const mark = '.lb-rail .lb-tile[data-id=local]'
-    await page.mouse.move(700, 400)
-    const rest = await read(mark)
-    await page.hover(mark)
-    const hovered = await read(mark)
-    assert.deepEqual(hovered, rest, `${dark ? 'dark' : 'light'}: the mark is the same hovered`)
-    assert.notEqual(rest.cursor, 'pointer')
-    const add = '.lb-rail .lb-tile-add'
-    await page.mouse.move(700, 400)
-    const addRest = await read(add)
-    await page.hover(add)
-    const addHover = await read(add)
-    assert.notEqual(addHover.color, addRest.color, 'the "+" still answers the pointer')
-    assert.equal(addHover.cursor, 'pointer')
+    const at = await look(page)
+    assert.equal(at.column.length + at.tiles.length, 0, 'no rail')
+    assert.equal(at.accounts.length, 1)
+    const [row] = at.accounts
+    close(row.top + row.height / 2, at.box.top + at.box.height / 2, 'the last row and the toggle share a middle')
+    assert.ok(row.left >= at.box.right && row.left - at.box.right <= 8, 'the row starts beside the toggle')
+    close(at.card.right - row.right, 8, 'the row runs to the card\'s edge')
   }
 })
 

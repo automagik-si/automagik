@@ -48,19 +48,21 @@ const sidebar = wide => TeamSidebar({
 // Fragments drawn in place, so a row reads as the buttons it shows.
 const flat = nodes => [nodes].flat(Infinity).flatMap(node => (node?.type === react.Fragment ? flat(node.props.children) : [node])).filter(Boolean)
 const nameOf = node => node?.type?.name || node?.props?.['aria-label'] || node?.props?.className
+// The list's column: the only one while there is one space (left-bar.js draws no rail then).
+const listOf = side => flat(flat(side.props.children)[0].props.children).find(node => node.props.className === 'lb-list')
 // The wide head or the rail's buttons, in order.
 const rowOf = (wide) => {
   const tree = sidebar(wide)
   if (!wide) return [tree.props.children].flat()[0].props.children
   const side = tree.type(tree.props)
-  const list = flat(flat(side.props.children)[0].props.children)[1]
+  const list = listOf(side)
   return flat(flat(list.props.children)[0].props.children)
 }
 // The wide footer contains the existing tools (RFC 0022 Q9: the Work and Code switch left the bar).
 const footOf = (wide) => {
   const tree = sidebar(wide)
   const side = tree.type(tree.props)
-  const list = flat(flat(side.props.children)[0].props.children)[1]
+  const list = listOf(side)
   const foot = flat(list.props.children).find(node => node?.props?.className === 'lb-foot')
   return flat(foot.props.children)
 }
@@ -75,7 +77,7 @@ test('wide and narrow layouts keep the cloud, tools and sidebar controls, with n
   const Tool = () => null
   const off = sidebarTools.register({ id: 'power', Component: Tool })
   try {
-    assert.deepEqual(rowOf(true).map(nameOf), ['Search', 'New…'])
+    assert.deepEqual(rowOf(true).map(nameOf), ['lb-home', 'lb-search', 'New…', 'Collapse sidebar'])
     assert.deepEqual(footOf(true).map(nameOf), ['UpdateButton', 'SidebarTools'])
     assert.deepEqual(rowOf(false).map(nameOf), ['UpdateButton', 'SidebarTools', 'New…'])
     const { outlet, entries } = drawn(true)

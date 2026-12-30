@@ -12685,7 +12685,11 @@ var ZH2 = {
   "Open in Herdr": "在 Herdr 中打开",
   "Needs the scoped link": "需要限定范围的连接",
   "This Bot is on {machine}. It opens here once the link to that computer is scoped.": "此 Bot 在 {machine} 上。为该电脑设置限定范围的连接后，即可在此打开。",
-  "Team or Code": "团队或代码",
+  "My account": "我的账号",
+  "Sign out of Automagik ID": "退出 Automagik ID",
+  "What the list shows": "列表显示的内容",
+  "The Bots and groups you talk to": "与你对话的 Bot 和群组",
+  "The coding agents working on this computer": "在本机上工作的编程助手",
   "Code: open Herdr": "代码：打开 Herdr",
   "Opening Herdr…": "正在打开 Herdr…",
   "Herdr {version} is out": "Herdr {version} 已发布",
@@ -13206,7 +13210,6 @@ var HOST_ZH = {
   "Spaces": "空间",
   "This computer": "这台电脑",
   "Create or join a space": "创建或加入空间",
-  "Creating or joining a space comes with Automagik Cloud. Nothing is made from here yet.": "创建或加入空间将随 Automagik Cloud 推出。目前这里还不会创建任何内容。",
   "This Bot as": "查看此 Bot 的方式",
   "No terminal for this Bot yet": "此 Bot 暂无终端",
   "Watching · view only": "观看中 · 只读",
@@ -13244,10 +13247,10 @@ var HOST_ZH = {
   "The start’s result is unknown. The tree was read again.": "启动结果未知。已重新读取列表。",
   "This Bot’s project file can’t be checked from here. Start it with am start in a terminal.": "无法在这里检查此 Bot 的项目文件。请在终端用 am start 启动它。",
   "Starts in {folder}": "在 {folder} 中启动",
-  "The Code side could not read this computer’s team.": "代码端无法读取本机的团队。",
-  "No project has a Bot on this computer yet.": "本机还没有任何项目包含 Bot。",
+  "The coding agents on this computer could not be read.": "无法读取本机上的编程助手。",
+  "No coding agents on this computer yet.": "本机还没有编程助手。",
   "Reading this computer’s team…": "正在读取本机的团队…",
-  "The Code side could not load here.": "代码端无法在此加载。",
+  "The coding agents could not be shown. Close Automagik and open it again.": "无法显示编程助手。请关闭 Automagik 后重新打开。",
   "Terminals show in the Automagik desktop app.": "终端会显示在 Automagik 桌面应用中。",
   "View only · click to type": "只读 · 点击输入",
   "Typing · Esc to stop": "输入中 · 按 Esc 停止",
@@ -15613,7 +15616,7 @@ html:not([data-windows-titlebar]) [class*="_footArea"],:not([class*="_collapsed"
 [class*="_footArea"]>[class*="_footerActions"],[class*="_footArea"]>[class*="_footerActions"]>div{display:contents!important}
 [class*="_footArea"]>[class*="_footerActions"]>div>*{grid-column:1/-1}
 [class*="_footArea"]>[class*="_settingsArea"]{grid-column:1;order:1;width:auto!important}
-[class*="_footArea"] button[aria-label="Settings"]{width:auto!important;padding:0!important;background:none!important;border-radius:50%!important;height:auto!important}
+[class*="_footArea"] button[aria-label="Settings"]:not(.bt-account){width:auto!important;padding:0!important;background:none!important;border-radius:50%!important;height:auto!important}
 [class*="_widthHandle"]{display:none!important}
 
 .bt-voice-pane{flex-direction:column;align-items:center;justify-content:center;animation:bt-fade .2s ease-out}
@@ -15748,7 +15751,7 @@ button:hover .bt-you{background:color-mix(in srgb,var(--bt-ink) 9%,var(--bt-side
 .bt-palette-empty-label{font-size:14px;font-weight:500;color:var(--bt-ink-2)}
 .bt-palette-empty-hint{font-size:13px;line-height:16px;color:var(--bt-ink-3)}
 @media (prefers-reduced-motion:reduce){.bt-palette{animation:bt-fade .1s ease-out}}
-.bt-account-menu{width:224px;min-width:0;max-width:calc(100vw - 16px);max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow-y:auto}
+.bt-account-menu{width:max-content;min-width:224px;max-width:min(300px,calc(100vw - 16px));max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);overflow-y:auto}
 .bt-context-menu{width:max-content;min-width:min(200px,calc(100vw - 16px));max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);overflow-y:auto}
 .bt-plus-menu{width:max-content;min-width:min(360px,calc(100vw - 24px));max-width:calc(100vw - 24px)}
 .bt-account{flex:none;width:36px;height:36px;border:0;padding:0;background:none;border-radius:50%;cursor:pointer;display:inline-flex}
@@ -17568,8 +17571,8 @@ function CodeTree({ current, onSelect, sidebar = false, herdr, newControl = null
     herdr?.notices,
     sidebar && tree?.machine ? (0, import_react3.createElement)("div", { className: "cs-machine-line" }, (0, import_react3.createElement)(TreeFold, { label: machine, open: machineOpen, onClick: () => toggle(null) }), newControl) : null,
     sidebar ? newStatus : null,
-    error || sidebar && tree?.reason === "no-core" ? (0, import_react3.createElement)("p", { className: "cs-empty" }, t("The Code side could not read this computer’s team.")) : null,
-    !error && projects.length === 0 && !loading && (!sidebar || tree?.reason !== "no-core") ? (0, import_react3.createElement)("p", { className: "cs-empty" }, t("No project has a Bot on this computer yet.")) : null,
+    error || sidebar && tree?.reason === "no-core" ? (0, import_react3.createElement)("p", { className: "cs-empty" }, t("The coding agents on this computer could not be read.")) : null,
+    !error && projects.length === 0 && !loading && (!sidebar || tree?.reason !== "no-core") ? (0, import_react3.createElement)("p", { className: "cs-empty" }, t("No coding agents on this computer yet.")) : null,
     loading && !tree ? (0, import_react3.createElement)("p", { className: "cs-empty" }, t("Reading this computer’s team…")) : null,
     treeRows
   );

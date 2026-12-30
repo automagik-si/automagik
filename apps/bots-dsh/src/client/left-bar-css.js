@@ -246,9 +246,21 @@ html:not([data-windows-titlebar]):not([data-platform=darwin]) [class*="_frame"]:
 [class*="_frame"]:not([data-sidebar-drawer]) [class*="_root"]:has(.bt-foot-toggle) .lb-railcol .bt-side-collapse{display:none}
 /* The drawer retains its rail control and its existing placement. */
 [class*="_frame"][data-sidebar-drawer] .bt-foot-toggle{display:none}
-.lb-head{flex:none;display:flex;align-items:center;gap:4px;height:52px;padding:0 8px 0 14px;box-sizing:border-box}
+.lb-head{flex:none;display:flex;align-items:center;gap:4px;height:52px;padding:0 8px 0 12px;box-sizing:border-box}
 .lb-brand{flex:1;min-width:0;display:flex;align-items:center;overflow:hidden}
 .lb-brand .omni-wordmark{display:block;flex:none;max-width:100%;height:auto}
+.lb-home{flex:none;display:flex;margin-right:4px}
+.lb-search{flex:1;display:flex;align-items:center;gap:8px;min-width:0;height:32px;padding:0 10px;box-sizing:border-box;border:0;border-radius:10px;background:var(--bt-hover);color:var(--lb-muted);font:400 13px/18px var(--bt-font);text-align:left;cursor:pointer}
+.lb-search svg{flex:none;width:16px;height:16px}
+.lb-search-word{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lb-search:hover{background:var(--bt-active);color:var(--bt-ink)}
+.lb-search:focus-visible{outline:3px solid var(--st-ring,var(--bt-accent));outline-offset:1px}
+/* The bar's Chats / Coding agents switch: two equal halves, in from the edges like the rows. */
+.lb-side{flex:none;display:flex;padding:0 8px 8px}
+.lb-side .lb-face{flex:1;min-width:0}
+.lb-side .lb-face-part{flex:1 1 0;min-width:0;justify-content:center;padding:0 8px}
+/* The list's own hints, before the terminal chunk's styles are loaded too. */
+.lb-list .cs-empty{margin:0;padding:14px 16px;color:var(--lb-muted);font:400 13px/1.45 var(--bt-font)}
 .lb-head .bt-round{flex:none;width:30px;height:30px;background:none;box-shadow:none;color:var(--bt-ink)}
 .lb-head .bt-round:hover{background:var(--bt-hover)}
 html[data-automagik-desktop] .lb-brand{visibility:hidden}
@@ -260,14 +272,36 @@ html[data-automagik-desktop=darwin] .lb-head :is(a,button,input,[role=button],[a
 .lb-foot:empty{display:none}
 .lb-agent .bt-agent-sub-in{margin-left:calc(8px + var(--lb-art) + var(--lb-art-gap) - 8px)}
 .lb-host .bt-threads{margin-left:calc(8px + var(--lb-art) / 2)}
-/* The account menu in the footer, under the list: the person's face and the word Account. */
-.bt-account-name{display:none}
-[class*="_root"]:has(.lb-host) .bt-account{width:auto;height:36px;align-items:center;gap:10px;padding:0 12px 0 0;border-radius:18px;color:var(--bt-ink);font:var(--bt-weight-label,500) 14px/1 var(--bt-head-font,var(--bt-font))}
-[class*="_root"]:has(.lb-host) .bt-account-name{display:inline}
-[class*="_root"]:has(.lb-host) .bt-account:hover{background:var(--bt-hover)}
+/* The foot: rows of one width, one height and one left edge. The last one is the person (or the
+   word Settings), and its menu holds both the settings and the account. */
+.bt-account-name,.bt-account-more{display:none}
+.bt-account .bt-desk-account-avatar{width:36px;height:36px;font:600 13px/1 var(--bt-font)}
+[class*="_root"]:has(.lb-host)>[class*="_footArea"] :is(.bt-connect-wrap,.bt-desk-account){display:flex;flex-direction:column;grid-column:1/-1;width:100%;min-width:0}
+[class*="_root"]:has(.lb-host)>[class*="_footArea"]>[class*="_settingsArea"]:has(.bt-account){grid-column:1/-1;width:100%;min-width:0}
+[class*="_root"]:has(.lb-host)>[class*="_footArea"]>[class*="_settingsArea"] :has(.bt-account){width:100%;min-width:0}
+[class*="_root"]:has(.lb-host)>[class*="_footArea"]>[class*="_settingsArea"] [class*="_triggerRow"]:has(.bt-account){margin:0}
+[class*="_root"]:has(.lb-host)>[class*="_footArea"] .bt-foot-account{display:block;grid-column:1/-1;order:9;min-width:0}
+html body [class*="_root"]:has(.lb-host)>[class*="_footArea"] :is(.bt-connect-foot,.bt-account){display:flex;align-items:center;gap:10px;width:100%;min-width:0;height:auto;min-height:40px;margin:0;padding:4px 8px;box-sizing:border-box;border:0;border-radius:var(--lb-row-r);background:none;box-shadow:none;color:var(--bt-ink);font:var(--bt-weight-label,500) 14px/18px var(--bt-head-font,var(--bt-font));text-align:left}
+html body [class*="_root"]:has(.lb-host)>[class*="_footArea"] :is(.bt-connect-foot:hover,.bt-account:hover,.bt-account[aria-expanded=true]){background:var(--bt-hover)}
+html body [class*="_root"]:has(.lb-host) .bt-account .bt-you{flex:none;width:24px;height:24px;background:none;box-shadow:none;color:var(--bt-ink)}
+[class*="_root"]:has(.lb-host) .bt-account .bt-you svg{width:18px;height:18px}
+[class*="_root"]:has(.lb-host) .bt-account .bt-desk-account-avatar{width:24px;height:24px;font-size:10px}
+[class*="_root"]:has(.lb-host) .bt-account-name{display:flex;flex:1;flex-direction:column;min-width:0}
+[class*="_root"]:has(.lb-host) .bt-account-more{display:flex;flex:none;color:var(--lb-muted);transform:rotate(180deg)}
+.bt-account-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bt-account-detail{color:var(--lb-muted,var(--bt-ink-2));font:400 12px/15px var(--bt-font)}
+.bt-account-who{display:flex;flex-direction:column;min-width:0;margin:0 0 4px;padding:6px 8px 8px;border-bottom:1px solid var(--bt-line);color:var(--bt-ink);font-size:13px;line-height:18px}
+/* One space: no rail, so the list starts at the card's edge. */
+html body [class*="_sidebarCol"]>[data-slot=sidebar]>[class*="_root"]:has(.lb-alone)::before{display:none}
+[class*="_root"]:has(.lb-alone)>[class*="_footArea"]{margin-left:0;padding-left:8px!important;padding-right:8px!important}
+/* The fold button keeps its seat at the card's bottom left, the height it has on the folded bar
+   (sidebar.js), under the icons of the rows above it; the last row stands beside it. */
+html:not([data-windows-titlebar]):not([data-platform=darwin]) [class*="_frame"]:not([data-sidebar-drawer]) [class*="_root"]:has(.lb-alone)>[class*="_footArea"]{padding-bottom:8px!important}
+html:not([data-windows-titlebar]):not([data-platform=darwin]) [class*="_frame"]:not([data-sidebar-drawer]) [class*="_root"]:has(.lb-alone):has(.bt-foot-toggle)>[class*="_footArea"] :is([class*="_settingsArea"]:has(.bt-account),.bt-foot-account){width:auto;margin-left:40px}
+[class*="_frame"]:not([data-sidebar-drawer]) [class*="_root"]:has(.lb-host):has(.bt-foot-toggle) .lb-head .bt-side-collapse{display:none}
+html[data-automagik-desktop=darwin]:not([data-automagik-fullscreen]) .lb-alone .lb-head{padding-left:82px}
+html[data-automagik-desktop=darwin] .lb-home{display:none}
 .bt-you .bt-person{display:block}
-.lb-tile-add[aria-expanded=true] .lb-tile-face{background:var(--bt-hover);color:var(--bt-ink)}
-.lb-note{position:fixed;z-index:200;width:max-content;max-width:min(260px,calc(100vw - 24px));padding:10px 12px;box-sizing:border-box;border-radius:12px;background:var(--st-paper,var(--bt-main));border:.5px solid var(--bt-line-2);box-shadow:0 10px 20px -3px rgba(0,0,0,.12),0 4px 6px -4px rgba(0,0,0,.1);color:var(--bt-ink);font:400 13px/1.45 var(--bt-font)}
 /* A phone's view header carries the bar's Chat / Terminal switch beside one More disclosure:
    the Bot's plugin buttons, Live, the right sidebar and Details fold into it, so nothing
    pushes the switch off the left edge. The panel is a quiet card under the button. */

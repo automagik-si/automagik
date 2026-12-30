@@ -32,7 +32,7 @@ const Plus = () => h('svg', { width: 18, height: 18, viewBox: '0 0 20 20', fill:
 
 /**
  * The rail. `onOpen(project)` hears a press on a tile, `onAdd(event)` one on the "+";
- * `addLabel` names the "+" where the default word does not say what it does.
+ * with no `onAdd` there is no "+". `addLabel` names the "+" where the default word does not say what it does.
  */
 export function ProjectRail({ projects = [], currentId, onOpen, onAdd, label, addLabel, addExpanded }) {
   return h('nav', { className: 'lb-rail', 'aria-label': label ?? word('projects') },
@@ -46,5 +46,5 @@ export function ProjectRail({ projects = [], currentId, onOpen, onAdd, label, ad
         onClick: onOpen ? () => onOpen(project) : undefined,
       }, h('span', { className: 'lb-tile-face' }, icon(project)), badge ? h('span', { className: 'lb-pip' }, h(StatusMark, { status: badge, named: false })) : null)
     }),
-    h('button', { type: 'button', className: 'lb-tile lb-tile-add', 'aria-label': addLabel ?? word('add'), title: addLabel ?? word('add'), 'aria-expanded': addExpanded, onClick: onAdd }, h('span', { className: 'lb-tile-face' }, h(Plus))))
+    onAdd === undefined ? null : h('button', { type: 'button', className: 'lb-tile lb-tile-add', 'aria-label': addLabel ?? word('add'), title: addLabel ?? word('add'), 'aria-expanded': addExpanded, onClick: onAdd }, h('span', { className: 'lb-tile-face' }, h(Plus))))
 }
