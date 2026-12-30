@@ -76,13 +76,13 @@ after you quit and reopen it. **Uninstall** in the same menu removes it again.
 
 ## Updates
 
-Automagik updates itself. It checks when it starts and every 15 minutes, even when no update is available, and downloads a new version in the background. Plugin updates are also checked every 15 minutes. When it's ready, the top of the window says **Automagik X is ready** with **Restart now** and **Later**. After Later, a small **Restart to update** button stays there, and quitting Automagik installs the update too.
+Automagik updates itself. It checks when it starts and every 15 minutes, even when no update is available, and downloads a new version in the background. Plugin updates are also checked every 15 minutes. When it's ready, the top of the window says **Automagik X is ready** with **Restart now** and **Later**. After Later, a small **Restart to update** button stays there, and quitting Automagik installs the update too (not with the .deb, see below).
 
 On Linux, **Restart to update** reopens Automagik with its launch options (such as a launcher's `--remote-debugging-port`), skips any link it was opened with, and uses the saved preload choice without replaying `--preload`. Electron relaunches Automagik after the old copy exits, so the new copy can bind the debug port without inheriting the old copy's sockets.
 
 To check yourself, use **Automagik → Check for Updates…** on macOS, or right-click the top bar on Linux.
 
-The .deb version on Linux downloads the new version in the background too. **Restart to update** asks for your password once, installs the package and reopens Automagik; quitting installs nothing. If you cancel the password or the install fails, Automagik stays open and the notice opens the release page instead.
+The .deb version on Linux downloads the new version in the background too. **Restart to update** asks for your password once, installs the package and reopens Automagik; quitting installs nothing. If you cancel the password or the install fails, Automagik stays open and the notice opens the release page instead (with `OMNI_DESKTOP_UPDATE_FEED`, a feed of your own, there is no page to open).
 
 A build follows its own channel: a stable release only moves to newer stable releases. `OMNI_DESKTOP_UPDATE_CHANNEL=prerelease` follows prereleases too, and `OMNI_DESKTOP_UPDATES=off` turns updates off. Each check is written to `logs/update.log` in the app's data folder.
 

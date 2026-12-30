@@ -44,7 +44,7 @@ async function run(deps) {
     let code
     if (deps.appReady()) return await install()
     if (!['auto', 'deb'].includes(deps.appMode())) code = 'app-manual'
-    else if (['found', 'ready', 'busy'].includes(answer?.result)) {
+    else if (['found', 'ready'].includes(answer?.result)) {
       say('downloading')
       let ready = false
       try {

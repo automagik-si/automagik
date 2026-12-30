@@ -389,7 +389,7 @@ export async function fetchReleases(fetchImpl = fetch, enough = () => false) {
  * It also drops a pending download that is not newer than `current` (see cleanStaleCache): an
  * installed version must never show "Restart to update".
  * `check()` also serves the menu's Check for Updates, and answers what it found:
- * `{ result: 'latest' | 'found' | 'ready' | 'error' | 'busy', version?, retrying? }`.
+ * `{ result: 'latest' | 'found' | 'ready' | 'error', version?, retrying? }`.
  */
 export function startUpdates({
   updater, current, platform, env, log, onState, mode = 'auto', releases = fetchReleases,
@@ -400,6 +400,7 @@ export function startUpdates({
   let lastCheck = null
   let latestVersion = null
   let busy = false
+  let checking = null
   let pending = null
   let ready = null
   let retry = null
@@ -553,9 +554,15 @@ export function startUpdates({
     return soon
   }
 
-  async function check() {
+  // A look that comes while another runs gets that one's answer.
+  function check() {
+    checking ??= look().finally(() => { checking = null })
+    return checking
+  }
+
+  async function look() {
     const answer = await checkOnce()
-    if (answer.result !== 'busy') lastCheck = answer.result
+    lastCheck = answer.result
     if (answer.version) latestVersion = answer.version
     return answer
   }
@@ -565,7 +572,6 @@ export function startUpdates({
       if (newer(ready)) return { result: 'ready', version: ready }
       discardStale(ready)
     }
-    if (busy) return { result: 'busy' }
     clearRetrying()
     clearFailed()
     busy = true
@@ -603,8 +609,12 @@ export function startUpdates({
       // GitHub's download host answers a request for several ranges at once with 501, which
       // costs the whole app instead of the blocks that changed: ask for them one range at a time.
       updater.setFeedURL({ provider: 'generic', url: update.url, useMultipleRangeRequest: false })
-      await updater.checkForUpdates()
+      const answer = await updater.checkForUpdates()
+      // A download that fails is told by the updater's error event; its promise says it once more.
+      answer?.downloadPromise?.catch(() => {})
       quickRetries = 0
+      // The feed itself may name nothing newer: then nothing downloads, and nobody waits for it.
+      if (answer?.isUpdateAvailable === false) return { result: 'latest' }
       return { result: 'found', version: update.version }
     } catch (error) {
       log.warn(`update check: ${error?.message ?? error}`)

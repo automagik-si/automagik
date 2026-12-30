@@ -95,9 +95,12 @@ function debUpdater(dir, feed) {
   const check = updater.checkForUpdates.bind(updater)
   updater.checkForUpdates = async () => {
     const result = await check()
-    updater.settled = Promise.resolve(result?.downloadPromise).then(() => 'downloaded', error => error.code)
+    download = result?.downloadPromise
     return result
   }
+  // Taken up only when a test asks: a failed download the app itself leaves unhandled fails the test.
+  let download
+  Object.defineProperty(updater, 'settled', { get: () => Promise.resolve(download).then(() => 'downloaded', error => error.code) })
   // Its own install would ask through gksudo first, then ask again for apt-get.
   updater.spawnSyncLog = cmd => assert.fail(`electron-updater's own install ran ${cmd}`)
   return { updater, app }
@@ -251,7 +254,15 @@ test('without an installed package, install() neither closes nor reopens the app
 
 test('a deb that is not the one latest-linux.yml names is refused: nothing installs and the version stays', async (t) => {
   const h = await start(t, { served: () => Buffer.from('another package') })
+  const unhandled = []
+  const hear = error => unhandled.push(error)
+  process.on('unhandledRejection', hear)
+  t.after(() => process.off('unhandledRejection', hear))
   assert.deepEqual(await h.updates.check(), { result: 'found', version: NEXT })
+  // The download is asked for its end only after the app had to deal with it.
+  for (let i = 0; i < 500 && h.states.at(-1)?.state !== 'failed'; i++) await new Promise(resolve => setTimeout(resolve, 10))
+  await new Promise(resolve => setTimeout(resolve, 10))
+  assert.deepEqual(unhandled, [])
   assert.equal(await h.updater.settled, 'ERR_CHECKSUM_MISMATCH')
   assert.equal(h.updates.ready, null)
   assert.deepEqual(h.states.at(-1), { version: NEXT, state: 'failed', failure: 'verify' })
@@ -318,6 +329,26 @@ test('with a feed of its own, only the release that did not install waits: the n
   assert.equal(h.updates.ready, LATER)
   assert.equal(h.updates.mode, 'deb')
   assert.equal(h.prompts.length, 1)
+})
+
+test('a feed that names nothing newer says so: Force update waits for no download', async (t) => {
+  for (const joined of [false, true]) {
+    const h = await start(t, { latest: () => CURRENT })
+    const calls = []
+    const first = joined ? h.updates.check() : null
+    const answer = await forceUpdate({
+      check: () => h.updates.check(), appReady: () => h.updates.ready !== null, appMode: () => h.updates.mode,
+      waitAppReady: () => assert.fail('nothing downloads'), installApp: () => assert.fail('nothing to install'),
+      lookLanes: async () => {}, laneStaged: () => false, applyLane: async () => 'good',
+      restartDsh: async () => { calls.push('restart') }, publish() {},
+    })
+    assert.deepEqual([answer, calls], [{ phase: 'done', code: 'up-to-date' }, ['restart']])
+    if (joined) assert.deepEqual(await first, { result: 'latest' })
+    assert.equal(h.feed.requests.length, 1, 'one look at the feed, joined or not')
+    assert.equal(h.updates.appUpdate.latest, true)
+    assert.deepEqual(await h.updates.check(), { result: 'latest' }, 'a later look is a new one')
+    assert.equal(h.feed.requests.length, 2)
+  }
 })
 
 // The root step, run for real as this user: PATH holds only the fakes and the tools it needs.
