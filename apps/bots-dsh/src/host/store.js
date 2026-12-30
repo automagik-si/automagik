@@ -1602,6 +1602,8 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     required = false, durable = false, fenceUnconfirmed = false, admitted, epoch: copyEpoch, copyActivationEpoch,
     beforeCommit, afterPublish, afterWrite, requested = [], backup, positionsPreimage = false, beforePositionsBackup,
   } = {}) => {
+    // Only what was queued before the stop still lands: dispose does not wait for a later write.
+    if (stopped) return Promise.reject(Object.assign(new Error('The Bot team cannot be saved after this host stopped.'), { code: 'ELOCKLOST' }))
     const run = writing.then(async () => {
       // An adopt ahead of this save may have made the team read-only.
       if (missingTeamHeld()) {

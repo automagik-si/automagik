@@ -1696,6 +1696,30 @@ test('dispose does not let a queued activation change the format of the team fil
   assert.equal(Object.values(saved).some(value => Array.isArray(value) && value.includes(activationIds.registry)), false)
 })
 
+test('a notice dismissed once the host has stopped is not saved, though another write still holds the lock', async (t) => {
+  const { rt, home, statePath, dispose } = runtime(t, rosterBytes(2).toString(), installProtected)
+  await rt.load()
+  await rt.commitStateActivation([activationIds.registry], addRegistry, {
+    afterWrite: data => { rt.botOf('a').roles = data.bots.a.roles },
+  })
+  const notice = { id: 'w1-chief-authority-v1' }
+  rt.state.migrationNotices = [notice]
+  const before = fs.readFileSync(statePath, 'utf8')
+  const other = Promise.withResolvers()
+  rt.holdLockUntil(() => other.promise)
+  const disposing = dispose()
+  try {
+    await assert.rejects(rt.dismissMigrationNotice(notice.id), { code: 'ELOCKLOST' })
+    assert.equal(fs.existsSync(join(home, 'state.lock')), true)
+    assert.equal(fs.readFileSync(statePath, 'utf8'), before)
+    assert.deepEqual(rt.state.migrationNotices, [notice])
+  } finally {
+    other.resolve()
+    await disposing
+  }
+  assert.equal(fs.existsSync(join(home, 'state.lock')), false)
+})
+
 for (const copy of [false, true]) {
   test(`an outside edit under the held lock survives a ${copy ? 'permission-copy' : 'normal'} save`, async (t) => {
     const { rt, home, statePath } = runtime(t)
