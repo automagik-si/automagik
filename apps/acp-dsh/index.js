@@ -1756,11 +1756,13 @@ export function apply(ctx, config = {}, {
                     if (!current()) return
                     attempt.onboarding = 'failed'
                     warn(ctx, `agy's own sign-in page did not start Google's sign-in (${error?.word ?? 'failed'})`)
-                    noBrowser("agy's own sign-in page did not answer")
+                    // A link agy printed is good without its page.
+                    if (attempt.url === undefined) noBrowser("agy's own sign-in page did not answer")
                   })
-                } else if (handed.length > 0 && Date.now() - (attempt.unknownAt ??= Date.now()) >= nativeSignInUnknownMs) {
-                  // agy handed over something this version does not know (a newer agy) and nothing
-                  // it knows since: the person is told now, on every platform.
+                } else if (attempt.url === undefined && handed.length > 0
+                  && Date.now() - (attempt.unknownAt ??= Date.now()) >= nativeSignInUnknownMs) {
+                  // agy handed over something this version does not know (a newer agy), printed no
+                  // link and gave nothing it knows since: the person is told now, on every platform.
                   noBrowser('agy handed an address this version does not know', UNKNOWN_LINK_CAUSE)
                 }
               }

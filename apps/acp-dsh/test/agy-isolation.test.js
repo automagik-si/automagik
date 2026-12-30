@@ -1345,6 +1345,28 @@ test('I30: an address this version does not know ends the attempt soon, and is n
   assert.doesNotMatch(JSON.stringify([row, w.logs, w.events]), /welcome\?step/)
 })
 
+test('I31: a link agy printed stays, whatever else it handed over, and the sign-in completes', unixOnly, async (t) => {
+  plant(t)
+  for (const [what, agentEnv, seen] of [
+    ['an address this version does not know', { FAKE_ACP_AUTH_ONBOARDING_PATH: 'welcome?step=google' }, 'opener'],
+    ['its own page, which does not answer', { FAKE_ACP_AUTH_ONBOARDING_BROKEN: '1' }, 'onboarding-broken'],
+  ]) {
+    const w = world(t, { agentEnv: { FAKE_ACP_AUTH_LISTEN: '1', FAKE_ACP_AUTH_ONBOARDING: '1', FAKE_ACP_AUTH_ONBOARDING_PRINT: '1', ...agentEnv },
+      deps: { nativeSignInLinkMs: 600_000, nativeSignInUnknownMs: 100 } })
+    await w.service.refresh()
+    await w.service.signInNative(ID)
+    const row = await linked(w)
+    await until(() => w.traces().some(entry => entry.event === seen), what)
+    // Several polls (200 ms) past the 100 ms an unknown address is given.
+    await sleep(1000)
+    const now = await w.row()
+    assert.equal(now.signInUrl, row.signInUrl, `${what}: ${w.logs.join('\n')}`)
+    assert.equal(now.signInError, undefined, what)
+    await w.service.signInCallback(ID, row.signInAttempt, pasteFor(row))
+    assert.equal((await w.signedIn()).signedIn, true, what)
+  }
+})
+
 test('I28: only agy\'s exact local page is pressed; any other link handed over is neither pressed nor shown', () => {
   for (const ok of ['http://127.0.0.1:40997/onboarding?login=true&acpOnboarding=1', 'http://127.0.0.1:1024/onboarding?login=true&acpOnboarding=1',
     'http://127.0.0.1:65535/onboarding?login=true&acpOnboarding=1',
