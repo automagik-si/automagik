@@ -130,8 +130,13 @@ managed RFC 8707 resource is the LLM gateway, `https://llm.automagik.si`
 seconds carrying the identity scopes, and, when a passkey session authorized the
 code or approved the device code and still exists, `amr: ["webauthn"]` and the
 `https://id.automagik.si/sign_in_method` claim, which a refresh never repeats. A
-refresh never adds a resource its grant did not carry. Only Alex CLI and Omni
-install may request the LLM gateway.
+refresh never adds a resource its grant did not carry. The LLM gateway is available to Alex CLI, Omni
+install and the dedicated protected Alex client (`automagik-desktop-alex`).
+Ordinary Desktop sign-in (`automagik-desktop`) cannot request this resource.
+The protected client uses browser PKCE, explicit consent and independent
+refresh grants. Only this client requests `llm:inference` and `llm:usage:read`.
+It does not accept device codes. An ID grant alone does
+not provision an inference key, change a VM or authorize an account budget.
 
 Alex CLI is also the sole client registered for the Omni Connect scopes
 (`omni:connect`, `omni:instances:read`, `omni:messages:send`,
@@ -315,7 +320,7 @@ refresh token at `/oauth2/revoke` ends it; another client's revocation request h
 no effect. Each refresh starts a fresh 30-day lifetime for the new token.
 
 The reviewed seed's `refreshRevocationPolicy` flag selects `strict-per-grant`
-for Omni install (`omni-device`), Brain Studio (`brain`), the foreground CLI
+for protected Alex (`automagik-desktop-alex`), Omni install (`omni-device`), Brain Studio (`brain`), the foreground CLI
 (`brain-cli`) and Brain device login (`brain-device`). Omitting the flag selects
 RFC 0032. Strict refresh replay and revocation invalidate one grant. Brain's two RFC 8707 local-device
 resources issue 300-second access tokens. The CLI stays disabled until the

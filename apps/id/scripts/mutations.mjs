@@ -668,8 +668,8 @@ const mutations = [
   {
     name: 'link the LLM gateway to every native client',
     test: 'per-client resources: Alex gets no Brain resource',
-    edits: [['src/oauth-resources.ts', "clientIds: ['alex-cli', 'omni-device'],",
-      "clientIds: ['alex-cli', 'omni-device', 'automagik-desktop', 'brain-cli'],"]],
+    edits: [['src/oauth-resources.ts', "clientIds: ['alex-cli', 'automagik-desktop-alex', 'omni-device'],",
+      "clientIds: ['alex-cli', 'automagik-desktop-alex', 'omni-device', 'automagik-desktop', 'brain-cli'],"]],
   },
   {
     name: 'link Omni device to Workit',
