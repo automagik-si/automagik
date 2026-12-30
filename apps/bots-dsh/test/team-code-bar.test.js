@@ -150,8 +150,9 @@ test('seat-chat-list needs the dispatcher proof before reading the registry, pro
   f.attach()
   assert.equal((await call('seat-chat-list')).value.seats[0].id, ONE)
   assert.equal(homeReads(), 1, 'one registry read for the whole answer')
+  assert.equal((await entry.fn({}, undefined, aWindowProof())).coding, true)
   assert.equal((await entry.fn({}, undefined, aWindowProof())).seats.length, 2)
-  assert.equal(homeReads(), 2)
+  assert.equal(homeReads(), 3)
   assert.deepEqual(rowsAt(f.env.FAKE_HC_LOG), [], 'a valid list also leaves the chat engine alone')
 })
 const openSyncOriginal = fs.openSync
@@ -209,10 +210,13 @@ test('remote-only and offline registries list without connecting or making the c
   f.useEnv()
   const listed = (await host(t, f).call('seat-chat-list')).value
   assert.deepEqual(listed.front, front)
+  assert.equal(listed.coding, true)
   assert.deepEqual(listed.seats.map(({ key, status, terminal, front }) => [key, status, terminal, front]),
     [[ONE, 'off', null, false], [TWO + '@box', 'off', null, true]])
   assert.deepEqual(rowsAt(f.env.FAKE_HC_LOG), [])
   assert.deepEqual(rowsAt(f.env.FAKE_CORE_LOG), [])
+  f.registry([remote], { shown, front })
+  assert.equal((await host(t, f).call('seat-chat-list')).value.coding, false, 'a Bot on another machine is no coding agent of this one')
 })
 
 test('Team and Code map structured statuses and omit finished, unpicked, duplicate-seat and label-only workers', async (t) => {

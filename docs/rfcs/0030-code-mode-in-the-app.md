@@ -11,6 +11,10 @@
 
 ## Summary
 
+*Words on the screen, 2026-12-29.* The left bar's switch reads **Chats** and **Coding agents**
+(this document calls them Team and Code). The bar shows the switch only on a computer whose Bot
+registry has local Bots or projects, because the Code list is empty anywhere else.
+
 Automagik's Code side stops being a second application. Today Code is herdr-app, a separate
 window that RFC 0013 brings forward from a Work / Code switch, dressed by the Automagik Herdr
 pack's mods. After this RFC, the Automagik app draws Code itself: in Code mode its left menu lists

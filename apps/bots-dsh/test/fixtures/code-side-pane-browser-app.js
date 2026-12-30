@@ -176,7 +176,7 @@ window.mountBarFixture = ({ tree, seats = [], front = null, denied = false, brid
     if (endpoint === 'seat-chat-list') {
       if (window.__listFailure === 'transport') throw new Error('offline')
       if (denied || window.__listFailure === 'refusal') return Response.json({ ok: false, error: { code: 'bot/refused', message: 'desktop-only' } })
-      value = { seats: window.__listedSeats, front }
+      value = { seats: window.__listedSeats, front, coding: true }
     } else if (endpoint === 'seat-chat-close') {
       value = { closed: true }
     } else if (endpoint === 'seat-chat-read' && window.__readRefusal !== null) {

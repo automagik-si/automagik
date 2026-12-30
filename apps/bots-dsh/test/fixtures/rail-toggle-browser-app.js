@@ -142,6 +142,7 @@ window.mountCodeDrawer = ({ multi = false } = {}) => {
   const layout = { panelInfo, selectPanel: activePanelId => panelInfo.set({ activePanelId }) }
   const code = codePanelNavigation(layout)
   actions.openCodePane = code.open
+  actions.seatList = async () => ({ seats: [], front: null, coding: true })
   actions.closeCodePane = code.close
   window.__dshChunk = async () => ({ CodeTree, CodeTerminal })
   codeStore.reset()

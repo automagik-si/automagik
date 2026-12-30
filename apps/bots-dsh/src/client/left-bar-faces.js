@@ -5,10 +5,9 @@ import { word } from './left-bar-status.js'
 // -------------------------------------------------------------------------
 // The view's own switch, beside the new left bar (direction C; the owner's answer of
 // 2026-11-13: "Yes, Chat / Terminal"). It switches the two faces of the open Bot: its chat, and
-// the terminal it runs in. It says Terminal, so the word Code is on the screen once, as the
-// bar's other side.
+// the terminal it runs in.
 //
-// The seat panel keeps this switch separate from the bar's Team / Code switch.
+// The seat panel keeps this switch separate from the bar's Chats / Coding agents switch.
 
 export const FACES = Object.freeze(['chat', 'terminal'])
 export const faceOr = face => (FACES.includes(face) ? face : 'chat')
@@ -39,11 +38,11 @@ export function FaceSwitch({ face, onFace, label, unavailable = {} }) {
 
 export function TwoPartSwitch({ current, onSelect, label, parts, unavailable = {} }) {
   return h('div', { className: 'lb-face', role: 'group', 'aria-label': label },
-    ...parts.map(({ name, content }) => {
+    ...parts.map(({ name, content, title }) => {
       const why = name === current ? undefined : unavailable[name]
       return h('button', {
         key: name, type: 'button', className: 'lb-face-part', 'data-face': name, 'aria-pressed': name === current,
-        'aria-disabled': why ? 'true' : undefined, title: why, 'aria-description': why,
+        'aria-disabled': why ? 'true' : undefined, title: why ?? title, 'aria-description': why,
         onClick: onSelect && name !== current && !why ? () => onSelect(name) : undefined,
       }, ...content)
     }))

@@ -523,8 +523,8 @@ export function CodeTree({ current, onSelect, sidebar = false, herdr, newControl
     herdr?.notices,
     sidebar && tree?.machine ? h('div', { className: 'cs-machine-line' }, h(TreeFold, { label: machine, open: machineOpen, onClick: () => toggle(null) }), newControl) : null,
     sidebar ? newStatus : null,
-    error || (sidebar && tree?.reason === 'no-core') ? h('p', { className: 'cs-empty' }, t('The Code side could not read this computer’s team.')) : null,
-    !error && projects.length === 0 && !loading && (!sidebar || tree?.reason !== 'no-core') ? h('p', { className: 'cs-empty' }, t('No project has a Bot on this computer yet.')) : null,
+    error || (sidebar && tree?.reason === 'no-core') ? h('p', { className: 'cs-empty' }, t('The coding agents on this computer could not be read.')) : null,
+    !error && projects.length === 0 && !loading && (!sidebar || tree?.reason !== 'no-core') ? h('p', { className: 'cs-empty' }, t('No coding agents on this computer yet.')) : null,
     loading && !tree ? h('p', { className: 'cs-empty' }, t('Reading this computer’s team…')) : null,
     treeRows)
 }

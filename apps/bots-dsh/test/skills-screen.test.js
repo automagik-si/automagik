@@ -114,7 +114,7 @@ test('the Account menu opens the keyed Skills screen for the owner', t => {
     const render = mount(AccountLauncher, { seat: false, actions: {
       closePanel: () => selected.push('close'), selectPanel: id => selected.push(id), signInEntry: () => null,
     } })
-    const button = match(render(), 'Account')
+    const button = match(render(), 'Settings')
     button.props.ref.current = { getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0 }) }
     button.props.onClick()
     const item = match(render(), 'Skills')

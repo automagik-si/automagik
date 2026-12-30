@@ -1,6 +1,6 @@
 // The new left bar's project rail (left-bar-rail.js): one tile per project with its mark or its
 // first letter, a ring on the open one, the "needs you" mark on a closed project's corner, and
-// the "+" at the end.
+// the "+" at the end where a caller can add one.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { findAll, hasClass, parts, render } from './left-bar-load.js'
@@ -16,8 +16,9 @@ const PROJECTS = [
 const draw = props => render(ProjectRail({ projects: PROJECTS, currentId: 'am', ...props }))
 const tiles = tree => findAll(tree, node => node.type === 'button')
 
-test('the rail is a named nav of one tile per project, then the plus', () => {
-  const tree = draw()
+test('the rail is a named nav of one tile per project, with a plus only where one can be added', () => {
+  assert.deepEqual(tiles(draw()).map(tile => tile.props['data-id']), ['am', 'genie', 'omni', 'harbor'])
+  const tree = draw({ onAdd: () => {} })
   assert.equal(tree.type, 'nav')
   assert.equal(tree.props['aria-label'], 'Spaces')
   assert.equal(draw({ label: 'Instances' }).props['aria-label'], 'Instances')
@@ -77,5 +78,5 @@ test('a press on a tile hands over its project; the plus calls onAdd', () => {
   all.at(-1).props.onClick()
   assert.deepEqual(opened, ['omni', '+'])
   assert.equal(tiles(draw())[0].props.onClick, undefined)
-  assert.deepEqual(tiles(render(ProjectRail({}))).length, 1, 'no projects: the plus alone')
+  assert.deepEqual(tiles(render(ProjectRail({ onAdd: () => {} }))).length, 1, 'no projects: the plus alone')
 })

@@ -43,7 +43,7 @@ export function seatClientId(storage) {
 /** The seat the panel shows: set by the bar's row, kept while the panel is selected. */
 export const seatChatView = createSource({ seat: null })
 const NO_SEATS = Object.freeze([])
-const EMPTY_SEAT_ROSTER = { seats: NO_SEATS, front: null }
+const EMPTY_SEAT_ROSTER = { seats: NO_SEATS, front: null, coding: false }
 const seatRosterView = createSource(EMPTY_SEAT_ROSTER)
 export const useSeatRoster = () => useSyncExternalStore(seatRosterView.subscribe, seatRosterView.getSnapshot)
 
@@ -137,7 +137,7 @@ export function useSeats(list, enabled = true) {
       try {
         const value = await list()
         if (alive && Array.isArray(value?.seats)) {
-          seatRosterView.set(value.seats.length || value.front ? { seats: value.seats, front: value.front ?? null } : EMPTY_SEAT_ROSTER)
+          seatRosterView.set(value.seats.length || value.front || value.coding ? { seats: value.seats, front: value.front ?? null, coding: value.coding === true } : EMPTY_SEAT_ROSTER)
         }
       } catch {
         // Keep the last successful roster through a failed poll.

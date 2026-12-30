@@ -209,11 +209,11 @@ async function acpShots(browser, url, dir, problems) {
       await next.click()
       await page.waitForTimeout(800)
     }
-    // The Bot team's Account menu → Bot settings, which lists the pages plugins add; else
+    // The Bot team's settings row (the person's name, or Settings) → Bot settings, which lists the pages plugins add; else
     // DSH's own settings.open shortcut (as the Bot team presses it).
     const entry = page.getByText('Claude Code and Codex', { exact: true }).first()
     const botSettings = async () => {
-      await page.locator('button[aria-label="Account"]').first().click({ timeout: 5000 })
+      await page.locator('.bt-account').first().click({ timeout: 5000 })
       await page.getByText('Bot settings', { exact: true }).first().click({ timeout: 5000 })
     }
     for (const open of [botSettings, () => page.keyboard.press('Meta+Comma'), () => page.keyboard.press('Control+Comma')]) {

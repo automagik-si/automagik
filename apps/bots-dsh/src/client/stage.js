@@ -118,7 +118,7 @@ html body .bt-unread{background:#d0549f;box-shadow:0 0 0 3px rgba(208,84,159,.18
 html body .bt-badge-working{background:var(--st-work)}
 html body :is(.bt-connect,.bt-you){border:0;border-radius:var(--st-r-menu);background:var(--st-spot);box-shadow:none}
 html body .bt-connect:hover{background:var(--st-tag)}
-html body :is(.bt-menu-label,.bt-list-label,.bt-section-label){font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
+html body :is(.bt-list-label,.bt-section-label){font-size:12px;line-height:16px;font-weight:600;color:var(--bt-ink-2)}
 `
 
 // The Bot conversation group's mark on the page (<html>): the Stage composer rules key on it.

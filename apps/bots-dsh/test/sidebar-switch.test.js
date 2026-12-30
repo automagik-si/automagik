@@ -180,7 +180,7 @@ test('the navigation guard resets across a full collapse and expansion cycle', (
 // The open bar says what a Bot is doing with one mark at its row's end (left-bar-status.js): a
 // Bot working in its own chat wears the working mark; an idle one wears none. The rows come from
 // the new left bar's team (left-bar.js teamOf), drawn from the same stores as the rail's.
-const statusSidebar = ({ running }) => {
+const statusSidebar = ({ running, whole }) => {
   const bot = { id: 'writer', name: 'Writer', createdAt: 1 }
   const roster = { bots: [bot], rooms: [], agents: [], byId: { writer: bot }, ready: true, exchangeTurns: {} }
   const bar = TeamSidebar({
@@ -194,6 +194,7 @@ const statusSidebar = ({ running }) => {
     useWork: pick => pick({ waiting: {}, rooms: {}, approvals: [] }),
   })
   assert.equal(bar.type.name, 'LeftBar')
+  if (whole) return bar
   const find = (node) => {
     if (Array.isArray(node)) return node.map(find).find(Boolean)
     if (!node || typeof node !== 'object') return undefined
@@ -491,3 +492,11 @@ test('the Bot footer lays out the account, another plugin\'s entry and the setti
 
 // #452: the Connect plugins button left the footer; what DS Bot puts there is
 // the account menu and the way back from Agent mode.
+
+// The Coding agents list is empty on a computer that runs none, so the bar offers it only where
+// the host says there are some (seat-chat-list `coding`).
+// rail-toggle-browser.test.js mounts the other case.
+test('a computer with no coding agents has no Chats / Coding agents switch', () => {
+  viewport.innerWidth = 1280
+  assert.equal(statusSidebar({ running: false, whole: true }).props.sideSwitch, null)
+})
