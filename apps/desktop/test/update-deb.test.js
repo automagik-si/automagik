@@ -49,13 +49,14 @@ class NodeExecutor extends executorModule.ElectronHttpExecutor {
 }
 
 // The release's files as electron-builder writes them: the feed's path is the AppImage, and the
-// deb is one of its files. `served` may differ from what the feed says.
-async function feedServer(t, { served = bytesOf } = {}) {
+// deb is one of its files. `served` may differ from what the feed says. With `latest` it is one
+// folder that holds only that version, as a feed override is.
+async function feedServer(t, { served = bytesOf, latest } = {}) {
   const requests = []
   const server = http.createServer((request, response) => {
     const path = new URL(request.url, 'http://x').pathname
     requests.push(path)
-    const [, tag, file] = path.split('/')
+    const [, tag, file] = latest ? ['', `v${latest()}`, path.slice(1)] : path.split('/')
     const version = tag.slice(1)
     if (file === 'latest-linux.yml') {
       const image = sha512(Buffer.from('image'))
@@ -123,9 +124,9 @@ function resourcesOf(t, type = 'deb') {
   return dir
 }
 
-async function start(t, { pkexec = fakePkexec(), served, releases = () => [NEXT, CURRENT] } = {}) {
+async function start(t, { pkexec = fakePkexec(), served, latest, releases = () => [NEXT, CURRENT] } = {}) {
   const dir = folder(t)
-  const feed = await feedServer(t, { served })
+  const feed = await feedServer(t, { served, latest })
   const { updater, app } = debUpdater(dir, feed)
   const states = []
   const closed = []
@@ -133,7 +134,7 @@ async function start(t, { pkexec = fakePkexec(), served, releases = () => [NEXT,
   const mode = updateMode({ packaged: true, platform: 'linux', env: {}, resources: resourcesOf(t) })
   assert.equal(mode, 'deb', 'the copy installed from the deb downloads its update')
   const updates = startUpdates({
-    updater, current: CURRENT, platform: 'linux', env: {}, log: quiet, timers: noTimers, mode,
+    updater, current: CURRENT, platform: 'linux', env: latest ? { OMNI_DESKTOP_UPDATE_FEED: feed.url } : {}, log: quiet, timers: noTimers, mode,
     onState: state => states.push(state),
     releases: async () => releases().map(version => release(`v${version}`)),
     argv: ['/opt/Automagik/automagik.bin', '--no-sandbox', 'automagik://work/1'], processEnv,
@@ -300,6 +301,25 @@ test('a release after the one that did not install is downloaded again', async (
   assert.equal(h.prompts.length, 1)
 })
 
+test('with a feed of its own, only the release that did not install waits: the next one is downloaded', async (t) => {
+  let out = NEXT
+  const h = await start(t, { pkexec: fakePkexec(() => 126), latest: () => out })
+  const debs = () => h.feed.requests.filter(path => path.includes('.deb')).length
+  assert.deepEqual(await h.updates.check(), { result: 'found', version: null })
+  assert.equal(await h.updater.settled, 'downloaded')
+  assert.equal(await h.updates.installPackage(), false)
+  const before = debs()
+  assert.deepEqual(await h.updates.check(), { result: 'found', version: NEXT })
+  assert.equal(h.updates.mode, 'notify')
+  assert.equal(debs(), before, 'the refused release is not downloaded again')
+  out = LATER
+  await h.updates.check()
+  assert.equal(await h.updater.settled, 'downloaded')
+  assert.equal(h.updates.ready, LATER)
+  assert.equal(h.updates.mode, 'deb')
+  assert.equal(h.prompts.length, 1)
+})
+
 // The root step, run for real as this user: PATH holds only the fakes and the tools it needs.
 function rootStep(t, managers) {
   const dir = folder(t)
@@ -362,7 +382,7 @@ test('a package changed after the download was checked is refused before anythin
 // main.js is the Electron entry and cannot be imported under node --test: its restart runs here
 // from source, over fakes.
 const main = readFileSync(new URL('../src/main.js', import.meta.url), 'utf8')
-function restartOf({ mode, installs }) {
+function restartOf({ mode, installs, applyingLane = null }) {
   const events = []
   const source = main.slice(main.indexOf('const RESTART_NOTICE_MS'), main.indexOf('const WINDOW_PREFERENCES'))
   const updates = {
@@ -371,7 +391,7 @@ function restartOf({ mode, installs }) {
     install: () => events.push('install'),
   }
   const context = {
-    updates, process: { platform: 'linux' }, home: '/h', PRODUCT: 'Automagik', window: {}, nativeTheme: {},
+    updates, applyingLane, process: { platform: 'linux' }, home: '/h', PRODUCT: 'Automagik', window: {}, nativeTheme: {},
     Notification: { isSupported: () => false }, app: { getVersion: () => CURRENT }, desktopLock: { release() {} },
     leave: () => ({ mark() {} }), publishUpdate() { events.push('publish') }, showUpdateSplash: () => false, markSplashStep() {},
     fade: async () => { events.push('window gone') }, lessMotion: () => true,
@@ -395,6 +415,22 @@ test("the deb's window and sessions stay until the package is installed", async 
   await work
   await settle()
   assert.deepEqual(h.events.filter(event => event !== 'publish'), ['prompt', 'window gone', 'dsh stopped', 'install'])
+})
+
+test('plugins already going in finish before the password prompt', async () => {
+  for (const quits of [false, true]) {
+    let applied
+    const h = restartOf({ mode: 'deb', installs: () => true, applyingLane: new Promise((resolve) => { applied = resolve }) })
+    const work = h.installUpdate()
+    await settle()
+    assert.deepEqual(h.events, ['publish'], 'no prompt while DSH restarts')
+    assert.equal(h.update().state, 'restarting', 'no other plugins start meanwhile')
+    if (quits) h.quit()
+    applied()
+    await work
+    await settle()
+    assert.equal(h.events.includes('prompt'), !quits)
+  }
 })
 
 test('a package that did not install closes nothing', async () => {

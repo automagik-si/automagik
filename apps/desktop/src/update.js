@@ -592,8 +592,7 @@ export function startUpdates({
         }
       }
       log.info(`update check: ${update.version ?? 'a release from the feed override'} is out`)
-      // A feed override names no version before it is read: after a refusal it waits too.
-      if (refused !== null && update.version !== null && update.version !== refused) refused = null
+      if (refused !== null && (update.version ?? await versionAt(update.url)) !== refused) refused = null
       if (!auto || refused !== null) {
         const version = update.version ?? refused
         report({ version, state: 'available', page: update.page })
@@ -613,6 +612,19 @@ export function startUpdates({
       return soon ? { result: 'error', retrying: true } : { result: 'error' }
     } finally {
       busy = false
+    }
+  }
+
+  // The version a feed override names, read without downloading: only the feed itself tells whether it
+  // still holds the release that did not install.
+  async function versionAt(url) {
+    updater.autoDownload = false
+    try {
+      updater.setFeedURL({ provider: 'generic', url, useMultipleRangeRequest: false })
+      return (await updater.checkForUpdates())?.updateInfo?.version ?? null
+    } finally {
+      updater.autoDownload = true
+      fetching = false
     }
   }
 

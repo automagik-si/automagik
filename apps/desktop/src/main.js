@@ -1102,6 +1102,9 @@ function installUpdate() {
 async function installPackage() {
   update = { ...update, state: 'restarting' }
   publishUpdate()
+  // Plugins already going in restart DSH: they finish before the prompt, and no others start.
+  await applyingLane
+  if (quitting) return
   if (!(await updates.installPackage())) return false
   restartIntoUpdate()
 }
