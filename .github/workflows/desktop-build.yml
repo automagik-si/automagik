@@ -18,6 +18,7 @@ name: Desktop build
 # attempt=1. From there, a build no runner took is dispatched again after 1 and 2 hours and then
 # every 4, eight attempts over about a day, and the last one fails saying what to run. Add
 # --field attempt=1 to a dispatch by hand for the same; one with replace or windows is not repeated.
+# From attempt=1 on, a release that is gone is not made again.
 #
 # macOS signing and notarization are optional: with the MAC_CSC_LINK and
 # MAC_CSC_KEY_PASSWORD secrets (the Developer ID Application certificate as a base64 .p12)
@@ -512,6 +513,7 @@ jobs:
       - name: Add the builds to the release
         env:
           REPLACE: ${{ inputs.replace }}
+          ATTEMPT: ${{ inputs.attempt }}
         run: |
           set -euo pipefail
           TAG="v${VERSION}"
@@ -586,6 +588,11 @@ jobs:
               echo "::error ::could not read ${TAG}: $(cat view.err); refusing to publish blind"
               exit 1
             fi
+            # A retry adds the app to a release that was cut before it. One withdrawn meanwhile stays gone.
+            if [[ "${ATTEMPT:-0}" != 0 ]]; then
+              echo "::error ::${TAG} is gone, and this build is a retry: nothing is published"
+              exit 1
+            fi
             if [[ "${PRERELEASE}" == "true" ]]; then
               flags=(--prerelease)
             else
@@ -658,7 +665,7 @@ jobs:
             2) minutes=120 ;;
             [3-7]) minutes=240 ;;
             *)
-              echo "::error ::giving up on ${tag}: attempt ${ATTEMPT} got no runner either, and it stays off Latest. When runners are back: gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f prerelease=${PRERELEASE}"
+              echo "::error ::giving up on ${tag}: attempt ${ATTEMPT} got no runner either, and it stays off Latest. When runners are back: gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f prerelease=${PRERELEASE} -f attempt=1"
               exit 1
               ;;
           esac

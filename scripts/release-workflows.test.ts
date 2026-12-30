@@ -181,6 +181,31 @@ describe('the desktop publish refusing a second feed', () => {
     }
   });
 
+  test('a retry never brings back a release that was withdrawn', () => {
+    const step = (Bun.YAML.parse(workflow('desktop-build.yml').join('\n')) as any).jobs.release.steps.find((step: { name?: string }) => step.name === 'Add the builds to the release');
+    expect(step.env.ATTEMPT).toBe('${{ inputs.attempt }}');
+    for (const prerelease of ['false', 'true']) {
+      const gh = fakeGh({ missing: true });
+      try {
+        const run = gh.run(publish, { REPLACE: 'false', ATTEMPT: '1', PRERELEASE: prerelease });
+        expect(run.status).toBe(1);
+        expect(run.out).toContain('::error ::v9.9.9 is gone, and this build is a retry');
+        expect(gh.calls().length).toBe(1);
+      } finally {
+        gh.cleanup();
+      }
+    }
+    const first = fakeGh({ missing: true }), there = fakeGh({ assets: [] });
+    try {
+      expect(first.run(publish, { REPLACE: 'false', ATTEMPT: '0' }).status).toBe(0);
+      expect(there.run(publish, { REPLACE: 'false', ATTEMPT: '1' }).status).toBe(0);
+      expect(there.calls().some(call => call.startsWith('release upload v9.9.9'))).toBe(true);
+    } finally {
+      first.cleanup();
+      there.cleanup();
+    }
+  });
+
   test('any other failed read stops the publish: no feed is assumed from an API error', () => {
     const gh = fakeGh({ failView: 'HTTP 500: server error' });
     try {
@@ -330,7 +355,7 @@ describe('repeating a build no runner took', () => {
     try {
       const run = last.run(repeat, { ATTEMPT: '8', ...inRun });
       expect(run.status).toBe(1);
-      expect(run.out).toContain('gh workflow run desktop-build.yml --ref dev -f ref=v9.9.9');
+      expect(run.out).toContain('gh workflow run desktop-build.yml --ref dev -f ref=v9.9.9 -f prerelease=false -f attempt=1');
       expect(run.out).toContain('::error ::giving up on v9.9.9');
       expect(last.calls()).toHaveLength(1);
     } finally {
@@ -489,6 +514,7 @@ describe('the desktop publish retry', () => {
     expect(rebuild.permissions).toEqual({ actions: 'write', contents: 'read' });
     expect(rebuild.steps.map((step: { if?: string }) => step.if)).toEqual([undefined]);
     for (const name of ['GH_TOKEN', 'VERSION', 'PRERELEASE']) expect(rebuild.env[name]).toBe(retry.env[name]);
+    expect(rebuild.env.VERSION).toBe('${{ needs.cut.outputs.version }}');
   });
 
   test('no feed: an issue, whether or not a build is dispatched or the issue can be opened', () => {
@@ -535,6 +561,7 @@ describe('the desktop publish retry', () => {
         const run = gh.run(runOf(lines, rebuild.steps[0].name), failed);
         expect(run.status).toBe(status);
         expect(run.out).toContain(said);
+        expect(gh.calls()[0]).toStartWith('release view v9.9.9 --repo owner/repo --json assets '); // No checkout names the repository.
         expect(gh.calls().filter(call => call.startsWith('workflow run')).length).toBe(said.startsWith('dispatched') ? 1 : 0);
       } finally {
         gh.cleanup();
