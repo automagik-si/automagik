@@ -324,6 +324,39 @@ test('a release that did not install is never offered again, also when a later o
   assert.equal(h.prompts.length, 1)
 })
 
+test('every refused release stays refused: after two, the older one is not offered again', async (t) => {
+  let list = [NEXT, CURRENT]
+  const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => list })
+  await downloaded(h)
+  assert.equal(await h.updates.installPackage(), false)
+  list = [LATER, NEXT, CURRENT]
+  await downloaded(h, LATER)
+  assert.equal(await h.updates.installPackage(), false)
+  list = [NEXT, CURRENT]
+  await h.updates.check()
+  assert.deepEqual([h.updates.ready, h.updates.mode, h.prompts.length], [null, 'notify', 2])
+})
+
+for (const odd of [NEXT, `v${LATER}`]) test(`a release whose file names ${odd} is not downloaded, and nobody waits for it`, async (t) => {
+  let list = [NEXT, CURRENT]
+  let names
+  const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => list, names: () => names })
+  await downloaded(h)
+  assert.equal(await h.updates.installPackage(), false)
+  list = [LATER, NEXT, CURRENT]
+  names = odd
+  const debs = () => h.feed.requests.filter(path => path.endsWith('.deb')).length
+  const before = debs()
+  assert.equal((await h.updates.check()).result, 'error')
+  assert.deepEqual([debs(), h.updates.ready, h.prompts.length], [before, null, 1])
+  assert.equal(await h.updates.installPackage(), false)
+  assert.equal(h.prompts.length, 1)
+  // The release's file is put right: the next look takes it.
+  names = undefined
+  await downloaded(h, LATER)
+  assert.equal(h.updates.ready, LATER)
+})
+
 test('the deb takes no feed of its own: it reads the releases, as before', async (t) => {
   const h = await start(t, { env: { OMNI_DESKTOP_UPDATE_FEED: 'http://127.0.0.1:1/' } })
   await downloaded(h)

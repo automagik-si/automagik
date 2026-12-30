@@ -620,6 +620,9 @@ export function startUpdates({
       // The feed itself may name nothing newer: then nothing downloads, and nobody waits for it.
       if (answer?.isUpdateAvailable === false) return { result: 'latest' }
       if (deb) {
+        // The release's file must name that release: another version could be one that was refused.
+        const named = answer?.updateInfo?.version
+        if (named !== update.version) throw new Error(`release ${update.version} names ${named} in its update file`)
         // Its own step, so that its failure is a download's and is shown at once.
         const download = updater.downloadUpdate().catch(() => {}).then(() => { if (downloading === download) downloading = null })
         downloading = download
