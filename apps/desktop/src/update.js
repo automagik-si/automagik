@@ -1,16 +1,17 @@
 // Updates: the app follows its own releases, `v<version>` in automagik-si/automagik on
-// GitHub (the ones `omni desktop` downloads). Builds released from automagik-dev/omni-desktop
-// (up to 2.261023.x) reach these through that repository's last release, which is this app. A newer one downloads in the background and installs when
+// GitHub (the ones `omni desktop` downloads). A newer one downloads in the background and installs when
 // the app quits, or at once from the title bar's Restart now. electron-updater downloads
 // it, checks its sha512 and installs it (on macOS through Squirrel, which also requires the
 // update to carry the running app's signature; on Windows by running the release's NSIS
 // installer, which checks a signature only once the app names a publisher, see
 // electron-builder.yml `win`). This module picks the release: the newest
 // one above this version, on this build's channel, that carries this platform's feed.
-// A deb is the system package manager's to replace, so there the app only says a release is out.
+// A copy installed from the deb downloads and checks the release's .deb the same way; only the
+// person's Restart installs it (deb-install.js), since that asks for the password.
 
 import { existsSync, lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { basename, join } from 'node:path'
+import { installDeb } from './deb-install.js'
 import { relaunchArgs } from './relaunch-args.js'
 
 export const RELEASES_URL = 'https://api.github.com/repos/automagik-si/automagik/releases?per_page=100'
@@ -67,20 +68,28 @@ export function feedFileOf(platform) {
 
 /**
  * How this copy of the app updates: `auto` (a packaged build on macOS or Windows, or run from
- * an AppImage), `notify` (a packaged Linux build installed from the deb, which belongs to the
- * system's package manager: the app only says a release is out), or null (a dev run, another
- * platform, or OMNI_DESKTOP_UPDATES=off).
+ * an AppImage), `deb` (a packaged Linux build installed from the deb: it downloads like `auto`,
+ * and only the person's Restart installs), `notify` (any other packaged Linux copy, such as the
+ * AppImage `omni desktop` and `genie desktop` unpack: the app only says a release is out, and a
+ * `deb` copy falls back to it for a release that did not install, see startUpdates), or null (a
+ * dev run, another platform, or OMNI_DESKTOP_UPDATES=off). `resources` is the app's resources
+ * folder: electron-builder writes `package-type` there in a deb, where electron-updater reads it.
  */
-export function updateMode({ packaged, platform, env }) {
+export function updateMode({ packaged, platform, env, resources }) {
   if (!packaged || env.OMNI_DESKTOP_UPDATES === 'off') return null
   if (platform === 'darwin' || platform === 'win32') return 'auto'
-  if (platform === 'linux') return env.APPIMAGE ? 'auto' : 'notify'
+  // The package says it first: APPIMAGE can come from another program that opened this one.
+  if (platform === 'linux') return packageTypeOf(resources) === 'deb' ? 'deb' : env.APPIMAGE ? 'auto' : 'notify'
   return null
+}
+
+function packageTypeOf(resources) {
+  try { return readFileSync(join(resources, 'package-type'), 'utf8').trim() } catch { return null }
 }
 
 /** Whether this copy of the app replaces itself (see updateMode). */
 export function updatesEnabled(options) {
-  return updateMode(options) === 'auto'
+  return ['auto', 'deb'].includes(updateMode(options))
 }
 
 /**
@@ -141,7 +150,7 @@ const ARCHITECTURES = new Set(['mac', 'darwin', 'win', 'windows', 'linux', 'arm6
  */
 export function versionFromArtifact(name) {
   let stem = basename(String(name ?? ''))
-  for (let i = 0; i < 3; i++) stem = stem.replace(/\.(?:zip|exe|appimage|dmg|pkg|blockmap|7z)$/i, '')
+  for (let i = 0; i < 3; i++) stem = stem.replace(/\.(?:zip|exe|appimage|dmg|pkg|blockmap|7z|deb)$/i, '')
   // Not on `_`: it belongs to the architecture token `x86_64`, and splitting it there left
   // `3.95.0-linux-x86-64` as the version (issue #654). electron-builder's artifact names use
   // hyphens and spaces as separators.
@@ -369,23 +378,31 @@ export async function fetchReleases(fetchImpl = fetch, enough = () => false) {
  *   running version stays, and the next check (the retry's, the quarter hour's or the person's)
  *   takes the mark away and tries again. A check that failed is not reported here (its answer is
  *   `check()`'s), so a computer that is offline shows nothing.
+ * - `deb`: as `auto`, but nothing installs on quit, since installing asks for the password.
+ *   `installPackage()` is the person's Restart: it installs the package through one prompt while
+ *   the app stays open, and answers whether it did; then `install()` reopens the app. A package
+ *   that did not install (a cancelled prompt, no polkit agent, an error) puts that release on the
+ *   `notify` notice for the rest of this run, so nothing asks again; `mode` says which of the
+ *   two this copy is in now, and a later release downloads as usual.
  * - `notify`: `{ version, state: 'available', page }`; nothing is downloaded.
  * - `{ state: 'retrying', failure: 'check' }` while a quick retry waits; `idle` once it starts
  *   or a non-transient failure takes over.
  * It also drops a pending download that is not newer than `current` (see cleanStaleCache): an
  * installed version must never show "Restart to update".
  * `check()` also serves the menu's Check for Updates, and answers what it found:
- * `{ result: 'latest' | 'found' | 'ready' | 'error' | 'busy', version?, retrying? }`.
+ * `{ result: 'latest' | 'found' | 'ready' | 'error', version?, retrying? }`.
  */
 export function startUpdates({
   updater, current, platform, env, log, onState, mode = 'auto', releases = fetchReleases,
   timers = globalThis, argv = process.argv, relaunch = () => { throw new Error('no relaunch') },
-  processEnv = process.env,
+  processEnv = process.env, quit = () => { throw new Error('no quit') }, spawn, installLog,
 }) {
   const readyWaiters = new Set()
   let lastCheck = null
   let latestVersion = null
   let busy = false
+  let checking = null
+  let downloading = null
   let pending = null
   let ready = null
   let retry = null
@@ -400,11 +417,19 @@ export function startUpdates({
   let fetching = false
   let downloadRetries = 0
   let cacheDir = null
-  const auto = mode === 'auto'
+  const deb = mode === 'deb'
+  const auto = mode === 'auto' || deb
+  // The deb: the release's page, the install under way or done, the version it put in place, the
+  // version on the notice because it did not install, and all of those until the app closes.
+  let page = null
+  let installing = null
+  let installed = null
+  let refused = null
+  const refusals = new Set()
   const newer = version => compareVersions(version, current) > 0
   if (auto) {
-    updater.autoDownload = true
-    updater.autoInstallOnAppQuit = true
+    updater.autoDownload = !deb // check() starts the deb's download itself.
+    updater.autoInstallOnAppQuit = !deb
     updater.allowDowngrade = false
     updater.logger = log
     cacheDir = updaterCacheDir(updater)
@@ -466,7 +491,7 @@ export function startUpdates({
     ready = pending
     fetching = false
     downloadRetries = 0
-    log.info(`update: ${ready} is ready and installs on quit`)
+    log.info(`update: ${ready} is ready and installs on ${deb ? 'Restart' : 'quit'}`)
     report({ version: ready, state: 'ready' })
   }
   if (auto) {
@@ -532,9 +557,15 @@ export function startUpdates({
     return soon
   }
 
-  async function check() {
+  // A look that comes while another runs gets that one's answer.
+  function check() {
+    checking ??= look().finally(() => { checking = null })
+    return checking
+  }
+
+  async function look() {
     const answer = await checkOnce()
-    if (answer.result !== 'busy') lastCheck = answer.result
+    lastCheck = answer.result
     if (answer.version) latestVersion = answer.version
     return answer
   }
@@ -544,12 +575,14 @@ export function startUpdates({
       if (newer(ready)) return { result: 'ready', version: ready }
       discardStale(ready)
     }
-    if (busy) return { result: 'busy' }
+    // One deb at a time: a second download would take the place of the first one's file, while the
+    // person is asked about the first.
+    if (deb && downloading !== null) return { result: 'found', version: pending }
     clearRetrying()
     clearFailed()
     busy = true
     try {
-      const override = auto ? feedOverride(env) : null
+      const override = auto && !deb ? feedOverride(env) : null // The deb reads the releases only, as ever.
       let update
       if (override) update = { version: null, url: override }
       else {
@@ -571,16 +604,35 @@ export function startUpdates({
         }
       }
       log.info(`update check: ${update.version ?? 'a release from the feed override'} is out`)
-      if (!auto) {
+      refused = refusals.has(update.version) ? update.version : null
+      if (!auto || refused !== null) {
         report({ version: update.version, state: 'available', page: update.page })
         return { result: 'found', version: update.version }
       }
       pending = update.version
+      page = update.page
       // GitHub's download host answers a request for several ranges at once with 501, which
       // costs the whole app instead of the blocks that changed: ask for them one range at a time.
       updater.setFeedURL({ provider: 'generic', url: update.url, useMultipleRangeRequest: false })
-      await updater.checkForUpdates()
+      const answer = await updater.checkForUpdates()
+      // A download that fails is told by the updater's error event; its promise says it once more.
+      answer?.downloadPromise?.catch(() => {})
       quickRetries = 0
+      // The feed itself may name nothing newer: then nothing downloads, and nobody waits for it.
+      if (answer?.isUpdateAvailable === false) return { result: 'latest' }
+      if (deb) {
+        // The update file must name this release and its own package: another could be one that was refused.
+        const { version: named, files = [] } = answer?.updateInfo ?? {}
+        // Every entry is a plain file name of this version: the updater reads other addresses in its own way.
+        const start = `Automagik-${update.version}-linux-`
+        const own = ({ url }) => url.startsWith(start) && /^\w+\.\w+$/.test(url.slice(start.length))
+        if (named !== update.version || !files.every(own) || !files.some(file => file.url.endsWith('.deb'))) {
+          throw new Error(`the update file of release ${update.version} names another version, or no package of its own`)
+        }
+        // Its own step, so that its failure is a download's and is shown at once.
+        const download = updater.downloadUpdate().catch(() => {}).then(() => { if (downloading === download) downloading = null })
+        downloading = download
+      }
       return { result: 'found', version: update.version }
     } catch (error) {
       log.warn(`update check: ${error?.message ?? error}`)
@@ -591,11 +643,32 @@ export function startUpdates({
     }
   }
 
+  async function installNow() {
+    const version = ready
+    log.info(`update: installing ${version}; the system asks for the password once`)
+    const helper = updater.downloadedUpdateHelper
+    const { ok, why } = await installDeb({ file: helper?.file, sha512: helper?.downloadedFileInfo?.sha512, log: installLog, spawn })
+    if (ok) {
+      installed = version
+      log.info(`update: ${version} is installed; the app reopens into it`)
+      return true
+    }
+    log.warn(`update: ${version} was not installed (${why}); ${current} stays, and its release page is in the notice`)
+    refused = version
+    refusals.add(version)
+    ready = null
+    pending = null
+    installing = null
+    report({ version, state: 'available', page })
+    return false
+  }
+
   const first = timers.setTimeout(check, FIRST_CHECK_MS)
   const every = timers.setInterval(check, CHECK_EVERY_MS)
   return {
     check,
     get ready() { return ready },
+    get mode() { return refused === null ? mode : 'notify' },
     get appUpdate() { return { version: latestVersion, latest: lastCheck === 'latest' } },
     whenReady({ timeoutMs = 5 * 60_000 } = {}) {
       if (ready !== null) return Promise.resolve(true)
@@ -606,8 +679,21 @@ export function startUpdates({
         readyWaiters.add(done)
       })
     },
+    /** The deb's Restart, first half: whether the ready package is in place (see above). */
+    installPackage: async () => {
+      if (!deb || ready === null || !newer(ready)) return false
+      return (installing ??= installNow())
+    },
     install: () => {
       if (ready === null || !newer(ready)) return
+      if (deb) {
+        if (installed !== ready) return
+        const args = relaunchArgs(argv)
+        delete processEnv.AUTOMAGIK_PRELOAD
+        log.info(`update: reopening the app with ${args.length} launch argument(s)`)
+        try { relaunch({ args }) } catch (error) { log.warn(`update: the updated app does not reopen by itself: ${error?.message ?? error}`) }
+        return quit()
+      }
       if (platform !== 'linux') return updater.quitAndInstall(false, true)
       // electron-updater 6.8.10's AppImageUpdater.doInstall calls spawnLog with an empty
       // argument list inside quitAndInstall. Electron's relaunch preserves the launch arguments

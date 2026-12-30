@@ -455,7 +455,7 @@ test('a network that changed mid-check is retried within a minute, a few times, 
   assert.equal(later.pop().ms, QUICK_RETRY_MS)
 })
 
-test('a deb build only says a release is out: no feed, no download, and its page to open', async () => {
+test('a copy on the notice only says a release is out: no feed, no download, and its page to open', async () => {
   assert.equal(updateMode({ packaged: true, platform: 'linux', env: {} }), 'notify')
   assert.equal(updateMode({ packaged: true, platform: 'linux', env: { APPIMAGE: '/x' } }), 'auto')
   assert.equal(updateMode({ packaged: true, platform: 'darwin', env: {} }), 'auto')

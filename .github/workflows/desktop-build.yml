@@ -4,7 +4,7 @@ name: Desktop build
 # to the release `v<version>`, where `omni desktop` (Omni's CLI) and `genie desktop` find it:
 # the Linux AppImage and deb, the macOS arm64 dmg, and SHA256SUMS, which the CLIs check every
 # download against. Installed apps update from the same release (apps/desktop/src/update.js):
-# latest-linux.yml for the AppImage and latest-mac.yml with the zip for macOS.
+# latest-linux.yml for the AppImage and the deb and latest-mac.yml with the zip for macOS.
 #
 # The version is Automagik's (package.json), which the app and every plugin here carry; the
 # release already holds the plugins (release.yml makes it and calls this). Dispatch it by hand
@@ -250,7 +250,12 @@ jobs:
 
       - name: Build Linux AppImage and deb
         if: matrix.target == 'linux'
-        run: npx --no-install electron-builder --linux AppImage deb --publish never
+        # An installed deb and an AppImage each update from their own file in latest-linux.yml: a
+        # feed without one of them fails the build here.
+        run: |
+          set -euo pipefail
+          npx --no-install electron-builder --linux AppImage deb --publish never
+          node scripts/check-feed.mjs dist/latest-linux.yml .AppImage .deb
 
       - name: Build macOS dmg
         if: matrix.target == 'mac'

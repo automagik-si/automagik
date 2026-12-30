@@ -76,23 +76,19 @@ after you quit and reopen it. **Uninstall** in the same menu removes it again.
 
 ## Updates
 
-Automagik updates itself. It checks when it starts and every 15 minutes, even when no update is available, and downloads a new version in the background. Plugin updates are also checked every 15 minutes. When it's ready, the top of the window says **Automagik X is ready** with **Restart now** and **Later**. After Later, a small **Restart to update** button stays there, and quitting Automagik installs the update too.
+Automagik updates itself. It checks when it starts and every 15 minutes, even when no update is available, and downloads a new version in the background. Plugin updates are also checked every 15 minutes. When it's ready, the top of the window says **Automagik X is ready** with **Restart now** and **Later**. After Later, a small **Restart to update** button stays there, and quitting Automagik installs the update too (not with the .deb, see below).
 
 On Linux, **Restart to update** reopens Automagik with its launch options (such as a launcher's `--remote-debugging-port`), skips any link it was opened with, and uses the saved preload choice without replaying `--preload`. Electron relaunches Automagik after the old copy exits, so the new copy can bind the debug port without inheriting the old copy's sockets.
 
 To check yourself, use **Automagik → Check for Updates…** on macOS, or right-click the top bar on Linux.
 
-The .deb version on Linux doesn't replace itself, because your package manager owns it. Instead the top bar says **Automagik X is out**, and **Download** opens the release page.
+The .deb version on Linux downloads the new version in the background too. **Restart to update** asks for your password once, installs the package and reopens Automagik; quitting installs nothing. If you cancel the password or the install fails, Automagik stays open and the notice opens the release page instead.
 
 A build follows its own channel: a stable release only moves to newer stable releases. `OMNI_DESKTOP_UPDATE_CHANNEL=prerelease` follows prereleases too, and `OMNI_DESKTOP_UPDATES=off` turns updates off. Each check is written to `logs/update.log` in the app's data folder.
 
 ## Was it called Omni?
 
-Until October 2026 this app was called Omni. An installed Omni updates itself into Automagik like any other update (the notice still says **Omni X is ready**: the old app shows it), and keeps everything: your Bots, chats, memory, settings and the Omni you linked. Nothing to do.
-
-- **Mac:** the app updates where it is, so its file in Applications stays **Omni**, and Finder, Launchpad and the Dock may go on showing that name, while its window and menu bar say Automagik. You can rename it to Automagik in Finder (quit it first); it keeps updating either way. Don't also install Automagik-Mac.dmg next to it: that gives you two copies of one app.
-- **Linux AppImage:** the new AppImage takes the old one's place in the same folder, named `Automagik-<version>-linux-x86_64.AppImage`. One whose name has no version in it (say, one you renamed) is replaced under its own name.
-- **Linux .deb:** install the new .deb over the old one, as with any update. It is still the package `omni`, so it replaces the old one cleanly.
+Until October 2026 this app was called Omni. Install Automagik fresh, as described above, instead of waiting for the old app to update. Automagik starts empty, because it keeps its data in a folder of its own, and your old app's data stays where it is (`.omni/desktop` in your home folder). Remove the old app when you no longer need it.
 
 ## Your data
 
@@ -113,4 +109,4 @@ Something not working, or an idea? [Open an issue](https://github.com/automagik-
 
 ---
 
-<sub>For developers: this is the Automagik desktop app (until 3.261023.x named Omni): Automagik's Bot team and welcome with [Omni](https://github.com/automagik-si/omni)'s channels and canvases, on a DeepSeek Harness of its own. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. It was automagik-dev/omni-desktop until 2.261023.x; those installs update into it. How it's built, released and updated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Apache-2.0.</sub>
+<sub>For developers: this is the Automagik desktop app (until 3.261023.x named Omni): Automagik's Bot team and welcome with [Omni](https://github.com/automagik-si/omni)'s channels and canvases, on a DeepSeek Harness of its own. `omni desktop` opens it with Omni preloaded, `genie desktop` with Genie. It was automagik-dev/omni-desktop until 2.261023.x; builds up to 3.11.x are replaced by a fresh install. How it's built, released and updated: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). Apache-2.0.</sub>

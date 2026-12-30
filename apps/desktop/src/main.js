@@ -754,9 +754,13 @@ async function cycleDsh(prepare, status, reason = forcing ? 'force' : 'lane') {
   }
 }
 
+const ownMode = () => updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env, resources: process.resourcesPath })
+// How this copy updates now: a deb whose package did not install is on the notice (update.js).
+const modeNow = () => updates?.mode ?? ownMode()
+
 // See update.js. Its log is logs/update.log.
 function watchUpdates() {
-  const mode = updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env })
+  const mode = ownMode()
   if (!mode || updates) return
   const out = createWriteStream(join(home, 'logs', 'update.log'), { flags: 'a' })
   const line = level => message => out.write(`${new Date().toISOString()} ${level} ${message}\n`)
@@ -765,6 +769,8 @@ function watchUpdates() {
   updates = startUpdates({
     updater: updaterModule.autoUpdater,
     relaunch: options => app.relaunch(options),
+    quit: () => app.quit(),
+    installLog: join(home, 'logs', 'update.log'),
     current: app.getVersion(),
     platform: process.platform,
     env: process.env,
@@ -789,12 +795,12 @@ function watchUpdates() {
 }
 
 // The update shows in the page's sidebar (the Bot team's, bottom left, as in DSH's own app),
-// through the page's preload (preload.cjs `omniDesktop.updates`). From the deb, a lane held for
+// through the page's preload (preload.cjs `omniDesktop.updates`). On the notice, a lane held for
 // the app's line says so beside the release that is out (frame.js updatePresentation).
 const presentUpdate = () => ({ ...updatePresentation(update, {
   checking, failed: checkFailed, plugins: laneReady?.version, fetching: laneFetching,
   lane: { changes: laneApplying ?? laneWaiting, auto: readAutoApply(settingsFileOf(home)), applying: Boolean(laneApplying) },
-  mode: updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env }),
+  mode: modeNow(),
   waiting: [...laneDecisions.values()].find(decision => decision.reason === 'app-line'), appVersion: app.getVersion(),
 }), ...(forceState ? { force: forceState } : {}) })
 function publishUpdate() {
@@ -850,7 +856,7 @@ async function prepareAndStop(reason, stop = () => dshProcess.stop()) {
 // DSH (or the whole app, for an app update) restarts.
 const forceDeps = {
   appReady: () => Boolean(updates?.ready),
-  appMode: () => updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env }),
+  appMode: modeNow,
   check: async () => updates?.check(),
   waitAppReady: options => updates?.whenReady(options) ?? false,
   installApp: installUpdate,
@@ -885,7 +891,7 @@ function pluginReason() {
 
 ipcMain.handle('automagik-updates-status', event => (fromPage(event) ? presentUpdate() : null))
 // The sidebar's update button: restart into a downloaded update, open the release page of one
-// this copy cannot install itself (a deb), or check.
+// this copy did not install itself (a deb), or check.
 ipcMain.handle('automagik-updates-open', async (event) => {
   if (!fromPage(event) || forcing) return
   if (updates?.ready) return installUpdate()
@@ -907,11 +913,11 @@ ipcMain.handle('automagik-updates-versions', event => (fromPage(event) ? version
   reason: pluginReason(),
   appUpdate: updates?.appUpdate ?? null,
   force: forceState,
-  mode: updateMode({ packaged: app.isPackaged, platform: process.platform, env: process.env }),
+  mode: modeNow(),
 }) : null))
 // The plugins' own notice: put the staged plugins in now, with DSH restarted alone.
 ipcMain.handle('automagik-updates-apply-plugins', (event) => {
-  if (fromPage(event) && laneReady && !forcing) void applyLaneNow()
+  if (fromPage(event) && laneReady && !forcing && update?.state !== 'restarting') void applyLaneNow()
 })
 // The setting "Apply plugin updates automatically" (About → Updates).
 ipcMain.handle('automagik-updates-auto-apply', (event, on) => {
@@ -1088,6 +1094,22 @@ async function offerDshTuiPath(answer) {
 const RESTART_NOTICE_MS = 600
 function installUpdate() {
   if (!updates?.ready || quitting) return
+  return updates.mode === 'deb' ? installPackage() : restartIntoUpdate()
+}
+// A deb's package goes in first, behind the system's password prompt, with the window and DSH as
+// they are: only an installed one closes the app. False when it did not install: the sidebar is
+// back on the notice (update.js).
+async function installPackage() {
+  update = { ...update, state: 'restarting' }
+  publishUpdate()
+  // Plugins already going in restart DSH: they finish before the prompt, and no others start.
+  await applyingLane
+  if (quitting) return
+  if (!(await updates.installPackage())) return false
+  restartIntoUpdate()
+}
+function restartIntoUpdate() {
+  if (quitting) return
   quitting = true
   const out = leave('update restart')
   update = { ...update, state: 'restarting' }
