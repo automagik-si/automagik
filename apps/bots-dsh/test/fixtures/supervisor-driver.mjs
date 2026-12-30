@@ -164,4 +164,9 @@ if (image) {
   }
 }
 
-process.exitCode = await runSupervisor({ ...options, fetch, healthProbe, healthTimeout: options.healthTimeout ?? (fakeTransport && !pauseTrial ? 500 : 3500), ...imageOptions })
+// `first` covers a real child's start, which a busy machine can stretch: too short, and the healthy
+// previous version is judged broken too. A test that expects a failure sets its own, shorter one.
+// The frozen supervisors take one number.
+const healthTimeout = options.healthTimeout ?? (!fakeTransport || pauseTrial ? 3500
+  : frozen ? 10_000 : { first: 10_000, second: 500 })
+process.exitCode = await runSupervisor({ ...options, fetch, healthProbe, healthTimeout, ...imageOptions })

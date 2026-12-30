@@ -23,6 +23,12 @@ const stateOf = f => read(join(f.store, 'state.json'))
 const whole = path => {
   try { return read(path) } catch (error) { if (error instanceof SyntaxError) return undefined; throw error }
 }
+// The rotation moves `current` to `kept` before the new copy takes its place, so it can be missing.
+const currentCopy = f => {
+  try { return read(join(f.store, 'supervisor/current/version.json')).version } catch (error) {
+    if (error.code !== 'ENOENT') throw error
+  }
+}
 const supervisorOf = f => read(join(f.store, 'supervisor.json'))
 const opts = f => ['--dsh-home', f.home, '--profile', f.profile]
 
@@ -55,7 +61,7 @@ function launch(t, bin, args, env, detached = false) {
 }
 
 async function until(get, message) {
-  for (let i = 0; i < 400; i++) {
+  for (let i = 0; i < 1600; i++) {
     const value = get()
     if (value) return value
     await wait(25)
@@ -203,8 +209,7 @@ test('a boot-bound request updates once, keeps the old version and rotates the s
   }
   request(f)
   await until(() => fs.existsSync(join(f.store, 'state.json')) && stateOf(f).phase === 'healthy', 'update did not become healthy')
-  const currentVersion = join(f.store, 'supervisor/current/version.json')
-  await until(() => fs.existsSync(currentVersion) && read(currentVersion).version === TO, 'supervisor copy was not refreshed')
+  await until(() => currentCopy(f) === TO, 'supervisor copy was not refreshed')
   const state = stateOf(f)
   assert.equal(state.requestId, 'owner-request')
   assert.equal(state.startedBy, 'owner-route')
@@ -296,6 +301,7 @@ for (const [mode, phase, reason] of [
 test('manual recovery keeps the snapshot when the renamed-back child also fails', async t => {
   const f = fixture(t, { mode: 'rollback-unhealthy' })
   fakeTransport(f)
+  f.healthTimeout = { first: 3500, second: 500 }
   const running = driver(t, f)
   await until(() => announced(running), 'fake child did not start')
   request(f)
@@ -321,7 +327,7 @@ test('manual recovery keeps the snapshot when the renamed-back child also fails'
 
 test('a readable read-only predecessor fails the run-bound status window and stops', async t => {
   const f = fixture(t, { mode: 'rollback-read-only' })
-  f.healthTimeout = { first: 1400, second: 700 }
+  f.healthTimeout = { first: 3500, second: 700 }
   f.env.AUTOMAGIK_SUPERVISOR_ACTIVATION_COMPARE = 'inherited:comparison'
   const running = driver(t, f)
   await until(() => announced(running), 'initial child did not start')
@@ -646,6 +652,7 @@ test('only the current child can publish a launch URL while the previous pipes d
 
 test('an image candidate that fails health rolls back in process and the previous child publishes its own URL', async t => {
   const f = fixture(t, { mode: 'trial-sign-in' })
+  f.healthTimeout = { first: 3500, second: 500 }
   const running = imageDriver(t, f)
   await until(() => announced(running), 'the initial image child did not start')
   request(f)
@@ -693,6 +700,7 @@ for (const [scenario, phase, corrupt] of [
     const roster = read(join(f.botsHome, 'state.json'))
     const earlyRefusal = phase === 'notUpdated'
     const failAcp = (!corrupt && phase === 'rolledBack') || corrupt === 'rollback'
+    if (failAcp) f.healthTimeout = { first: 3500, second: 500 }
     f.env.SUPERVISOR_LOADER = JSON.stringify({ legacyPrevious: phase !== 'healthy',
       ...(failAcp ? { candidate: { [acp]: 'invalid' } } : {}) })
     if (corrupt) f.env.SUPERVISOR_CORRUPT_DORMANT = corrupt
@@ -1020,8 +1028,8 @@ test('recovery refuses to start a trial with an unrelated dependency edit', asyn
   const first = driver(t, f)
   await until(() => announced(first), 'initial child did not start')
   request(f)
-  // The candidate's fake DSH rewrites the manifest in place (truncate, then write), so a poll can
-  // read it half written: that read is not yet the edit. The read after the child exits stays strict.
+  // A manifest that does not parse yet is not the edit, so the poll goes on. The read after the
+  // child exits stays strict.
   await until(() => fs.existsSync(join(f.store, 'state.json')) && stateOf(f).phase === 'health'
     && whole(manifest)?.dependencies['custom-plugin'] === '^2.0.0', 'trial did not change the manifest during health')
   first.child.kill('SIGTERM')
@@ -1121,6 +1129,10 @@ test('recovery restores a revision-1 team lost before the trial roster RPC', asy
 test('a trial whose lane dependency changes rolls back even when its page answers', async t => {
   const f = fixture(t, { mode: 'trial-lane-dependency-edit' })
   fakeTransport(f)
+  // On a slow machine 500 ms can end in the plugins step, before the page is asked, or in the
+  // second window, where it is asked. The fixture's one-step manifest edit covers the other way to
+  // miss the page: a profile read in the middle of that edit.
+  f.healthTimeout = 3500
   f.env.SUPERVISOR_RECORD_HEALTH = '1'
   f.env.SUPERVISOR_EXPECT_ROLLBACK = '1'
   const running = driver(t, f)
@@ -1743,7 +1755,7 @@ test('ten releases, offline reclaim and a later rollback retain both copies and 
       firstBytes = fs.readFileSync(firstTrial)
     } else if (i < 10) {
       live = version
-      await until(() => read(join(f.store, 'supervisor/current/version.json')).version === live, 'copy rotation')
+      await until(() => currentCopy(f) === live, 'copy rotation')
     }
     running.child.kill('SIGTERM')
     await running.exit

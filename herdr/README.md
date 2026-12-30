@@ -1,7 +1,7 @@
 # Automagik Herdr
 
 Autonomous teams of coding agents across harnesses (Claude Code, Codex, Antigravity, Kimi, Oh My Pi…)
-with a main bot, captains and members, running in [Herdr](https://dev.herdr.app).
+with a main bot, captains and members, running in [Herdr](https://herdr.dev).
 
 The pack lives in the [Automagik monorepo](https://github.com/automagik-si/automagik) under
 `herdr/`, and ships on its releases with its one version (`v3.x`): a release carries the pack
@@ -18,7 +18,7 @@ On macOS or Linux with Node 22.7 or later:
 curl -fsSL https://raw.githubusercontent.com/automagik-si/automagik/main/herdr/install.sh | bash
 ```
 
-The installer checks Node and [Herdr](https://dev.herdr.app) (herdrdev's app, bundle id
+The installer checks Node and [Herdr](https://herdr.dev) (herdrdev's app, bundle id
 `dev.herdr.app`; another app named Herdr, penso/herdr-gpui, is a different app and does not load this pack).
 If Herdr is missing, it asks before running Herdr's own installer,
 `curl -fsSL https://releases.herdr.dev/app/install.sh | sh`, which needs no root: on macOS (Apple
@@ -2557,7 +2557,7 @@ already running may need a restart to load the hook: `am restart <bot>` (or the 
 
 ### Requirements
 
-- macOS, Herdr and herdr-core (`hc`).
+- macOS or Linux, Herdr and herdr-core (`hc`).
 - Node 22.7 or later, or Bun, for the CLI, the briefing and updates, found automatically
   (`bin/run.sh`: node on PATH, nvm, Homebrew, then bun), even where PATH has no node.
   install.sh needs Node. The sidebar works without either, but its update check needs Node.
@@ -2615,16 +2615,17 @@ same pipeline.
 
 ### Manual install
 
-Without the installer, from a checkout: the bot mod alone, which is the sidebar without the rest
-of the pack (for the rest, copy each folder of the table above the same way, and see
+Without the installer, from a checkout: the four mods the `automagik` layout names (for the rest of
+the pack, copy each folder of the table above the same way, and see
 [Wiring](#wiring-your-layout)):
 
 ```bash
-cp -R mods/am-sidebar ~/.config/herdr-app/mods/
-mkdir -p ~/.config/herdr-app/layouts ~/.local/bin
+mkdir -p ~/.config/herdr-app/mods ~/.config/herdr-app/layouts ~/.local/bin
+for m in am-sidebar am-footer am-back-forward am-markdown; do cp -R "mods/$m" ~/.config/herdr-app/mods/; done
 cp ../herdr-layout/layouts/automagik.json ~/.config/herdr-app/layouts/
 herdr-app do layout.switch '{"name":"automagik"}'
 ln -s ~/.config/herdr-app/mods/am-sidebar/bin/automagik-herdr ~/.local/bin/automagik-herdr
+ln -s ~/.config/herdr-app/mods/am-sidebar/bin/automagik-herdr ~/.local/bin/am
 ```
 
 Herdr never overwrites a mod folder that is already there. If you run your own

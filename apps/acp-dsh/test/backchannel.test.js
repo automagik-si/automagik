@@ -357,8 +357,8 @@ test('the bridge lists the preset\'s tools, never the mirror, and hides file wri
   }
 })
 
-test('read-only ACP hides Office outputs and user-terminal observations', () => {
-  const names = ['office_convert', 'office_recalculate', 'office_render', 'user_terminal_list', 'user_terminal_read']
+test('read-only ACP hides document outputs and user-terminal observations', () => {
+  const names = ['document_convert', 'document_recalculate', 'document_render', 'user_terminal_list', 'user_terminal_read']
   const definitions = names.map(name => ({ name, description: name, parameters: { type: 'object' } }))
   const readonly = host({ sandbox: 'read-only', definitions })
   assert.deepEqual(offeredTools(readonly.ctx, readonly.agent).map(tool => tool.name), [])
