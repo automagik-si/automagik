@@ -79,6 +79,20 @@
     "disabled": false
   },
   {
+    "clientId": "void",
+    "name": "Void",
+    "applicationType": "native",
+    "tokenEndpointAuthMethod": "none",
+    "redirectUris": [
+      "http://127.0.0.1:49152/auth/oidc/callback",
+      "http://localhost:7777/auth/oidc/callback"
+    ],
+    "scopes": ["openid", "profile"],
+    "grantTypes": ["authorization_code"],
+    "skipConsent": false,
+    "disabled": false
+  },
+  {
     "clientId": "workit-cli",
     "name": "Workit CLI",
     "applicationType": "native",
