@@ -1371,7 +1371,7 @@ jobs:
           # cannot be opened does not hold the retry back; the job then fails.
           alarm=0
           gh issue create --repo "${GITHUB_REPOSITORY}" --title "Release ${tag} has no desktop app" --label bug --label priority:p1 \
-            --body "The desktop app of ${tag} was not published. Installed apps stay on the version they have, and take no plugin patch based on ${tag}. Run: ${RUN_URL}. When the desktop publish job ran and refused, one more build is dispatched, and repeated for about a day while no runner takes it. Close this once latest-mac.yml and latest-linux.yml are on the release. To build it by hand: ${again}" || alarm=1
+            --body "The desktop app of ${tag} was not published. Installed apps stay on the version they have, and take no plugin patch based on ${tag}. Run: ${RUN_URL}. When the desktop publish job ran and refused, and nobody cancelled this run, one more build is dispatched, and repeated for about a day while no runner takes it: the run's last job says whether. Close this once latest-mac.yml and latest-linux.yml are on the release. To build it by hand: ${again}" || alarm=1
           publish=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
             --jq '.jobs[] | select(.name | test("Desktop / Publish v"))
               | if .conclusion == "failure" and any(.steps[]?; .conclusion == "failure") then "refused" else "\(.conclusion), no step of it failed" end')
@@ -1415,6 +1415,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       actions: write
+      contents: read
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.cut.outputs.version }}
@@ -1424,6 +1425,17 @@ jobs:
         run: |
           set -euo pipefail
           tag="v${VERSION}"
+          # Looked at again: this job can be run again by hand, long after the look. A release withdrawn
+          # meanwhile must not come back, and one that has its app needs none.
+          if ! assets=$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets \
+            --jq '.assets[].name' 2>&1); then
+            echo "::error ::could not read ${tag}: ${assets}"
+            exit 1
+          fi
+          if grep -qE '^latest(-mac|-linux)?\.yml$' <<< "${assets}"; then
+            echo "::warning ::${tag} has a desktop feed by now, so nothing is dispatched"
+            exit 0
+          fi
           # The workflow file comes from dev, the build from the tag: an older tag's copy of this
           # workflow needs no new input, and the build is the exact commit that was released.
           gh workflow run desktop-build.yml --repo "${GITHUB_REPOSITORY}" --ref dev \

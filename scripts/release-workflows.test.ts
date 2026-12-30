@@ -470,7 +470,10 @@ describe('the desktop publish retry', () => {
     expect(runs('success', { version: '' })).toBe(false);
     for (const lane of ['plugins', 'herdr', 'pocket', 'am', 'meter']) expect(runs('skipped', { lane })).toBe(false);
     expect(runs('skipped', { event: 'workflow_dispatch', inputs: { desktop: false } })).toBe(false);
-    expect(runs('failure', { event: 'repository_dispatch' })).toBe(true); // Follow Omni's release.
+    // Follow Omni's release, with the input's default: it names none, and a missing one is false on GitHub.
+    const { desktop } = parsed.on.workflow_call.inputs;
+    expect(desktop.default).toBe(true);
+    expect(runs('failure', { event: 'repository_dispatch', inputs: { desktop: desktop.default } })).toBe(true);
     expect(retry.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write' });
     // A look with a condition, or a second step, could be skipped in a cancelled run: the build is not here.
     expect(retry.steps.map((step: { if?: string }) => step.if)).toEqual([undefined]);
@@ -483,7 +486,7 @@ describe('the desktop publish retry', () => {
     expect(retry.outputs).toEqual({ rebuild: `\${{ steps.${look.id}.outputs.rebuild }}` });
     expect(rebuild.needs).toEqual(['cut', 'desktop-retry']);
     expect(rebuild.if).toBe("${{ !cancelled() && needs.desktop-retry.outputs.rebuild == 'true' }}");
-    expect(rebuild.permissions).toEqual({ actions: 'write' });
+    expect(rebuild.permissions).toEqual({ actions: 'write', contents: 'read' });
     expect(rebuild.steps.map((step: { if?: string }) => step.if)).toEqual([undefined]);
     for (const name of ['GH_TOKEN', 'VERSION', 'PRERELEASE']) expect(rebuild.env[name]).toBe(retry.env[name]);
   });
@@ -521,6 +524,21 @@ describe('the desktop publish retry', () => {
       expect(gh.calls().some(call => call.startsWith('workflow run'))).toBe(false);
     } finally {
       gh.cleanup();
+    }
+  });
+
+  test('the build job run again by hand looks at the release once more', () => {
+    for (const [release, status, said] of [[{ missing: true }, 1, 'could not read v9.9.9: release not found'], [{ failView: 'HTTP 500' }, 1, 'could not read v9.9.9: HTTP 500'],
+      [{ feeds: ['latest-mac.yml'] }, 0, 'has a desktop feed by now'], [{ feeds: [] }, 0, 'dispatched desktop-build.yml']] as const) {
+      const gh = fakeGh(release as Parameters<typeof fakeGh>[0]);
+      try {
+        const run = gh.run(runOf(lines, rebuild.steps[0].name), failed);
+        expect(run.status).toBe(status);
+        expect(run.out).toContain(said);
+        expect(gh.calls().filter(call => call.startsWith('workflow run')).length).toBe(said.startsWith('dispatched') ? 1 : 0);
+      } finally {
+        gh.cleanup();
+      }
     }
   });
 
