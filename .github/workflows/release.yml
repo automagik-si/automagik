@@ -1302,12 +1302,14 @@ jobs:
   desktop-retry:
     name: Retry the desktop publish
     needs: [cut, desktop]
-    # The desktop job did not succeed: one fresh dispatch of the same version, and only while the release
-    # has no desktop feed. The publish job refuses a second feed, so a retry can never replace one.
-    # No run is re-run: the dispatch builds the tag again and publishes the feed it was missing.
-    # A build no runner took ends the desktop job as cancelled, not failed (v3.207.0's Mac build);
-    # !cancelled() is about this run, which a person cancelled, and then nothing is retried.
-    if: ${{ !cancelled() && needs.cut.outputs.version != '' && (needs.desktop.result == 'failure' || needs.desktop.result == 'cancelled') }}
+    # Every full release that was to have an app: this looks at the release itself, whatever the desktop
+    # job ended as. With !cancelled() and the job's result as the condition, GitHub skipped this job each
+    # time no runner took the Mac build (v3.205.0, v3.207.0, v3.211.0, v3.212.0, v3.214.0), and nobody
+    # was told that the release had no app: installed apps then take no plugin patch of that line either.
+    # No feed: an issue says so, and one fresh dispatch builds the tag again. The publish job refuses a
+    # second feed, so a retry can never replace one. No run is re-run. Nothing is dispatched unless the
+    # publish job ran and refused: in a run a person cancelled it did not.
+    if: ${{ always() && needs.cut.outputs.version != '' && needs.cut.outputs.lane == 'full' && (github.event_name == 'push' || inputs.desktop != false) }}
     runs-on: >-
       ${{
         (
@@ -1335,10 +1337,13 @@ jobs:
     permissions:
       actions: write
       contents: read
+      issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.cut.outputs.version }}
       PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
+      DESKTOP: ${{ needs.desktop.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Dispatch one rebuild when the release has no feed
         run: |
@@ -1352,14 +1357,29 @@ jobs:
           fi
           feeds=$(grep -E '^latest(-mac|-linux)?\.yml$' <<< "${assets}" || true)
           if [[ -n "${feeds}" ]]; then
-            echo "::warning ::${tag} already carries a desktop feed, so no second build is dispatched, but its desktop job did not succeed: check that its downloads are complete and that it is Latest"
+            [[ "${DESKTOP}" == success ]] ||
+              echo "::warning ::${tag} already carries a desktop feed, so no second build is dispatched, but its desktop job did not succeed: check that its downloads are complete and that it is Latest"
             exit 0
+          fi
+          again="gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f attempt=1"
+          echo "::error ::${tag} has no desktop app"
+          # The issue first, so that a retry that cannot start is not silent either. An issue that
+          # cannot be opened does not hold the retry back; the job then fails.
+          alarm=0
+          gh issue create --repo "${GITHUB_REPOSITORY}" --title "Release ${tag} has no desktop app" --label bug --label priority:p1 \
+            --body "The desktop app of ${tag} was not published. Installed apps stay on the version they have, and take no plugin patch based on ${tag}. Run: ${RUN_URL}. When the desktop publish job ran and refused, one more build is dispatched, and repeated for about a day while no runner takes it. Close this once latest-mac.yml and latest-linux.yml are on the release. To build it by hand: ${again}" || alarm=1
+          publish=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | test("Desktop / Publish v")) | .conclusion')
+          if [[ "${publish}" != failure ]]; then
+            echo "::warning ::the desktop publish of ${tag} did not run and refuse (${publish:-no such job}), so nothing is dispatched. To build it: ${again}"
+            exit "${alarm}"
           fi
           # The workflow file comes from dev, the build from the tag: an older tag's copy of this
           # workflow needs no new input, and the build is the exact commit that was released.
           gh workflow run desktop-build.yml --repo "${GITHUB_REPOSITORY}" --ref dev \
             -f ref="${tag}" -f publish=true -f replace=false -f prerelease="${PRERELEASE}" -f attempt=1
           echo "dispatched desktop-build.yml for ${tag}"
+          exit "${alarm}"
 
   list:
     name: List it in the market index; main follows
