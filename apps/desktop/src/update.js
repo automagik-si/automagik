@@ -78,7 +78,8 @@ export function feedFileOf(platform) {
 export function updateMode({ packaged, platform, env, resources }) {
   if (!packaged || env.OMNI_DESKTOP_UPDATES === 'off') return null
   if (platform === 'darwin' || platform === 'win32') return 'auto'
-  if (platform === 'linux') return env.APPIMAGE ? 'auto' : packageTypeOf(resources) === 'deb' ? 'deb' : 'notify'
+  // The package says it first: APPIMAGE can come from another program that opened this one.
+  if (platform === 'linux') return packageTypeOf(resources) === 'deb' ? 'deb' : env.APPIMAGE ? 'auto' : 'notify'
   return null
 }
 

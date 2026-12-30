@@ -158,6 +158,9 @@ test('a packaged deb downloads its update (deb); the AppImage, macOS and Windows
   assert.equal(updateMode({ packaged: true, platform: 'linux', env: {}, resources }), 'deb')
   assert.equal(updatesEnabled({ packaged: true, platform: 'linux', env: {}, resources }), true)
   assert.equal(updateMode({ packaged: true, platform: 'linux', env: { APPIMAGE: '/x.AppImage' } }), 'auto')
+  assert.equal(updateMode({ packaged: true, platform: 'linux', env: { APPIMAGE: '/x.AppImage' }, resources: resourcesOf(t, null) }), 'auto')
+  // An AppImage that opens the deb hands its own APPIMAGE on.
+  assert.equal(updateMode({ packaged: true, platform: 'linux', env: { APPIMAGE: '/other.AppImage' }, resources }), 'deb')
   assert.equal(updateMode({ packaged: true, platform: 'darwin', env: {} }), 'auto')
   assert.equal(updateMode({ packaged: true, platform: 'win32', env: {} }), 'auto')
   for (const platform of ['linux', 'darwin', 'win32']) {
