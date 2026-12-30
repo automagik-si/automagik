@@ -7,10 +7,10 @@
 // command ever runs. The root step itself does run, as this user, with a PATH that holds only the
 // fakes and the few tools it needs.
 import assert from 'node:assert/strict'
-import { spawn as realSpawn } from 'node:child_process'
+import { execFileSync, spawn as realSpawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { EventEmitter } from 'node:events'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -328,14 +328,20 @@ function rootStep(t, managers) {
   const calls = join(dir, 'calls')
   mkdirSync(bin)
   mkdirSync(scratch)
-  for (const tool of ['chmod', 'cp', 'mktemp', 'rm', 'sha512sum']) {
+  for (const tool of ['chmod', 'cp', 'dd', 'mktemp', 'rm', 'sha512sum', 'stat']) {
     symlinkSync(['/usr/bin', '/bin'].map(root => join(root, tool)).find(existsSync), join(bin, tool))
   }
+  // What others may do with root's copy, while it is checked and when it is installed.
+  const modes = join(dir, 'modes')
+  const checksum = realpathSync(join(bin, 'sha512sum'))
+  rmSync(join(bin, 'sha512sum'))
+  writeFileSync(join(bin, 'sha512sum'), `#!/bin/sh\nstat -c %a '${scratch}'/automagik-update.* >> '${modes}'\nexec '${checksum}' "$@"\n`, { mode: 0o755 })
   for (const [name, code] of Object.entries(managers)) {
-    writeFileSync(join(bin, name), `#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' "${name} $*" >> '${calls}'\ncp "$last" '${join(dir, 'installed')}'\nexit ${code}\n`, { mode: 0o755 })
+    writeFileSync(join(bin, name), `#!/bin/sh\nfor last; do :; done\nprintf '%s\\n' "${name} $*" >> '${calls}'\nstat -c %a "\${last%/*}" "$last" >> '${modes}'\ncp "$last" '${join(dir, 'installed')}'\nexit ${code}\n`, { mode: 0o755 })
   }
   return {
     scratch,
+    modes: () => (existsSync(modes) ? readFileSync(modes, 'utf8').trim().split('\n') : []),
     calls: () => (existsSync(calls) ? readFileSync(calls, 'utf8').trim().split('\n') : []),
     installed: () => (existsSync(join(dir, 'installed')) ? readFileSync(join(dir, 'installed'), 'utf8') : null),
     pkexec: fakePkexec(([, program, ...args]) => realSpawn(program, args, { stdio: 'ignore', env: { PATH: bin, TMPDIR: scratch } })),
@@ -352,6 +358,7 @@ for (const [managers, command] of [[{ 'apt-get': 0, dpkg: 0 }, /^apt-get .*\bins
     assert.match(root.calls()[0], command)
     assert.ok(!root.calls()[0].includes(h.dir), "the package is installed from root's own copy, not the person's cache")
     assert.equal(root.installed(), `the ${NEXT} package`)
+    assert.deepEqual(root.modes(), ['700', '755', '644'], "root's alone until it is checked, then readable and never writable by others")
     assert.deepEqual(readdirSync(root.scratch), [], 'the copy is gone')
     assert.equal(h.prompts.length, 1)
   })
@@ -378,6 +385,21 @@ test('a package changed after the download was checked is refused before anythin
   assert.deepEqual(readdirSync(root.scratch), [])
   assert.deepEqual(h.states.at(-1), notice)
 })
+
+for (const [what, put] of [
+  ['a link', (file, dir) => { renameSync(file, join(dir, 'kept')); symlinkSync(join(dir, 'kept'), file) }],
+  ['a pipe', (file) => { rmSync(file); execFileSync('mkfifo', [file]) }],
+]) {
+  test(`${what} where the download was is refused: root never reads through it`, linux, async (t) => {
+    const root = rootStep(t, { 'apt-get': 0, dpkg: 0 })
+    const h = await start(t, { pkexec: root.pkexec })
+    await downloaded(h)
+    put(h.updater.downloadedUpdateHelper.file, folder(t))
+    assert.equal(await h.updates.installPackage(), false)
+    assert.deepEqual([root.calls(), root.modes()], [[], []], 'nothing was copied, checked or installed')
+    assert.deepEqual(readdirSync(root.scratch), [])
+  })
+}
 
 // main.js is the Electron entry and cannot be imported under node --test: its restart runs here
 // from source, over fakes.

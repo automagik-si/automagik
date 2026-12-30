@@ -8,7 +8,9 @@ import { closeSync, openSync } from 'node:fs'
 
 // The one command that runs as root: $1 is the package, $2 its sha512 in hex. The download sits in
 // a folder the person's programs can write, so root takes its own copy and checks that copy
-// against the release's sha512 before anything installs. apt-get settles the package's
+// against the release's sha512 before anything installs. Until then the copy is root's alone, and only
+// a plain file is taken: a link there could lead root to a file only root may read, and a pipe or a
+// device would never end. Then apt's own user may read it. apt-get settles the package's
 // dependencies before it unpacks, so a package that cannot install leaves the old one whole; it
 // never removes another package, and needrestart does not restart the machine's services for it.
 // pkexec clears the environment, so TMPDIR is unset there and PATH is its own.
@@ -16,9 +18,11 @@ const ROOT_STEP = `set -eu
 umask 022
 work=$(mktemp -d "\${TMPDIR:-/var/tmp}/automagik-update.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-chmod 755 "$work"
-cp -- "$1" "$work/automagik.deb"
+[ -f "$1" ] && [ ! -L "$1" ] || { echo 'the package is not a plain file' >&2; exit 65; }
+dd if="$1" of="$work/automagik.deb" bs=1M iflag=nofollow,nonblock status=none || { echo 'the package could not be copied' >&2; exit 65; }
 printf '%s  %s\\n' "$2" "$work/automagik.deb" | sha512sum -c - >/dev/null || { echo 'the package is not the one that was downloaded' >&2; exit 65; }
+chmod 644 "$work/automagik.deb"
+chmod 755 "$work"
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 if command -v apt-get >/dev/null 2>&1; then
   apt-get -o DPkg::Lock::Timeout=60 install -y --no-remove "$work/automagik.deb"
