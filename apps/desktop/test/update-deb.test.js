@@ -50,20 +50,22 @@ class NodeExecutor extends executorModule.ElectronHttpExecutor {
 
 // The release's files as electron-builder writes them: the feed's path is the AppImage, and the
 // deb is one of its files. `served` may differ from what the feed says. With `latest` it is one
-// folder that holds only that version, as a feed override is.
-async function feedServer(t, { served = bytesOf, latest } = {}) {
+// folder whose feed names only that version, as a feed override is; an older package stays in it.
+async function feedServer(t, { served = bytesOf, latest, hold } = {}) {
   const requests = []
-  const server = http.createServer((request, response) => {
+  const server = http.createServer(async (request, response) => {
     const path = new URL(request.url, 'http://x').pathname
     requests.push(path)
     const [, tag, file] = latest ? ['', `v${latest()}`, path.slice(1)] : path.split('/')
     const version = tag.slice(1)
+    await hold?.(file)
     if (file === 'latest-linux.yml') {
       const image = sha512(Buffer.from('image'))
       const bytes = bytesOf(version)
       return response.end(`version: ${version}\nfiles:\n  - url: Automagik-${version}-linux-x86_64.AppImage\n    sha512: ${image}\n    size: 5\n  - url: ${debName(version)}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\npath: Automagik-${version}-linux-x86_64.AppImage\nsha512: ${image}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`)
     }
-    if (file === debName(version)) return response.end(served(version))
+    const named = latest ? [NEXT, LATER].find(older => file === debName(older)) : version
+    if (file === debName(named)) return response.end(served(named))
     response.statusCode = 404
     response.end()
   })
@@ -127,9 +129,9 @@ function resourcesOf(t, type = 'deb') {
   return dir
 }
 
-async function start(t, { pkexec = fakePkexec(), served, latest, releases = () => [NEXT, CURRENT] } = {}) {
+async function start(t, { pkexec = fakePkexec(), served, latest, hold, releases = () => [NEXT, CURRENT] } = {}) {
   const dir = folder(t)
-  const feed = await feedServer(t, { served, latest })
+  const feed = await feedServer(t, { served, latest, hold })
   const { updater, app } = debUpdater(dir, feed)
   const states = []
   const closed = []
@@ -329,6 +331,52 @@ test('with a feed of its own, only the release that did not install waits: the n
   assert.equal(h.updates.ready, LATER)
   assert.equal(h.updates.mode, 'deb')
   assert.equal(h.prompts.length, 1)
+})
+
+test('a look that answers after the person cancelled does not bring the refused release back', async (t) => {
+  for (const custom of [false, true]) for (const second of [NEXT, LATER]) {
+    let out = NEXT
+    let looks = 0
+    const gates = {}
+    const gate = name => new Promise((resolve) => { gates[name] = resolve })
+    const package1 = gate('package'), look2 = gate('look')
+    const h = await start(t, { pkexec: fakePkexec(() => 126), ...(custom ? { latest: () => out } : {}), releases: () => [out, CURRENT],
+      hold: file => file === 'latest-linux.yml' ? ++looks === 2 && look2 : package1 })
+    await h.updates.check()
+    const first = h.updater.settled
+    out = second
+    const late = h.updates.check()
+    while (looks < 2) await new Promise(setImmediate)
+    gates.package()
+    assert.equal(await first, 'downloaded')
+    assert.equal(h.updates.ready, NEXT)
+    assert.equal(await h.updates.installPackage(), false)
+    const before = h.states.length
+    // Without the file it is downloaded once more, with its progress on screen.
+    rmSync(h.updater.downloadedUpdateHelper.file)
+    gates.look()
+    await late
+    assert.equal(await h.updater.settled, 'downloaded')
+    if (second === NEXT) {
+      assert.deepEqual([h.updates.ready, h.updates.mode], [null, 'notify'])
+      assert.ok(!h.states.slice(before).some(({ state }) => state === 'ready'))
+      assert.equal(h.states.at(-1).state, 'available')
+      h.updater.emit('error', new Error('no download is under way'))
+      assert.equal(h.states.at(-1).state, 'available', 'an error later on is no failed download')
+      out = LATER
+      await h.updates.check()
+      assert.equal(await h.updater.settled, 'downloaded')
+    }
+    assert.deepEqual([h.updates.ready, h.updates.mode], [LATER, 'deb'])
+    assert.equal(h.prompts.length, 1)
+  }
+})
+
+test('Restart does nothing while the notice stands, whatever else is said', async () => {
+  const h = restartOf({ mode: 'notify', installs: () => assert.fail('no prompt') })
+  h.installUpdate()
+  await settle()
+  assert.deepEqual([h.events, h.quitting()], [[], false])
 })
 
 test('a feed that names nothing newer says so: Force update waits for no download', async (t) => {

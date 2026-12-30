@@ -485,6 +485,14 @@ export function startUpdates({
       report({ state: 'idle' })
     }
     if (!newer(pending)) return discardStale(pending)
+    // A look that began before the person refused can still bring that release again. The notice
+    // stays then; any other release is one to offer, and never both at once.
+    if (pending === refused) {
+      pending = null
+      fetching = false
+      return report({ version: refused, state: 'available', page })
+    }
+    refused = null
     ready = pending
     fetching = false
     downloadRetries = 0
