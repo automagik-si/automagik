@@ -163,11 +163,16 @@ describe('Worker + D1 identity', () => {
       expect(next.origin + next.pathname).toBe(redirect_uri);
       expect(next.searchParams.get('state')).toBe('test-state');
       const authCode = next.searchParams.get('code')!;
+      expect(authCode).toBeTruthy();
       if (index === 0) {
         const wrongRedirect = await exchange(authCode, {
           client_id: 'void', redirect_uri: 'http://127.0.0.1:7778/auth/oidc/callback',
         });
         expect(wrongRedirect.status).toBe(400);
+        // A missing or unknown code is a 400 too: only this reason proves the address was compared.
+        expect(await wrongRedirect.json()).toEqual({
+          error: 'invalid_grant', error_description: 'redirect_uri mismatch',
+        });
         continue;
       }
       const issued = await jsonOK(await exchange(authCode, client));
@@ -186,21 +191,19 @@ describe('Worker + D1 identity', () => {
       sub: userId, nonce: 'test-nonce', [SIGN_IN_METHOD_CLAIM]: 'passkey',
     });
 
-    for (const uri of [
-      'http://localhost:7778/auth/oidc/callback',
-      'http://127.0.0.1:7777/callback',
-      'http://example.com:7777/auth/oidc/callback',
+    for (const [uri, error] of [
+      ['http://localhost:7778/auth/oidc/callback', 'invalid_redirect'],
+      ['http://127.0.0.1:7777/callback', 'invalid_redirect'],
+      ['http://example.com:7777/auth/oidc/callback', 'invalid_request'],
     ]) {
       const response = await request(authorization({ client_id: 'void', redirect_uri: uri }));
       const body = await response.text();
-      if (response.status === 200) {
-        const errorURL = new URL(JSON.parse(body).url);
-        expect(errorURL.origin).toBe(origin);
-        expect(errorURL.searchParams.has('error')).toBe(true);
-        expect(errorURL.searchParams.has('code')).toBe(false);
-      } else {
-        expect(response.status, body).toBeGreaterThanOrEqual(400);
-      }
+      // The refusal is a 200 that names the service's own error page; a crash is not a refusal.
+      expect(response.status, body).toBe(200);
+      const errorURL = new URL(JSON.parse(body).url);
+      expect(errorURL.origin + errorURL.pathname).toBe(origin + '/api/auth/error');
+      expect(errorURL.searchParams.get('error')).toBe(error);
+      expect(errorURL.searchParams.has('code')).toBe(false);
       expect(response.headers.get('location')).toBeNull();
     }
   });
