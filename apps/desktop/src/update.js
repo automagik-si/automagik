@@ -426,7 +426,7 @@ export function startUpdates({
   let refused = null
   const newer = version => compareVersions(version, current) > 0
   if (auto) {
-    updater.autoDownload = true
+    updater.autoDownload = !deb // check() starts the deb's download itself.
     updater.autoInstallOnAppQuit = !deb
     updater.allowDowngrade = false
     updater.logger = log
@@ -602,12 +602,12 @@ export function startUpdates({
         }
       }
       log.info(`update check: ${update.version ?? 'a release from the feed override'} is out`)
-      if (refused !== null && (update.version ?? await versionAt(update.url)) !== refused) refused = null
-      if (!auto || refused !== null) {
-        const version = update.version ?? refused
+      if (update.version !== null && update.version !== refused) refused = null
+      const offer = version => {
         report({ version, state: 'available', page: update.page })
         return { result: 'found', version }
       }
+      if (!auto || (refused !== null && update.version !== null)) return offer(update.version)
       pending = update.version
       page = update.page
       // GitHub's download host answers a request for several ranges at once with 501, which
@@ -615,31 +615,29 @@ export function startUpdates({
       updater.setFeedURL({ provider: 'generic', url: update.url, useMultipleRangeRequest: false })
       const answer = await updater.checkForUpdates()
       // A download that fails is told by the updater's error event; its promise says it once more.
-      const download = answer?.downloadPromise?.catch(() => {}).then(() => { if (downloading === download) downloading = null })
-      downloading = download ?? null
+      answer?.downloadPromise?.catch(() => {})
       quickRetries = 0
       // The feed itself may name nothing newer: then nothing downloads, and nobody waits for it.
       if (answer?.isUpdateAvailable === false) return { result: 'latest' }
-      return { result: 'found', version: update.version }
+      if (!deb) return { result: 'found', version: update.version }
+      // Only this answer tells which release a feed override holds. The one that did not install is not
+      // downloaded again; any other is, from this same answer: a second read could name another.
+      pending = update.version ?? answer.updateInfo.version
+      if (pending === refused) {
+        pending = null
+        fetching = false
+        return offer(refused)
+      }
+      refused = null
+      const download = updater.downloadUpdate().catch(() => {}).then(() => { if (downloading === download) downloading = null })
+      downloading = download
+      return { result: 'found', version: pending }
     } catch (error) {
       log.warn(`update check: ${error?.message ?? error}`)
       const soon = retryLater(error)
       return soon ? { result: 'error', retrying: true } : { result: 'error' }
     } finally {
       busy = false
-    }
-  }
-
-  // The version a feed override names, read without downloading: only the feed itself tells whether it
-  // still holds the release that did not install.
-  async function versionAt(url) {
-    updater.autoDownload = false
-    try {
-      updater.setFeedURL({ provider: 'generic', url, useMultipleRangeRequest: false })
-      return (await updater.checkForUpdates())?.updateInfo?.version ?? null
-    } finally {
-      updater.autoDownload = true
-      fetching = false
     }
   }
 
