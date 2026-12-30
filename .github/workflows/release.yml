@@ -1302,12 +1302,93 @@ jobs:
   desktop-retry:
     name: Retry the desktop publish
     needs: [cut, desktop]
-    # The desktop job did not succeed: one fresh dispatch of the same version, and only while the release
-    # has no desktop feed. The publish job refuses a second feed, so a retry can never replace one.
-    # No run is re-run: the dispatch builds the tag again and publishes the feed it was missing.
-    # A build no runner took ends the desktop job as cancelled, not failed (v3.207.0's Mac build);
-    # !cancelled() is about this run, which a person cancelled, and then nothing is retried.
-    if: ${{ !cancelled() && needs.cut.outputs.version != '' && (needs.desktop.result == 'failure' || needs.desktop.result == 'cancelled') }}
+    # Every full release that was to have an app: this looks at the release itself, whatever the desktop
+    # job ended as. With !cancelled() and the job's result as the condition, GitHub skipped this job each
+    # time no runner took the Mac build (v3.205.0, v3.207.0, v3.211.0, v3.212.0, v3.214.0), and nobody
+    # was told that the release had no app: installed apps then take no plugin patch of that line either.
+    # No feed: an issue says so, and one fresh dispatch builds the tag again. The publish job refuses a
+    # second feed, so a retry can never replace one. No run is re-run. The issue is opened always. The
+    # build is a job of its own, desktop-rebuild: only when a step of the publish job ran and failed.
+    if: ${{ always() && needs.cut.outputs.version != '' && needs.cut.outputs.lane == 'full' && (github.event_name == 'push' || inputs.desktop != false) }}
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    outputs:
+      rebuild: ${{ steps.look.outputs.rebuild }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.cut.outputs.version }}
+      PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
+      DESKTOP: ${{ needs.desktop.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Open an issue when the release has no feed
+        id: look
+        run: |
+          set -euo pipefail
+          tag="v${VERSION}"
+          # Any failed read, a deleted release included, stops the retry: no dispatch blind.
+          if ! assets=$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets \
+            --jq '.assets[].name' 2>&1); then
+            echo "::error ::could not read ${tag}: ${assets}"
+            exit 1
+          fi
+          feeds=$(grep -E '^latest(-mac|-linux)?\.yml$' <<< "${assets}" || true)
+          if [[ -n "${feeds}" ]]; then
+            [[ "${DESKTOP}" == success ]] ||
+              echo "::warning ::${tag} already carries a desktop feed, so no second build is dispatched, but its desktop job did not succeed: check that its downloads are complete and that it is Latest"
+            exit 0
+          fi
+          # prerelease said each time: left out it is false, and a prerelease would become Latest.
+          again="gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f prerelease=${PRERELEASE} -f attempt=1"
+          echo "::error ::${tag} has no desktop app"
+          # The issue first, so that a retry that cannot start is not silent either. An issue that
+          # cannot be opened does not hold the retry back; the job then fails.
+          alarm=0
+          gh issue create --repo "${GITHUB_REPOSITORY}" --title "Release ${tag} has no desktop app" --label bug --label priority:p1 \
+            --body "The desktop app of ${tag} was not published. Installed apps stay on the version they have, and take no plugin patch based on ${tag}. Run: ${RUN_URL}. When the desktop publish job ran and refused, and nobody cancelled this run, one more build is dispatched, and repeated for about a day while no runner takes it: the run's last job says whether. Close this once latest-mac.yml and latest-linux.yml are on the release. To build it by hand: ${again}" || alarm=1
+          publish=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/${GITHUB_RUN_ATTEMPT}/jobs?per_page=100" \
+            --jq '.jobs[] | select(.name | test("Desktop / Publish v"))
+              | if .conclusion == "failure" and any(.steps[]?; .conclusion == "failure") then "refused" else "\(.conclusion), no step of it failed" end')
+          if [[ "${publish}" == refused ]]; then
+            echo "rebuild=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "::warning ::the desktop publish of ${tag} did not run and refuse (${publish:-no such job}), so nothing is dispatched. To build it: ${again}"
+          fi
+          exit "${alarm}"
+
+  desktop-rebuild:
+    name: Build the missing desktop app again
+    needs: [cut, desktop-retry]
+    # Also when the issue could not be opened, but never in a run a person cancelled, whenever they did.
+    # Only a job's condition asks about the run: in a step of an always() job, cancelled() is about that
+    # job and stays false. A build no runner took does not make it true (v3.214.0's publish job ran).
+    if: ${{ !cancelled() && needs.desktop-retry.outputs.rebuild == 'true' }}
     runs-on: >-
       ${{
         (
@@ -1340,19 +1421,19 @@ jobs:
       VERSION: ${{ needs.cut.outputs.version }}
       PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
     steps:
-      - name: Dispatch one rebuild when the release has no feed
+      - name: Dispatch one rebuild when the publish ran and refused
         run: |
           set -euo pipefail
           tag="v${VERSION}"
-          # Any failed read, a deleted release included, stops the retry: no dispatch blind.
+          # Looked at again: this job can be run again by hand, long after the look. A release withdrawn
+          # meanwhile must not come back, and one that has its app needs none.
           if ! assets=$(gh release view "${tag}" --repo "${GITHUB_REPOSITORY}" --json assets \
             --jq '.assets[].name' 2>&1); then
             echo "::error ::could not read ${tag}: ${assets}"
             exit 1
           fi
-          feeds=$(grep -E '^latest(-mac|-linux)?\.yml$' <<< "${assets}" || true)
-          if [[ -n "${feeds}" ]]; then
-            echo "::warning ::${tag} already carries a desktop feed, so no second build is dispatched, but its desktop job did not succeed: check that its downloads are complete and that it is Latest"
+          if grep -qE '^latest(-mac|-linux)?\.yml$' <<< "${assets}"; then
+            echo "::warning ::${tag} has a desktop feed by now, so nothing is dispatched"
             exit 0
           fi
           # The workflow file comes from dev, the build from the tag: an older tag's copy of this

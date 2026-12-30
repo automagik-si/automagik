@@ -406,4 +406,5 @@ jobs:
     permissions:
       contents: write
       actions: write # release.yml dispatches the stable release's server image.
+      issues: write # release.yml opens one for a release without its desktop app.
     secrets: inherit
