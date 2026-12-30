@@ -49,23 +49,22 @@ class NodeExecutor extends executorModule.ElectronHttpExecutor {
 }
 
 // The release's files as electron-builder writes them: the feed's path is the AppImage, and the
-// deb is one of its files. `served` may differ from what the feed says. With `latest` it is one
-// folder whose feed names only that version, as a feed override is; an older package stays in it.
-async function feedServer(t, { served = bytesOf, latest, hold, imageOnly } = {}) {
+// deb is one of its files. `served` may differ from what the feed says, and `names` is
+// a version the feed names in place of its release's own.
+async function feedServer(t, { served = bytesOf, names, hold, imageOnly } = {}) {
   const requests = []
   const server = http.createServer(async (request, response) => {
     const path = new URL(request.url, 'http://x').pathname
     requests.push(path)
-    const [, tag, file] = latest ? ['', `v${latest()}`, path.slice(1)] : path.split('/')
-    const version = tag.slice(1)
+    const [, tag, file] = path.split('/')
+    const version = names?.() ?? tag.slice(1)
     await hold?.(file)
     if (file === 'latest-linux.yml') {
       const image = sha512(Buffer.from('image'))
       const bytes = bytesOf(version)
       return response.end(`version: ${version}\nfiles:\n  - url: Automagik-${version}-linux-x86_64.AppImage\n    sha512: ${image}\n    size: 5\n${imageOnly ? '' : `  - url: ${debName(version)}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n`}path: Automagik-${version}-linux-x86_64.AppImage\nsha512: ${image}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`)
     }
-    const named = latest ? [NEXT, LATER].find(older => file === debName(older)) : version
-    if (file === debName(named)) return response.end(served(named))
+    if (file === debName(version)) return response.end(served(version))
     response.statusCode = 404
     response.end()
   })
@@ -125,9 +124,9 @@ function resourcesOf(t, type = 'deb') {
   return dir
 }
 
-async function start(t, { pkexec = fakePkexec(), served, latest, hold, imageOnly, releases = () => [NEXT, CURRENT] } = {}) {
+async function start(t, { pkexec = fakePkexec(), served, names, hold, imageOnly, env = {}, releases = () => [NEXT, CURRENT] } = {}) {
   const dir = folder(t)
-  const feed = await feedServer(t, { served, latest, hold, imageOnly })
+  const feed = await feedServer(t, { served, names, hold, imageOnly })
   const { updater, app } = debUpdater(dir, feed)
   const states = []
   const closed = []
@@ -135,7 +134,7 @@ async function start(t, { pkexec = fakePkexec(), served, latest, hold, imageOnly
   const mode = updateMode({ packaged: true, platform: 'linux', env: {}, resources: resourcesOf(t) })
   assert.equal(mode, 'deb', 'the copy installed from the deb downloads its update')
   const updates = startUpdates({
-    updater, current: CURRENT, platform: 'linux', env: latest ? { OMNI_DESKTOP_UPDATE_FEED: feed.url } : {}, log: quiet, timers: noTimers, mode,
+    updater, current: CURRENT, platform: 'linux', env, log: quiet, timers: noTimers, mode,
     onState: state => states.push(state),
     releases: async () => releases().map(version => release(`v${version}`)),
     argv: ['/opt/Automagik/automagik.bin', '--no-sandbox', 'automagik://work/1'], processEnv,
@@ -310,68 +309,52 @@ test('a release after the one that did not install is downloaded again', async (
   assert.equal(h.prompts.length, 1)
 })
 
-test('with a feed of its own, only the release that did not install waits: the next one is downloaded', async (t) => {
-  let out = NEXT
-  const h = await start(t, { pkexec: fakePkexec(() => 126), latest: () => out })
-  const debs = () => h.feed.requests.filter(path => path.includes('.deb')).length
-  assert.deepEqual(await h.updates.check(), { result: 'found', version: NEXT })
-  assert.equal(await h.updater.settled, 'downloaded')
+test('a release that did not install is never offered again, also when a later one fails and is withdrawn', async (t) => {
+  let list = [NEXT, CURRENT]
+  const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => list, served: version => version === LATER ? Buffer.from('another') : bytesOf(version) })
+  await downloaded(h)
   assert.equal(await h.updates.installPackage(), false)
-  const before = debs()
-  assert.deepEqual(await h.updates.check(), { result: 'found', version: NEXT })
-  assert.equal(h.updates.mode, 'notify')
-  assert.equal(debs(), before, 'the refused release is not downloaded again')
-  out = LATER
+  list = [LATER, NEXT, CURRENT]
   await h.updates.check()
-  assert.equal(await h.updater.settled, 'downloaded')
-  assert.equal(h.updates.ready, LATER)
-  assert.equal(h.updates.mode, 'deb')
+  assert.equal(await h.updater.settled, 'ERR_CHECKSUM_MISMATCH')
+  list = [NEXT, CURRENT]
+  assert.deepEqual(await h.updates.check(), { result: 'found', version: NEXT })
+  assert.deepEqual([h.updates.ready, h.updates.mode, h.states.at(-1)], [null, 'notify', notice])
+  assert.equal(await h.updates.installPackage(), false)
   assert.equal(h.prompts.length, 1)
+})
+
+test('the deb takes no feed of its own: it reads the releases, as before', async (t) => {
+  const h = await start(t, { env: { OMNI_DESKTOP_UPDATE_FEED: 'http://127.0.0.1:1/' } })
+  await downloaded(h)
+  assert.deepEqual(h.feed.requests, [`/v${NEXT}/latest-linux.yml`, `/v${NEXT}/${debName(NEXT)}`])
 })
 
 test('one package at a time: a look during a download starts no other, and the prompt gets the one on screen', async (t) => {
-  for (const custom of [false, true]) {
-    let out = NEXT
-    let arrive
-    const held = new Promise((resolve) => { arrive = resolve })
-    const h = await start(t, { pkexec: fakePkexec(() => 126), ...(custom ? { latest: () => out } : {}), releases: () => [out, CURRENT],
-      hold: file => file === debName(NEXT) && held })
-    const looks = () => h.feed.requests.filter(path => path.endsWith('.yml')).length
-    await h.updates.check()
-    out = LATER
-    assert.equal((await h.updates.check()).result, 'found')
-    assert.equal(looks(), 1)
-    arrive()
-    assert.equal(await h.updater.settled, 'downloaded')
-    assert.deepEqual([h.updates.ready, h.states.at(-1).state], [NEXT, 'ready'])
-    assert.equal(await h.updates.installPackage(), false)
-    // The person refused that one; the next is found, downloaded and handed over in its turn.
-    await h.updates.check()
-    assert.equal(await h.updater.settled, 'downloaded')
-    assert.deepEqual([h.updates.ready, h.updates.mode, h.states.at(-1).state], [LATER, 'deb', 'ready'])
-    assert.equal(await h.updates.installPackage(), false)
-    assert.deepEqual(h.prompts.map(({ args }) => args.filter(arg => arg.endsWith('.deb')).map(file => basename(file))), [[debName(NEXT)], [debName(LATER)]])
-  }
-})
-
-test('a look at a feed of its own reads it once, so a feed that changes back never offers the refused one again', async (t) => {
-  const names = [NEXT]
-  const h = await start(t, { latest: () => (names.length > 1 ? names.shift() : names[0]), pkexec: fakePkexec(() => 126) })
+  let out = NEXT
+  let arrive
+  const held = new Promise((resolve) => { arrive = resolve })
+  const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => [out, CURRENT],
+    hold: file => file === debName(NEXT) && held })
   const looks = () => h.feed.requests.filter(path => path.endsWith('.yml')).length
   await h.updates.check()
+  out = LATER
+  assert.equal((await h.updates.check()).result, 'found')
+  assert.equal(looks(), 1)
+  arrive()
   assert.equal(await h.updater.settled, 'downloaded')
+  assert.deepEqual([h.updates.ready, h.states.at(-1).state], [NEXT, 'ready'])
   assert.equal(await h.updates.installPackage(), false)
-  names.unshift(LATER)
-  const before = looks()
-  assert.deepEqual(await h.updates.check(), { result: 'found', version: LATER })
-  assert.equal(looks(), before + 1)
+  // The person refused that one; the next is found, downloaded and handed over in its turn.
+  await h.updates.check()
   assert.equal(await h.updater.settled, 'downloaded')
-  assert.equal(h.updates.ready, LATER)
-  assert.equal(h.prompts.length, 1)
+  assert.deepEqual([h.updates.ready, h.updates.mode, h.states.at(-1).state], [LATER, 'deb', 'ready'])
+  assert.equal(await h.updates.installPackage(), false)
+  assert.deepEqual(h.prompts.map(({ args }) => args.filter(arg => arg.endsWith('.deb')).map(file => basename(file))), [[debName(NEXT)], [debName(LATER)]])
 })
 
 test('a feed with no deb in it fails at once: Force update does not wait for a download that never starts', async (t) => {
-  const h = await start(t, { latest: () => NEXT, imageOnly: true })
+  const h = await start(t, { imageOnly: true })
   const waits = []
   const answer = await forceUpdate({
     check: () => h.updates.check(), appReady: () => h.updates.ready !== null, appMode: () => h.updates.mode,
@@ -394,7 +377,7 @@ test('a look after a download that failed starts it again', async (t) => {
 
 test('a feed that names nothing newer says so: Force update waits for no download', async (t) => {
   for (const joined of [false, true]) {
-    const h = await start(t, { latest: () => CURRENT })
+    const h = await start(t, { names: () => CURRENT })
     const calls = []
     const first = joined ? h.updates.check() : null
     const answer = await forceUpdate({

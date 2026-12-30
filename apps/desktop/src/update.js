@@ -418,12 +418,13 @@ export function startUpdates({
   let cacheDir = null
   const deb = mode === 'deb'
   const auto = mode === 'auto' || deb
-  // The deb: the release's page, the install under way or done, the version it put in place, and
-  // the version that did not install.
+  // The deb: the release's page, the install under way or done, the version it put in place, the
+  // version on the notice because it did not install, and all of those until the app closes.
   let page = null
   let installing = null
   let installed = null
   let refused = null
+  const refusals = new Set()
   const newer = version => compareVersions(version, current) > 0
   if (auto) {
     updater.autoDownload = !deb // check() starts the deb's download itself.
@@ -580,7 +581,7 @@ export function startUpdates({
     clearFailed()
     busy = true
     try {
-      const override = auto ? feedOverride(env) : null
+      const override = auto && !deb ? feedOverride(env) : null // The deb reads the releases only, as ever.
       let update
       if (override) update = { version: null, url: override }
       else {
@@ -602,12 +603,11 @@ export function startUpdates({
         }
       }
       log.info(`update check: ${update.version ?? 'a release from the feed override'} is out`)
-      if (update.version !== null && update.version !== refused) refused = null
-      const offer = version => {
-        report({ version, state: 'available', page: update.page })
-        return { result: 'found', version }
+      refused = refusals.has(update.version) ? update.version : null
+      if (!auto || refused !== null) {
+        report({ version: update.version, state: 'available', page: update.page })
+        return { result: 'found', version: update.version }
       }
-      if (!auto || (refused !== null && update.version !== null)) return offer(update.version)
       pending = update.version
       page = update.page
       // GitHub's download host answers a request for several ranges at once with 501, which
@@ -619,19 +619,12 @@ export function startUpdates({
       quickRetries = 0
       // The feed itself may name nothing newer: then nothing downloads, and nobody waits for it.
       if (answer?.isUpdateAvailable === false) return { result: 'latest' }
-      if (!deb) return { result: 'found', version: update.version }
-      // Only this answer tells which release a feed override holds. The one that did not install is not
-      // downloaded again; any other is, from this same answer: a second read could name another.
-      pending = update.version ?? answer.updateInfo.version
-      if (pending === refused) {
-        pending = null
-        fetching = false
-        return offer(refused)
+      if (deb) {
+        // Its own step, so that its failure is a download's and is shown at once.
+        const download = updater.downloadUpdate().catch(() => {}).then(() => { if (downloading === download) downloading = null })
+        downloading = download
       }
-      refused = null
-      const download = updater.downloadUpdate().catch(() => {}).then(() => { if (downloading === download) downloading = null })
-      downloading = download
-      return { result: 'found', version: pending }
+      return { result: 'found', version: update.version }
     } catch (error) {
       log.warn(`update check: ${error?.message ?? error}`)
       const soon = retryLater(error)
@@ -653,6 +646,7 @@ export function startUpdates({
     }
     log.warn(`update: ${version} was not installed (${why}); ${current} stays, and its release page is in the notice`)
     refused = version
+    refusals.add(version)
     ready = null
     pending = null
     installing = null
