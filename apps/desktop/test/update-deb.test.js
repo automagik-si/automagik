@@ -49,22 +49,23 @@ class NodeExecutor extends executorModule.ElectronHttpExecutor {
 }
 
 // The release's files as electron-builder writes them: the feed's path is the AppImage, and the
-// deb is one of its files. `served` may differ from what the feed says, and `names` is
-// a version the feed names in place of its release's own.
-async function feedServer(t, { served = bytesOf, names, hold, imageOnly } = {}) {
+// deb is one of its files. `served` may differ from what the feed says, `names` is
+// a version the feed names in place of its release's own, and `packs` the version of its package.
+async function feedServer(t, { served = bytesOf, names, packs, hold, imageOnly } = {}) {
   const requests = []
   const server = http.createServer(async (request, response) => {
     const path = new URL(request.url, 'http://x').pathname
     requests.push(path)
     const [, tag, file] = path.split('/')
     const version = names?.() ?? tag.slice(1)
+    const pack = packs?.() ?? tag.slice(1)
     await hold?.(file)
     if (file === 'latest-linux.yml') {
       const image = sha512(Buffer.from('image'))
-      const bytes = bytesOf(version)
-      return response.end(`version: ${version}\nfiles:\n  - url: Automagik-${version}-linux-x86_64.AppImage\n    sha512: ${image}\n    size: 5\n${imageOnly ? '' : `  - url: ${debName(version)}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n`}path: Automagik-${version}-linux-x86_64.AppImage\nsha512: ${image}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`)
+      const bytes = bytesOf(pack)
+      return response.end(`version: ${version}\nfiles:\n  - url: Automagik-${version}-linux-x86_64.AppImage\n    sha512: ${image}\n    size: 5\n${imageOnly ? '' : `  - url: ${debName(pack)}\n    sha512: ${sha512(bytes)}\n    size: ${bytes.length}\n`}path: Automagik-${version}-linux-x86_64.AppImage\nsha512: ${image}\nreleaseDate: '2026-12-14T00:00:00.000Z'\n`)
     }
-    if (file === debName(version)) return response.end(served(version))
+    if (file === debName(pack)) return response.end(served(pack))
     response.statusCode = 404
     response.end()
   })
@@ -124,9 +125,9 @@ function resourcesOf(t, type = 'deb') {
   return dir
 }
 
-async function start(t, { pkexec = fakePkexec(), served, names, hold, imageOnly, env = {}, releases = () => [NEXT, CURRENT] } = {}) {
+async function start(t, { pkexec = fakePkexec(), served, names, packs, hold, imageOnly, env = {}, releases = () => [NEXT, CURRENT] } = {}) {
   const dir = folder(t)
-  const feed = await feedServer(t, { served, names, hold, imageOnly })
+  const feed = await feedServer(t, { served, names, packs, hold, imageOnly })
   const { updater, app } = debUpdater(dir, feed)
   const states = []
   const closed = []
@@ -337,14 +338,14 @@ test('every refused release stays refused: after two, the older one is not offer
   assert.deepEqual([h.updates.ready, h.updates.mode, h.prompts.length], [null, 'notify', 2])
 })
 
-for (const odd of [NEXT, `v${LATER}`]) test(`a release whose file names ${odd} is not downloaded, and nobody waits for it`, async (t) => {
+for (const [what, odd] of [['names', NEXT], ['names', `v${LATER}`], ['packs', NEXT]]) test(`a release whose file ${what} ${odd} is not downloaded, and nobody waits for it`, async (t) => {
   let list = [NEXT, CURRENT]
-  let names
-  const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => list, names: () => names })
+  let wrong
+  const h = await start(t, { pkexec: fakePkexec(() => 126), releases: () => list, [what]: () => wrong })
   await downloaded(h)
   assert.equal(await h.updates.installPackage(), false)
   list = [LATER, NEXT, CURRENT]
-  names = odd
+  wrong = odd
   const debs = () => h.feed.requests.filter(path => path.endsWith('.deb')).length
   const before = debs()
   assert.equal((await h.updates.check()).result, 'error')
@@ -352,7 +353,7 @@ for (const odd of [NEXT, `v${LATER}`]) test(`a release whose file names ${odd} i
   assert.equal(await h.updates.installPackage(), false)
   assert.equal(h.prompts.length, 1)
   // The release's file is put right: the next look takes it.
-  names = undefined
+  wrong = undefined
   await downloaded(h, LATER)
   assert.equal(h.updates.ready, LATER)
 })
@@ -395,8 +396,9 @@ test('a feed with no deb in it fails at once: Force update does not wait for a d
     installApp: () => assert.fail('nothing to install'), lookLanes: async () => {}, laneStaged: () => false, applyLane: async () => 'good',
     restartDsh: async () => {}, publish() {},
   })
-  assert.deepEqual([answer, waits], [{ phase: 'done', code: 'app-download-failed' }, [false]])
-  assert.deepEqual(h.states.at(-1), { version: NEXT, state: 'failed', failure: 'download' })
+  assert.deepEqual([answer, waits], [{ phase: 'done', code: 'app-download-failed' }, []])
+  assert.equal(h.updates.ready, null)
+  assert.deepEqual(h.feed.requests, [`/v${NEXT}/latest-linux.yml`])
 })
 
 test('a look after a download that failed starts it again', async (t) => {
