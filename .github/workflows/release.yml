@@ -1308,8 +1308,7 @@ jobs:
     # was told that the release had no app: installed apps then take no plugin patch of that line either.
     # No feed: an issue says so, and one fresh dispatch builds the tag again. The publish job refuses a
     # second feed, so a retry can never replace one. No run is re-run. The issue is opened always. The
-    # build is a step of its own: only when a step of the publish job ran and failed, and never in a run a
-    # person cancelled, also not when they cancel after that failure.
+    # build is a job of its own, desktop-rebuild: only when a step of the publish job ran and failed.
     if: ${{ always() && needs.cut.outputs.version != '' && needs.cut.outputs.lane == 'full' && (github.event_name == 'push' || inputs.desktop != false) }}
     runs-on: >-
       ${{
@@ -1336,9 +1335,11 @@ jobs:
       }}
     timeout-minutes: 5
     permissions:
-      actions: write
+      actions: read
       contents: read
       issues: write
+    outputs:
+      rebuild: ${{ steps.look.outputs.rebuild }}
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ needs.cut.outputs.version }}
@@ -1380,9 +1381,46 @@ jobs:
             echo "::warning ::the desktop publish of ${tag} did not run and refuse (${publish:-no such job}), so nothing is dispatched. To build it: ${again}"
           fi
           exit "${alarm}"
+
+  desktop-rebuild:
+    name: Build the missing desktop app again
+    needs: [cut, desktop-retry]
+    # Also when the issue could not be opened, but never in a run a person cancelled, whenever they did.
+    # Only a job's condition asks about the run: in a step of an always() job, cancelled() is about that
+    # job and stays false. A build no runner took does not make it true (v3.214.0's publish job ran).
+    if: ${{ !cancelled() && needs.desktop-retry.outputs.rebuild == 'true' }}
+    runs-on: >-
+      ${{
+        (
+          vars.CI_RELEASE_LINUX_RUNNER != '' && (
+            github.event_name == 'push' ||
+            github.event_name == 'merge_group' ||
+            github.event_name == 'workflow_dispatch' ||
+            github.event_name == 'schedule' ||
+            github.event_name == 'release' ||
+            (
+              github.event_name == 'pull_request' &&
+              github.event.pull_request.head.repo.full_name == github.repository &&
+              !github.event.pull_request.head.repo.fork &&
+              github.event.pull_request.user.type != 'Bot' &&
+              !endsWith(github.actor, '[bot]')
+            )
+          )
+        ) && (
+          (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER)[0] != '' && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"') && fromJSON(vars.CI_RELEASE_LINUX_RUNNER))
+          || (!(startsWith(vars.CI_RELEASE_LINUX_RUNNER, '[') || startsWith(vars.CI_RELEASE_LINUX_RUNNER, '"')) && vars.CI_RELEASE_LINUX_RUNNER)
+        ) || 'ubuntu-24.04'
+      }}
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.cut.outputs.version }}
+      PRERELEASE: ${{ inputs.prerelease == true && 'true' || 'false' }}
+    steps:
       - name: Dispatch one rebuild when the publish ran and refused
-        # Also after an issue that could not be opened, but not once the run is cancelled.
-        if: ${{ !cancelled() && steps.look.outputs.rebuild == 'true' }}
         run: |
           set -euo pipefail
           tag="v${VERSION}"

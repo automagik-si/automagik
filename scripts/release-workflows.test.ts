@@ -440,13 +440,16 @@ esac
 describe('the desktop publish retry', () => {
   const lines = workflow('release.yml');
   const parsed = Bun.YAML.parse(lines.join('\n')) as any;
-  const [look, rebuild] = parsed.jobs['desktop-retry'].steps as { name: string; id?: string; if?: string }[];
-  // The job as GitHub runs it: the look, then the build when its own condition holds.
+  const retry = parsed.jobs['desktop-retry'], rebuild = parsed.jobs['desktop-rebuild'];
+  const [look] = retry.steps as { name: string; id: string }[];
+  // The two jobs as GitHub runs them: the look, then the build when its own condition holds.
   function runRetry(gh: ReturnType<typeof fakeGh>, env: Record<string, string>, { cancelled = false } = {}) {
     const first = gh.run(runOf(lines, look.name), env);
     const outputs = { rebuild: /^rebuild=true$/m.test(gh.output()) ? 'true' : '' };
-    if (!jobRuns(rebuild.if ?? '', { cancelled, steps: { [look.id ?? '']: { outputs } } })) return first;
-    const second = gh.run(runOf(lines, rebuild.name), env);
+    // JavaScript reads the dash in a job's name as a minus.
+    const condition = rebuild.if.replace('needs.desktop-retry.', "needs['desktop-retry'].");
+    if (!jobRuns(condition, { cancelled, needs: { 'desktop-retry': { outputs } } })) return first;
+    const second = gh.run(runOf(lines, rebuild.steps[0].name), env);
     return { status: first.status || second.status, out: first.out + second.out, err: first.err + second.err };
   }
   const dispatch = 'workflow run desktop-build.yml --repo owner/repo --ref dev -f ref=v9.9.9 -f publish=true -f replace=false -f prerelease=false -f attempt=1';
@@ -468,9 +471,21 @@ describe('the desktop publish retry', () => {
     for (const lane of ['plugins', 'herdr', 'pocket', 'am', 'meter']) expect(runs('skipped', { lane })).toBe(false);
     expect(runs('skipped', { event: 'workflow_dispatch', inputs: { desktop: false } })).toBe(false);
     expect(runs('failure', { event: 'repository_dispatch' })).toBe(true); // Follow Omni's release.
-    expect(parsed.jobs['desktop-retry'].permissions).toEqual({ actions: 'write', contents: 'read', issues: 'write' });
+    expect(retry.permissions).toEqual({ actions: 'read', contents: 'read', issues: 'write' });
+    // A look with a condition, or a second step, could be skipped in a cancelled run: the build is not here.
+    expect(retry.steps.map((step: { if?: string }) => step.if)).toEqual([undefined]);
     const daily = Bun.YAML.parse(workflow('follow-omni.yml').join('\n')) as any;
     expect(daily.jobs.release.permissions).toMatchObject({ actions: 'write', contents: 'write', issues: 'write' });
+  });
+
+  // In a step, cancelled() asks about its own job, which an always() job never is: the run's end is a job's to ask.
+  test('the build is a job of its own, which a cancelled run stops and a failed issue does not', () => {
+    expect(retry.outputs).toEqual({ rebuild: `\${{ steps.${look.id}.outputs.rebuild }}` });
+    expect(rebuild.needs).toEqual(['cut', 'desktop-retry']);
+    expect(rebuild.if).toBe("${{ !cancelled() && needs.desktop-retry.outputs.rebuild == 'true' }}");
+    expect(rebuild.permissions).toEqual({ actions: 'write' });
+    expect(rebuild.steps.map((step: { if?: string }) => step.if)).toEqual([undefined]);
+    for (const name of ['GH_TOKEN', 'VERSION', 'PRERELEASE']) expect(rebuild.env[name]).toBe(retry.env[name]);
   });
 
   test('no feed: an issue, whether or not a build is dispatched or the issue can be opened', () => {
