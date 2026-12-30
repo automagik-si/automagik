@@ -4,7 +4,7 @@
 // Apache-2.0.
 
 import { AGY_MODES, LEGACY_AGENTS, agyDenyProfileProblem, agyDenySeatProblem, agyDropDenyProblem, agyRuleProblem,
-  antigravityModelRefusal, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, resolveAgent,
+  antigravityModelRefusal, codexEffortProblem, normalizeAgyPermissions, permissionModeProblem, remoteControlProblem, resolveAgent,
   storedAgyPermissions, tierProblem } from "./models.js";
 import { hermesPairProblem, hermesPairConflict } from "./hermesPair.js";
 
@@ -367,6 +367,15 @@ export function parseBots(text) {
     if (bot.personFeatures !== undefined && typeof bot.personFeatures !== "boolean") {
       warnings.push(`${where}: personFeatures is not a boolean; ignored`);
       delete bot.personFeatures;
+    }
+    // Remote Control on a Claude Code seat: a boolean, and only Claude Code's. Anything else is
+    // dropped with the reason, so a hand-written value never reaches a launch.
+    if (bot.remoteControl !== undefined) {
+      const why = remoteControlProblem(resolveAgent(bot.agent), bot.remoteControl);
+      if (why) {
+        warnings.push(`${where}: ${why}; ignored`);
+        delete bot.remoteControl;
+      }
     }
     if (!ID_SHAPE.test(bot.id)) warnings.push(`${where}: id is not b- plus 10 base32 characters`);
     if (typeof bot.role !== "string") { if (bot.role !== undefined) warnings.push(`${where}: role is not text`); bot.role = ""; }
@@ -918,6 +927,10 @@ export function checkBots(file, before = null, { project = null, projects = null
     if (b.personFeatures !== undefined && typeof b.personFeatures !== "boolean") {
       errors.push(`${at}: personFeatures is not a boolean`);
     }
+    if (b.remoteControl !== undefined) {
+      const why = remoteControlProblem(resolveAgent(b.agent), b.remoteControl);
+      if (why) errors.push(`${at}: ${why}`);
+    }
     if (typeof b.instructions !== "string") errors.push(`${at}: no instructions`);
     else if (b.instructions.length > MAX_INSTRUCTIONS) errors.push(`${at}: instructions longer than ${MAX_INSTRUCTIONS} characters`);
     if (b.planned !== undefined && (!isObject(b.planned) || !isWave(b.planned.wave))) errors.push(`${at}: planned needs a positive whole wave`);
@@ -1239,7 +1252,10 @@ export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven =
   }
   // #1413: a stored permission mode is Claude Code's; an edit that now runs another agent drops
   // it, and one that names it empty clears it (the loop below).
-  if (resolveAgent(merged.agent) !== "claude") delete merged.permissionMode;
+  if (resolveAgent(merged.agent) !== "claude") {
+    delete merged.permissionMode;
+    delete merged.remoteControl;
+  }
   if (Object.hasOwn(bot, "hermes") && bot.hermes === undefined) delete merged.hermes;
   for (const k of ["planned", "lead", "leadProject", "category", "agent", "model", "agyMode", "agyDenyProfile", "agyPermissions"]) {
     if (!(k in bot) || bot[k] === undefined || bot[k] === null || bot[k] === "") delete merged[k];
@@ -1265,6 +1281,8 @@ export function applyBotEdit(raw, entry, newCategory = null, { workerHomeGiven =
   if ("code" in bot && (bot.code === undefined || bot.code === null || bot.code === "")) delete merged.code;
   // Off is the default: only a bot that keeps Claude Code's person features stores the field (#1558).
   if ("personFeatures" in bot && bot.personFeatures !== true) delete merged.personFeatures;
+  // Remote Control is off by default too: only a seat that starts with it stores the field.
+  if ("remoteControl" in bot && bot.remoteControl !== true) delete merged.remoteControl;
   if (isObject(merged.worker) && merged.worker.agyMode === "") {
     merged.worker = { ...merged.worker };
     delete merged.worker.agyMode;

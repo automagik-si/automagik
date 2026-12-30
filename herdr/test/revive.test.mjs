@@ -441,6 +441,19 @@ test("#1413: revive after a reboot starts a Claude bot with its own permission m
   assert.equal(words[at + 1], "bypassPermissions");
 });
 
+test("remote control: revive after a reboot starts a Claude bot's seat with it, named after the bot", (t) => {
+  const s = world(t, {
+    file: team({ main: { remoteControl: true } }),
+    terminals: (p) => [pane("t5", { bot: ID.main, cwd: p, labels: { "agent.session": SID } })],
+  });
+  const r = s.cli(["revive", "--json"]);
+  assert.equal(r.code, 0, r.err);
+  const words = wordsOf(runsOf(s)[0]);
+  const at = words.indexOf("--remote-control");
+  assert.notEqual(at, -1, words.join(" "));
+  assert.equal(words[at + 1], "Genie");
+});
+
 test("revive --dry-run prints the plan and touches nothing", (t) => {
   const s = world(t, { terminals: (p) => [pane("t5", { bot: ID.main, cwd: p, labels: { "agent.session": SID } }), pane("t6", { bot: ID.cap, cwd: p, front: ["claude"] })],
     attach: () => [{ bot: ID.main, terminal: "t5", created_ms: 1 }, { bot: ID.cap, terminal: "t6", created_ms: 1 }, { bot: ID.dev, terminal: "t44", created_ms: 9 }] });
