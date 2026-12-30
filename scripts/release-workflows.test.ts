@@ -88,7 +88,8 @@ function fakeGh(options: { feeds?: string[]; assets?: string[]; missing?: boolea
   // No test waits: a step's sleep goes to the log.
   writeFileSync(join(bin, 'sleep'), `#!/usr/bin/env bash\necho "sleep $*" >> "${log}"\n`, { mode: 0o755 });
   return {
-    run: (script: string, env: Record<string, string> = {}) => bash(script, [], { PATH: `${bin}:${process.env.PATH ?? ''}`, GITHUB_REPOSITORY: 'owner/repo', VERSION: '9.9.9', TAG: 'v9.9.9', SHA: '0123456789012345678901234567890123456789', PRERELEASE: 'false', WINDOWS: 'false', ...env }, dir),
+    output: () => { try { return readFileSync(join(dir, 'output'), 'utf8'); } catch { return ''; } },
+    run: (script: string, env: Record<string, string> = {}) => bash(script, [], { GITHUB_OUTPUT: join(dir, 'output'), PATH: `${bin}:${process.env.PATH ?? ''}`, GITHUB_REPOSITORY: 'owner/repo', VERSION: '9.9.9', TAG: 'v9.9.9', SHA: '0123456789012345678901234567890123456789', PRERELEASE: 'false', WINDOWS: 'false', ...env }, dir),
     calls: () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean),
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   };
@@ -103,13 +104,13 @@ const macFailed = { ...macUntaken, conclusion: 'failure', steps };
 const macStopped = { ...macUntaken, steps };
 const linuxFailed = { ...linuxBuilt, conclusion: 'failure' };
 const windowsUntaken = { ...macUntaken, name: 'Release / Desktop / Build (windows)' };
-const publishRefused = { name: 'Release / Desktop / Publish v9.9.9', conclusion: 'failure', steps };
+const publishRefused = { name: 'Release / Desktop / Publish v9.9.9', conclusion: 'failure', steps: [...steps, { name: 'Every download is there', conclusion: 'failure' }] };
 const inRun = { GITHUB_RUN_ID: '7', GITHUB_RUN_ATTEMPT: '1' };
 
 // A job's `if`, answered for given results. The ones tested here use only operators JavaScript shares.
-function jobRuns(condition: string, { cancelled = false, needs = {}, inputs = {}, event = 'push' }: { cancelled?: boolean; needs?: object; inputs?: object; event?: string }): boolean {
+function jobRuns(condition: string, { cancelled = false, needs = {}, inputs = {}, event = 'push', steps = {} }: { cancelled?: boolean; needs?: object; inputs?: object; event?: string; steps?: object }): boolean {
   const source = condition.replace(/^\$\{\{|\}\}$/g, '');
-  return Boolean(new Function('cancelled', 'always', 'needs', 'inputs', 'github', `return (${source})`)(() => cancelled, () => true, needs, inputs, { event_name: event }));
+  return Boolean(new Function('cancelled', 'always', 'needs', 'inputs', 'github', 'steps', `return (${source})`)(() => cancelled, () => true, needs, inputs, { event_name: event }, steps));
 }
 
 describe('the desktop build adding its files to an existing release', () => {
@@ -411,7 +412,9 @@ esac
       expect(complete()).toBe(1);
       expect(latest()).toBe('v9.8.0');
       expect(jobRuns(jobs['desktop-retry'].if, { needs: { cut: { outputs: { version: '9.9.0', lane: 'full' } }, desktop: { result: 'cancelled' } } })).toBe(true);
-      expect(run(runOf(release, 'Dispatch one rebuild when the release has no feed'), { DESKTOP: 'cancelled', RUN_URL: 'https://run', ...inRun })).toBe(0);
+      expect(run(runOf(release, 'Open an issue when the release has no feed'), { DESKTOP: 'cancelled', RUN_URL: 'https://run', ...inRun })).toBe(0);
+      expect(readFileSync(join(dir, 'output'), 'utf8')).toContain('rebuild=true');
+      expect(run(runOf(release, 'Dispatch one rebuild when the publish ran and refused'), inRun)).toBe(0);
       expect(readFileSync(join(dir, 'issues'), 'utf8')).toContain('Release v9.9.0 has no desktop app');
 
       // The retry gets no runner either, and is repeated.
@@ -437,7 +440,15 @@ esac
 describe('the desktop publish retry', () => {
   const lines = workflow('release.yml');
   const parsed = Bun.YAML.parse(lines.join('\n')) as any;
-  const retry = runOf(lines, 'Dispatch one rebuild when the release has no feed');
+  const [look, rebuild] = parsed.jobs['desktop-retry'].steps as { name: string; id?: string; if?: string }[];
+  // The job as GitHub runs it: the look, then the build when its own condition holds.
+  function runRetry(gh: ReturnType<typeof fakeGh>, env: Record<string, string>, { cancelled = false } = {}) {
+    const first = gh.run(runOf(lines, look.name), env);
+    const outputs = { rebuild: /^rebuild=true$/m.test(gh.output()) ? 'true' : '' };
+    if (!jobRuns(rebuild.if ?? '', { cancelled, steps: { [look.id ?? '']: { outputs } } })) return first;
+    const second = gh.run(runOf(lines, rebuild.name), env);
+    return { status: first.status || second.status, out: first.out + second.out, err: first.err + second.err };
+  }
   const dispatch = 'workflow run desktop-build.yml --repo owner/repo --ref dev -f ref=v9.9.9 -f publish=true -f replace=false -f prerelease=false -f attempt=1';
 
   const failed = { DESKTOP: 'failure', RUN_URL: 'https://run', ...inRun };
@@ -445,6 +456,9 @@ describe('the desktop publish retry', () => {
 
   test('looks at every full release that was to have an app, whatever its desktop job ended as', () => {
     expect(parsed.jobs['desktop-retry'].needs).toEqual(['cut', 'desktop']);
+    // Without a status function GitHub adds success(), and the job is skipped whenever the desktop failed.
+    expect(parsed.jobs['desktop-retry'].if).toContain('always()');
+    expect(parsed.jobs['desktop-retry'].env.PRERELEASE).toBe("${{ inputs.prerelease == true && 'true' || 'false' }}");
     const runs = (result: string, { version = '9.9.9', lane = 'full', ...rest }: { version?: string; lane?: string; cancelled?: boolean; event?: string; inputs?: object } = {}) =>
       jobRuns(parsed.jobs['desktop-retry'].if, { ...rest, needs: { cut: { outputs: { version, lane } }, desktop: { result } } });
     for (const result of ['failure', 'cancelled', 'skipped', 'success']) expect(runs(result)).toBe(true);
@@ -461,11 +475,11 @@ describe('the desktop publish retry', () => {
 
   test('no feed: an issue, whether or not a build is dispatched or the issue can be opened', () => {
     const issue = 'issue create --repo owner/repo --title Release v9.9.9 has no desktop app --label bug --label priority:p1';
-    // A person cancelled the run (the publish job did not run), and jobs GitHub does not give.
-    for (const [jobs, status, dispatches] of [[untaken, 0, 1], [[linuxBuilt, macUntaken, { ...publishRefused, conclusion: 'skipped' }], 0, 0], [[linuxBuilt, macUntaken], 0, 0], [undefined, 1, 0]] as const) {
+    // A person cancelled the run (the publish job did not run), a publish job that no step of ran, and jobs GitHub does not give.
+    for (const [jobs, status, dispatches] of [[untaken, 0, 1], [[linuxBuilt, macUntaken, { ...publishRefused, steps: [] }], 0, 0], [[linuxBuilt, macUntaken, { ...publishRefused, conclusion: 'skipped' }], 0, 0], [[linuxBuilt, macUntaken], 0, 0], [undefined, 1, 0]] as const) {
       const gh = fakeGh({ feeds: [], jobs: jobs as object[] | undefined });
       try {
-        const run = gh.run(retry, failed);
+        const run = runRetry(gh, failed);
         expect(run.status).toBe(status);
         expect(run.out).toContain('::error ::v9.9.9 has no desktop app');
         expect(gh.calls().filter(call => call.startsWith(issue)).length).toBe(1);
@@ -476,10 +490,22 @@ describe('the desktop publish retry', () => {
     }
     const mute = fakeGh({ feeds: [], jobs: untaken, failIssue: true });
     try {
-      expect(mute.run(retry, failed).status).toBe(1);
+      expect(runRetry(mute, failed).status).toBe(1);
       expect(mute.calls().at(-1)).toBe(dispatch);
     } finally {
       mute.cleanup();
+    }
+  });
+
+  test('a run cancelled after the publish refused: the issue, and no build', () => {
+    const gh = fakeGh({ feeds: [], jobs: untaken });
+    try {
+      expect(runRetry(gh, failed, { cancelled: true }).status).toBe(0);
+      expect(gh.output()).toContain('rebuild=true');
+      expect(gh.calls().some(call => call.startsWith('issue create'))).toBe(true);
+      expect(gh.calls().some(call => call.startsWith('workflow run'))).toBe(false);
+    } finally {
+      gh.cleanup();
     }
   });
 
@@ -489,7 +515,7 @@ describe('the desktop publish retry', () => {
       for (const jobs of [untaken, [linuxBuilt, macUntaken]]) {
         const gh = fakeGh({ feeds: [], jobs });
         try {
-          const run = gh.run(retry, { ...failed, PRERELEASE: prerelease });
+          const run = runRetry(gh, { ...failed, PRERELEASE: prerelease });
           const command = `gh workflow run desktop-build.yml --ref dev -f ref=v9.9.9 -f prerelease=${prerelease} -f attempt=1`;
           expect(gh.calls().find(call => call.startsWith('issue create'))).toContain(`To build it by hand: ${command}`);
           if (jobs !== untaken) expect(run.out).toContain(`To build it: ${command}`);
@@ -503,7 +529,7 @@ describe('the desktop publish retry', () => {
   test('a release cut by a direct push names its publish job without the caller: dispatched too', () => {
     const gh = fakeGh({ feeds: [], jobs: [linuxBuilt, macUntaken, publishRefused].map(job => ({ ...job, name: job.name.replace('Release / ', '') })) });
     try {
-      expect(gh.run(retry, failed).status).toBe(0);
+      expect(runRetry(gh, failed).status).toBe(0);
       expect(gh.calls().at(-1)).toBe(dispatch);
     } finally {
       gh.cleanup();
@@ -513,11 +539,11 @@ describe('the desktop publish retry', () => {
   test('no feed: one dispatch for the same tag, with replace=false', () => {
     const gh = fakeGh({ feeds: [], jobs: untaken });
     try {
-      const run = gh.run(retry, failed);
+      const run = runRetry(gh, failed);
       expect(run.status).toBe(0);
       expect(gh.calls().at(-1)).toBe(dispatch);
       expect(run.out).toContain('dispatched desktop-build.yml for v9.9.9');
-      expect(gh.run(retry, { ...failed, PRERELEASE: 'true' }).status).toBe(0);
+      expect(runRetry(gh, { ...failed, PRERELEASE: 'true' }).status).toBe(0);
       expect(gh.calls().at(-1)).toContain('-f prerelease=true -f attempt=1');
     } finally {
       gh.cleanup();
@@ -527,12 +553,12 @@ describe('the desktop publish retry', () => {
   test('a feed already there: no second build', () => {
     const gh = fakeGh({ feeds: ['latest-linux.yml'] });
     try {
-      const run = gh.run(retry, failed);
+      const run = runRetry(gh, failed);
       expect(run.status).toBe(0);
       expect(gh.calls().some(call => call.startsWith('workflow run'))).toBe(false);
       expect(run.out).toContain('already carries a desktop feed');
       expect(gh.calls().some(call => call.startsWith('issue'))).toBe(false);
-      expect(gh.run(retry, { ...failed, DESKTOP: 'success' }).out).toBe(''); // The usual release: not a word.
+      expect(runRetry(gh, { ...failed, DESKTOP: 'success' }).out).toBe(''); // The usual release: not a word.
     } finally {
       gh.cleanup();
     }
@@ -541,7 +567,7 @@ describe('the desktop publish retry', () => {
   test('a missing release or a refused dispatch fails the retry, never a silent skip', () => {
     const missing = fakeGh({ missing: true });
     try {
-      const run = missing.run(retry, failed);
+      const run = runRetry(missing, failed);
       expect(run.status).toBe(1);
       expect(run.out).toContain('::error ::could not read v9.9.9: release not found');
       expect(missing.calls().some(call => call.startsWith('workflow run'))).toBe(false);
@@ -550,13 +576,13 @@ describe('the desktop publish retry', () => {
     }
     const refused = fakeGh({ feeds: [], jobs: untaken, failDispatch: true });
     try {
-      expect(refused.run(retry, failed).status).toBe(1);
+      expect(runRetry(refused, failed).status).toBe(1);
     } finally {
       refused.cleanup();
     }
     const unreadable = fakeGh({ failView: 'HTTP 500: server error' });
     try {
-      const run = unreadable.run(retry, failed);
+      const run = runRetry(unreadable, failed);
       expect(run.status).toBe(1);
       expect(run.out).toContain('::error ::could not read v9.9.9: HTTP 500: server error');
       expect(unreadable.calls().some(call => call.startsWith('workflow run'))).toBe(false);
