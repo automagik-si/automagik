@@ -401,6 +401,7 @@ export function startUpdates({
   let latestVersion = null
   let busy = false
   let checking = null
+  let downloading = null
   let pending = null
   let ready = null
   let retry = null
@@ -485,14 +486,6 @@ export function startUpdates({
       report({ state: 'idle' })
     }
     if (!newer(pending)) return discardStale(pending)
-    // A look that began before the person refused can still bring that release again. The notice
-    // stays then; any other release is one to offer, and never both at once.
-    if (pending === refused) {
-      pending = null
-      fetching = false
-      return report({ version: refused, state: 'available', page })
-    }
-    refused = null
     ready = pending
     fetching = false
     downloadRetries = 0
@@ -580,6 +573,9 @@ export function startUpdates({
       if (newer(ready)) return { result: 'ready', version: ready }
       discardStale(ready)
     }
+    // One deb at a time: a second download would take the place of the first one's file, while the
+    // person is asked about the first.
+    if (deb && downloading !== null) return { result: 'found', version: pending }
     clearRetrying()
     clearFailed()
     busy = true
@@ -619,7 +615,8 @@ export function startUpdates({
       updater.setFeedURL({ provider: 'generic', url: update.url, useMultipleRangeRequest: false })
       const answer = await updater.checkForUpdates()
       // A download that fails is told by the updater's error event; its promise says it once more.
-      answer?.downloadPromise?.catch(() => {})
+      const download = answer?.downloadPromise?.catch(() => {}).then(() => { if (downloading === download) downloading = null })
+      downloading = download ?? null
       quickRetries = 0
       // The feed itself may name nothing newer: then nothing downloads, and nobody waits for it.
       if (answer?.isUpdateAvailable === false) return { result: 'latest' }

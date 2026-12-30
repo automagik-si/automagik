@@ -1093,7 +1093,7 @@ async function offerDshTuiPath(answer) {
 // (the sidebar's button, `automagik-updates-open`): nothing calls it on a timer.
 const RESTART_NOTICE_MS = 600
 function installUpdate() {
-  if (!updates?.ready || updates.mode === 'notify' || quitting) return
+  if (!updates?.ready || quitting) return
   return updates.mode === 'deb' ? installPackage() : restartIntoUpdate()
 }
 // A deb's package goes in first, behind the system's password prompt, with the window and DSH as

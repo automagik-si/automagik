@@ -13,7 +13,7 @@ import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { test } from 'node:test'
 import updaterModule from 'electron-updater'
 import executorModule from 'electron-updater/out/electronHttpExecutor.js'
@@ -333,50 +333,38 @@ test('with a feed of its own, only the release that did not install waits: the n
   assert.equal(h.prompts.length, 1)
 })
 
-test('a look that answers after the person cancelled does not bring the refused release back', async (t) => {
-  for (const custom of [false, true]) for (const second of [NEXT, LATER]) {
+test('one package at a time: a look during a download starts no other, and the prompt gets the one on screen', async (t) => {
+  for (const custom of [false, true]) {
     let out = NEXT
-    let looks = 0
-    const gates = {}
-    const gate = name => new Promise((resolve) => { gates[name] = resolve })
-    const package1 = gate('package'), look2 = gate('look')
+    let arrive
+    const held = new Promise((resolve) => { arrive = resolve })
     const h = await start(t, { pkexec: fakePkexec(() => 126), ...(custom ? { latest: () => out } : {}), releases: () => [out, CURRENT],
-      hold: file => file === 'latest-linux.yml' ? ++looks === 2 && look2 : package1 })
+      hold: file => file === debName(NEXT) && held })
+    const looks = () => h.feed.requests.filter(path => path.endsWith('.yml')).length
     await h.updates.check()
-    const first = h.updater.settled
-    out = second
-    const late = h.updates.check()
-    while (looks < 2) await new Promise(setImmediate)
-    gates.package()
-    assert.equal(await first, 'downloaded')
-    assert.equal(h.updates.ready, NEXT)
-    assert.equal(await h.updates.installPackage(), false)
-    const before = h.states.length
-    // Without the file it is downloaded once more, with its progress on screen.
-    rmSync(h.updater.downloadedUpdateHelper.file)
-    gates.look()
-    await late
+    out = LATER
+    assert.equal((await h.updates.check()).result, 'found')
+    assert.equal(looks(), 1)
+    arrive()
     assert.equal(await h.updater.settled, 'downloaded')
-    if (second === NEXT) {
-      assert.deepEqual([h.updates.ready, h.updates.mode], [null, 'notify'])
-      assert.ok(!h.states.slice(before).some(({ state }) => state === 'ready'))
-      assert.equal(h.states.at(-1).state, 'available')
-      h.updater.emit('error', new Error('no download is under way'))
-      assert.equal(h.states.at(-1).state, 'available', 'an error later on is no failed download')
-      out = LATER
-      await h.updates.check()
-      assert.equal(await h.updater.settled, 'downloaded')
-    }
-    assert.deepEqual([h.updates.ready, h.updates.mode], [LATER, 'deb'])
-    assert.equal(h.prompts.length, 1)
+    assert.deepEqual([h.updates.ready, h.states.at(-1).state], [NEXT, 'ready'])
+    assert.equal(await h.updates.installPackage(), false)
+    // The person refused that one; the next is found, downloaded and handed over in its turn.
+    await h.updates.check()
+    assert.equal(await h.updater.settled, 'downloaded')
+    assert.deepEqual([h.updates.ready, h.updates.mode, h.states.at(-1).state], [LATER, 'deb', 'ready'])
+    assert.equal(await h.updates.installPackage(), false)
+    assert.deepEqual(h.prompts.map(({ args }) => args.filter(arg => arg.endsWith('.deb')).map(file => basename(file))), [[debName(NEXT)], [debName(LATER)]])
   }
 })
 
-test('Restart does nothing while the notice stands, whatever else is said', async () => {
-  const h = restartOf({ mode: 'notify', installs: () => assert.fail('no prompt') })
-  h.installUpdate()
-  await settle()
-  assert.deepEqual([h.events, h.quitting()], [[], false])
+test('a look after a download that failed starts it again', async (t) => {
+  let bytes = Buffer.from('another package')
+  const h = await start(t, { served: version => bytes ?? bytesOf(version) })
+  await h.updates.check()
+  assert.equal(await h.updater.settled, 'ERR_CHECKSUM_MISMATCH')
+  bytes = undefined
+  await downloaded(h)
 })
 
 test('a feed that names nothing newer says so: Force update waits for no download', async (t) => {
