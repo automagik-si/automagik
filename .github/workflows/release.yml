@@ -1361,7 +1361,8 @@ jobs:
               echo "::warning ::${tag} already carries a desktop feed, so no second build is dispatched, but its desktop job did not succeed: check that its downloads are complete and that it is Latest"
             exit 0
           fi
-          again="gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f attempt=1"
+          # prerelease said each time: left out it is false, and a prerelease would become Latest.
+          again="gh workflow run desktop-build.yml --ref dev -f ref=${tag} -f prerelease=${PRERELEASE} -f attempt=1"
           echo "::error ::${tag} has no desktop app"
           # The issue first, so that a retry that cannot start is not silent either. An issue that
           # cannot be opened does not hold the retry back; the job then fails.

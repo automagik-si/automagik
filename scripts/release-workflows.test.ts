@@ -483,6 +483,33 @@ describe('the desktop publish retry', () => {
     }
   });
 
+  test('the command it prints builds that tag and keeps a prerelease a prerelease', () => {
+    for (const prerelease of ['false', 'true']) {
+      // Once dispatched (the issue names it), once not (the warning names it too).
+      for (const jobs of [untaken, [linuxBuilt, macUntaken]]) {
+        const gh = fakeGh({ feeds: [], jobs });
+        try {
+          const run = gh.run(retry, { ...failed, PRERELEASE: prerelease });
+          const command = `gh workflow run desktop-build.yml --ref dev -f ref=v9.9.9 -f prerelease=${prerelease} -f attempt=1`;
+          expect(gh.calls().find(call => call.startsWith('issue create'))).toContain(`To build it by hand: ${command}`);
+          if (jobs !== untaken) expect(run.out).toContain(`To build it: ${command}`);
+        } finally {
+          gh.cleanup();
+        }
+      }
+    }
+  });
+
+  test('a release cut by a direct push names its publish job without the caller: dispatched too', () => {
+    const gh = fakeGh({ feeds: [], jobs: [linuxBuilt, macUntaken, publishRefused].map(job => ({ ...job, name: job.name.replace('Release / ', '') })) });
+    try {
+      expect(gh.run(retry, failed).status).toBe(0);
+      expect(gh.calls().at(-1)).toBe(dispatch);
+    } finally {
+      gh.cleanup();
+    }
+  });
+
   test('no feed: one dispatch for the same tag, with replace=false', () => {
     const gh = fakeGh({ feeds: [], jobs: untaken });
     try {
