@@ -1602,8 +1602,6 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
     required = false, durable = false, fenceUnconfirmed = false, admitted, epoch: copyEpoch, copyActivationEpoch,
     beforeCommit, afterPublish, afterWrite, requested = [], backup, positionsPreimage = false, beforePositionsBackup,
   } = {}) => {
-    // Only what was queued before the stop still lands: dispose does not wait for a later write.
-    if (stopped) return Promise.reject(Object.assign(new Error('The Bot team cannot be saved after this host stopped.'), { code: 'ELOCKLOST' }))
     const run = writing.then(async () => {
       // An adopt ahead of this save may have made the team read-only.
       if (missingTeamHeld()) {
@@ -1649,9 +1647,7 @@ export function install(rt, { contract = updateContract, pluginVersion = plugin.
             if (adopting === undefined) void adoptAfterReclaim().catch(() => {})
             else if (adoptionRead) adoptionSuperseded = true
           }
-          // A save already queued when the host stops still lands: dispose waits for it and holds the lock.
-          // A format change does not.
-          if (!owned || changed || lockEpoch !== epoch || (requested.length > 0 && stopped) || (flush && !sameGeneration(generation))) {
+          if (!owned || changed || lockEpoch !== epoch || (strict && stopped) || (flush && !sameGeneration(generation))) {
             const error = new Error(changed ? 'ds-bot: the Bot team file changed under this host\'s lock' : 'ds-bot lost the state lock to another dsh')
             error.code = 'ELOCKLOST'
             rt.dropAllGrants?.()

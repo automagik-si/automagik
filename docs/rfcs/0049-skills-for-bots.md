@@ -224,9 +224,10 @@ also needs a finished review (R49-6).
   injection, dangerous commands, external endpoints, scripts and binaries, fields that run or
   grant) or `other`, `severity` is `high`, `medium` or `low`, `reason` at most 300 characters,
   at most 50 findings, and a secret's value never quoted (a finding that quotes a key-like value
-  has its reason replaced by its kind). An empty list is "No concerns found". An answer that does
-  not fit the shape, a refusal, a provider error or 120 seconds without an answer is a review that
-  did not finish: nothing is saved, and the person is asked to try again (R49-6).
+  has its reason replaced by its kind). An empty list is "No concerns found". After a provider
+  error, an answer that was cut off or 120 seconds without one, the review starts once more on the
+  first Main Bot's model. When that does not finish either, or when an answer does not fit the
+  shape, nothing is saved and the person is asked to try again (R49-6).
 - **Effect.** The review never passes what the gate blocks, and its findings never turn a block
   into anything else. On a skill the person brings or edits, its findings show before Save, and
   any `high` or `medium` finding joins the gate's warnings under the same "I reviewed these
@@ -236,7 +237,8 @@ also needs a finished review (R49-6).
   Bot-created skill the gate's findings show too, "Bot-created skills") and **before the person
   applies an update** (Apply); Add skill and Apply wait while a review of that hash is still
   running (at most its 120 seconds).
-- **Cost.** One model call per new content hash, billed to the person's own plan or key of the
+- **Cost.** One review per new content hash (a long skill in several calls, and all of them again
+  when the first Main Bot's model takes over), billed to the person's own plan or key of the
   reviewing model, with the input capped at 256 KiB and the output at the memory review's budget.
   The same hash is never reviewed twice. Reviews of Bot saves are queued behind the person's and
   limited to 20 a day per Bot; beyond that the row says "Not reviewed: daily review limit".
