@@ -1,6 +1,7 @@
 // agy's own local sign-in page (agy 1.5.31, checked 2026-12-15): asked to sign in over ACP
 // (`authenticate` with `oauth-personal`), agy no longer hands its browser opener Google's link.
-// It hands it `http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1`, a page its own
+// It hands it `http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1` (1.6.3, checked
+// 2026-12-29, with `&useWebSocket=false` after it), a page its own
 // local server serves on this computer, whose "Continue with Google" button calls that server's
 // `Login` RPC; only then does agy hand the opener Google's link. The app shows no page of agy's:
 // when the stand-in opener hands over that exact page (isAgyOnboardingUrl), acp-dsh presses the
@@ -13,15 +14,20 @@
 // page is read with node:http, as a plain GET with no such header.
 import { request } from 'node:http'
 
-// The page agy hands over, exactly: 127.0.0.1 (the host agy 1.5.31 names), an explicit port of
-// 1024 or above, the `/onboarding` path and this query, nothing else (no account, no fragment, no other parameter).
-const ONBOARDING = /^http:\/\/(127\.0\.0\.1):(\d{4,5})\/onboarding\?login=true&acpOnboarding=1$/
+// The page agy hands over: 127.0.0.1 (the host agy names), an explicit port of 1024 or above, the
+// `/onboarding` path and a query that starts with these two. agy adds flags of its own after them
+// (1.6.3 adds `useWebSocket=false`, and refusing it left the sign-in with no link), so up to eight
+// plain `name=word` pairs may follow: nothing encoded, no address, no fragment. The page is only
+// ever read from this computer, whatever flags it carries.
+const ONBOARDING = /^http:\/\/(127\.0\.0\.1):(\d{4,5})\/onboarding\?login=true&acpOnboarding=1(?:&[A-Za-z][A-Za-z0-9_]{0,31}=[A-Za-z0-9_-]{0,32}){0,8}$/
 // The page's own token for its RPCs (`window.__APP_CONFIG__ = { …, "csrfToken": "<uuid>", … }`).
 const CSRF = /"csrfToken"\s*:\s*"([A-Za-z0-9_-]{8,128})"/
 // What the page's button calls: the language server's Login RPC, Connect JSON, no parameters
 // (a personal Google account, as `oauth-personal` asks).
 export const AGY_LOGIN_RPC = '/exa.language_server_pb.LanguageServerService/Login'
 const PAGE_LIMIT = 64 * 1024
+/** Why an attempt ended when agy handed over an address this version does not know (login.js's causes). */
+export const UNKNOWN_LINK_CAUSE = 'sign-in link not known'
 const PAGE_MS = 5_000
 
 /**
@@ -29,7 +35,7 @@ const PAGE_MS = 5_000
  * @param {unknown} value
  */
 export function isAgyOnboardingUrl(value) {
-  if (typeof value !== 'string' || value.length > 128) return false
+  if (typeof value !== 'string' || value.length > 512) return false
   const match = ONBOARDING.exec(value)
   if (!match) return false
   const port = Number(match[2])

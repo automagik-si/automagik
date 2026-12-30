@@ -87,6 +87,9 @@
 // `http://127.0.0.1:<port>/onboarding?login=true&acpOnboarding=1` (test/fixtures/agy-1.5.31-onboarding.html,
 // with a fresh CSRF token, given only to a GET with no `Sec-Fetch-Mode: cors`, as agy's); only a POST of its Login RPC carrying that token in
 // `x-codeium-csrf-token` (the page's "Continue with Google") then hands the opener Google's link.
+// FAKE_ACP_AUTH_ONBOARDING_PATH replaces the path and query it hands over (agy 1.6.3 adds a flag).
+// FAKE_ACP_AUTH_ONBOARDING_PRINT=1 also prints Google's link on stderr, before the page is handed over,
+// and FAKE_ACP_AUTH_ONBOARDING_BROKEN=1 answers 500 to the page.
 // Each such POST is traced as `onboarding-login` with whether its token was right; the call stays
 // open until `authenticate` ends, as agy's does.
 // FAKE_ACP_AUTH_WINDOW_MS=<n> rejects `authenticate` after n ms (agy ending its own wait), and
@@ -560,6 +563,12 @@ const implementation = {
         let opened = false
         onboarding = createServer((req, res) => {
           const url = new URL(req.url ?? '/', 'http://127.0.0.1')
+          if (process.env.FAKE_ACP_AUTH_ONBOARDING_BROKEN === '1') {
+            trace({ event: 'onboarding-broken' })
+            res.writeHead(500)
+            res.end()
+            return
+          }
           if (req.method === 'GET' && url.pathname === '/onboarding') {
             // As agy: a script's request (`Sec-Fetch-Mode: cors`, fetch()'s) gets no token.
             res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
@@ -578,7 +587,11 @@ const implementation = {
           res.end()
         })
         const pagePort = await new Promise((resolve) => onboarding.listen(0, '127.0.0.1', () => resolve(onboarding.address().port)))
-        open(`http://127.0.0.1:${pagePort}/onboarding?login=true&acpOnboarding=1`)
+        if (process.env.FAKE_ACP_AUTH_ONBOARDING_PRINT === '1') {
+          process.stderr.write(`Open ${google} to sign in.\n`)
+          await new Promise(resolve => setTimeout(resolve, 100))
+        }
+        open(`http://127.0.0.1:${pagePort}/${process.env.FAKE_ACP_AUTH_ONBOARDING_PATH ?? 'onboarding?login=true&acpOnboarding=1'}`)
       } else {
         open(google)
       }

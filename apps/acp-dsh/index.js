@@ -50,7 +50,7 @@ import { PermissionDiagnostics } from './src/host/permission-diagnostics.js'
 import { retiredLine } from './src/host/retired-home.js'
 import { callbackOf, checkCallback, deliverCallback } from './src/host/sign-in-callback.js'
 import { makeSignInOpener, readSignInLinks, removeSignInOpener, sweepSignInOpeners } from './src/host/sign-in-opener.js'
-import { isAgyOnboardingUrl, pressAgyOnboarding } from './src/host/agy-onboarding.js'
+import { isAgyOnboardingUrl, pressAgyOnboarding, UNKNOWN_LINK_CAUSE } from './src/host/agy-onboarding.js'
 import { enginesFor, PRESSURE_METHOD, pressureGuard } from './src/host/pressure.js'
 import { agyAccount, claudeQuota, compareVersions, QuotaProbes, unsupportedQuota } from './src/host/quota.js'
 import { redactorFor } from './src/host/redact.js'
@@ -205,6 +205,7 @@ export function apply(ctx, config = {}, {
   platform = process.platform,
   grokUsageRule,
   nativeSignInMs = 600_000, nativeLogoutMs = 30_000, nativeSignInLinkMs = 15_000,
+  nativeSignInUnknownMs = 3_000,
   nativeSignInWindowMs = 240_000, nativeSignInCheckMs = 60_000,
 } = {}) {
   // Desktop and WSLC set APP_BROWSER even if the launcher inherits the image marker.
@@ -1685,9 +1686,10 @@ export function apply(ctx, config = {}, {
     const current = () => !disposed && nativeSignIns.get(id) === attempt && !controller.signal.aborted
     attempt.current = current
     // Ends this attempt as `no-browser`: there is no link to show. `why` goes to the log.
-    const noBrowser = (why) => {
+    const noBrowser = (why, cause) => {
       if (!current()) return
       attempt.noBrowser = why
+      attempt.noBrowserCause = cause
       attempt.url = undefined
       controller.abort()
     }
@@ -1754,7 +1756,14 @@ export function apply(ctx, config = {}, {
                     if (!current()) return
                     attempt.onboarding = 'failed'
                     warn(ctx, `agy's own sign-in page did not start Google's sign-in (${error?.word ?? 'failed'})`)
+                    // A link agy printed is good without its page.
+                    if (attempt.url === undefined) noBrowser("agy's own sign-in page did not answer")
                   })
+                } else if (attempt.url === undefined && handed.length > 0
+                  && Date.now() - (attempt.unknownAt ??= Date.now()) >= nativeSignInUnknownMs) {
+                  // agy handed over something this version does not know (a newer agy), printed no
+                  // link and gave nothing it knows since: the person is told now, on every platform.
+                  noBrowser('agy handed an address this version does not know', UNKNOWN_LINK_CAUSE)
                 }
               }
             }, 200)
@@ -1775,8 +1784,11 @@ export function apply(ctx, config = {}, {
           }, nativeSignInWindowMs)
           attempt.window.unref?.()
           publish()
-          if (platform !== 'linux') return
+          if (platform !== 'linux' && platform !== 'darwin') return
           linkTimer = setTimeout(() => {
+            // On macOS agy may open the browser some other way: only a page it did hand over,
+            // with no link after it, says that none will come.
+            if (platform === 'darwin' && attempt.onboarding === undefined) return
             if (attempt.url === undefined) noBrowser(attempt.onboarding === undefined ? 'agy handed no sign-in link' : 'agy handed only its own sign-in page')
           }, nativeSignInLinkMs)
           linkTimer.unref?.()
@@ -1827,8 +1839,9 @@ export function apply(ctx, config = {}, {
       try {
         if (!disposed && attempt.noBrowser !== undefined) {
           nativeSignInErrors.set(id, 'no-browser')
-          ended('failed', 'no sign-in link in time')
-          failedNote('no sign-in link in time')
+          const cause = attempt.noBrowserCause ?? 'no sign-in link in time'
+          ended('failed', cause)
+          failedNote(cause)
           logTerminalHint(spec, id, `the browser did not open (${attempt.noBrowser})`)
           return
         }

@@ -390,6 +390,7 @@ test('a failed attempt says why, from acp-dsh’s fixed cause, and never from CL
     ['no CLI found', 'The coding agent is not ready yet. Check its installation in Settings → Claude Code and Codex, then try again.'],
     ['no sign-in link in time', 'The CLI did not offer a sign-in link in time. Try again.'],
     ['the CLI could not be started', 'The CLI could not be started. Run it once in a terminal, then try again.'],
+    ['sign-in link not known', 'This CLI signs in a new way Automagik does not know yet. Update Automagik, then try again.'],
     ['unsupported sign-in link', 'The CLI returned an old sign-in link. Update it, then try again.'],
     ['short sign-in link unsupported', 'The CLI returned a short sign-in link Automagik cannot use yet. Update Automagik, then try again.'],
     ['the CLI did not confirm the sign-in', 'The CLI did not confirm the sign-in. Try again.'],
