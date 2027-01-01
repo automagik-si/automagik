@@ -32,6 +32,7 @@ import { BRIDGE_NAME, CREDENTIAL_ENV, URL_ENV } from '../src/host/names.js'
 import { writeReceipt } from '../scripts/acp-receipts.mjs'
 import { cliVersionOf, continuityFor, qualificationOf } from '../src/host/qualification.js'
 import { startModelStub } from '../dev/model-stub.mjs'
+import { runHome } from './fixtures/run-home.js'
 
 const SDK_VERSION = JSON.parse(readFileSync(new URL('../node_modules/@agentclientprotocol/sdk/package.json', import.meta.url), 'utf8')).version
 const REAL = [
@@ -138,8 +139,7 @@ for (const real of REAL) {
   test(`real ${spec.defaultName}: on a synthetic backend, native history and a fresh bridge survive a restart`, { skip, timeout: 240_000 }, async (t) => {
     const stub = await startModelStub()
     t.after(() => stub.close())
-    const root = mkdtempSync(join(tmpdir(), 'acp-real-backend-'))
-    t.after(() => rmSync(root, { recursive: true, force: true }))
+    const { root, owned } = runHome(t, 'acp-real-backend-')
     const { env, cwd } = stubHome(root, real.id, stub.url, real.cli)
     const tuple = launchedTuple(real, spec, env)
     const receipt = phases => writeReceipt(process.env.ACP_RECEIPT_DIR, { ...tuple, scenario: 'synthetic-backend', backend: 'loopback-stub', phases })
@@ -149,17 +149,16 @@ for (const real of REAL) {
     const counts = { approvals: 0, dshApprovals: 0, executed: [] }
     const meta = spec.disableBuiltInTools === true ? { sessionMeta: { disableBuiltInTools: true } } : {}
     const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
-    const open = (bridge, continuity) => new AgentRun({
+    const open = (bridge, continuity) => owned(new AgentRun({
       command, args, env: launchEnv, driver, cwd, name: spec.name, provider: real.id, mcpServers: [bridge.server], ...meta, dshTools: true,
       ...(continuity === undefined ? {} : { continuity }), onReady: () => backchannel.announce(bridge.record),
-    })
+    }))
     const step = what => { if (process.env.ACP_REAL_TRACE === '1') process.stderr.write(`[real-backend ${real.id}] ${what} (stub ${stub.requests.length})\n`) }
     const marker = `MK-${randomBytes(3).toString('hex').toUpperCase()}`
 
     // 1. The marker, then one DSH tool call through the bridge.
     const first = await stubBridge(backchannel, ['probe_alpha'], counts)
     const before = open(first)
-    t.after(() => before.dispose())
     await before.start()
     // The level that asks (the strict mode the adapter maps a chat's default to): Auto's
     // server-side check cannot run on a loopback backend.
@@ -188,7 +187,6 @@ for (const real of REAL) {
     const second = await stubBridge(backchannel, ['probe_beta'], counts)
     step('const after = open(')
     const after = open(second, { sessionId: nativeSessionId, methods: ['resume'] })
-    t.after(() => after.dispose())
     await after.start()
     await after.setMode(spec.modeFor({}), { force: true })
     const deadline = Date.now() + 20_000

@@ -9,8 +9,7 @@
 // the checks that need a session say they did not run.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { PROTOCOL_VERSION } from '@agentclientprotocol/sdk/unstable'
@@ -20,6 +19,7 @@ import { AGENTS, launchOf } from '../src/host/agents.js'
 import { Backchannel } from '../src/host/backchannel.js'
 import { BRIDGE_NAME, CREDENTIAL_ENV, URL_ENV, isAuthRequired } from '../src/host/names.js'
 import { writeReceipt } from '../scripts/acp-receipts.mjs'
+import { runHome } from './fixtures/run-home.js'
 
 // The receipt of what this process launched (acp-receipts.mjs): the native driver name and the
 // CLI's own --version, never npm's latest. Written only when ACP_RECEIPT_DIR is set.
@@ -47,8 +47,7 @@ const LEVELS = [{ full: true }, { auto: true }, { sandbox: 'read-only' }, {}]
 
 // A throwaway home: no key or config of the person's own reaches the CLI.
 function home(t, spec, cli) {
-  const root = mkdtempSync(join(tmpdir(), 'acp-real-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const { root, owned } = runHome(t, 'acp-real-')
   for (const dir of ['home', 'config', 'cwd']) mkdirSync(join(root, dir))
   const env = {
     HOME: join(root, 'home'),
@@ -65,7 +64,7 @@ function home(t, spec, cli) {
     DISABLE_UPDATES: '1',
     ...spec.env(cli),
   }
-  return { root, env, cwd: join(root, 'cwd') }
+  return { root, env, cwd: join(root, 'cwd'), owned }
 }
 
 // The bridge's side, as adapter.js sets it up: a credential, the loopback server, one tool.
@@ -91,10 +90,9 @@ for (const real of REAL) {
   const skip = real.cli ? false : `set ${real.names} to run against a real ${spec.defaultName}`
 
   test(`real ${spec.defaultName}: the adapter answers initialize on this client's protocol version`, { skip }, async (t) => {
-    const { env, cwd } = home(t, spec, real.cli)
+    const { env, cwd, owned } = home(t, spec, real.cli)
     const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
-    const run = new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [] })
-    t.after(() => run.dispose())
+    const run = owned(new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [] }))
     let failure
     await run.start().catch((error) => { failure = error })
     const receipt = { ...launched(real, spec, env), advertised: advertisedOf(run.init) }
@@ -126,10 +124,10 @@ for (const real of REAL) {
   })
 
   test(`real ${spec.defaultName}: the bridge is spawned and lists its tools, and a fork and a close answer where the agent needs them`, { skip }, async (t) => {
-    const { env, cwd } = home(t, spec, real.cli)
+    const { env, cwd, owned } = home(t, spec, real.cli)
     const { backchannel, record, server } = await bridge(t)
     const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
-    const run = new AgentRun({
+    const run = owned(new AgentRun({
       command,
       args,
       env: launchEnv,
@@ -140,8 +138,7 @@ for (const real of REAL) {
       ...(spec.disableBuiltInTools === true ? { sessionMeta: { disableBuiltInTools: true } } : {}),
       dshTools: true,
       onReady: () => backchannel.announce(record),
-    })
-    t.after(() => run.dispose())
+    }))
     let failure
     await run.start().catch((error) => { failure = error })
     if (failure !== undefined) {
@@ -162,12 +159,11 @@ for (const real of REAL) {
   // enough; the session must come back on a new process and bind a fresh bridge. No prompt is
   // sent, so a session that never held a turn may be refused: that is recorded, not failed.
   test(`real ${spec.defaultName}: a closed session comes back by resume on a new process with a fresh bridge, or says why not`, { skip }, async (t) => {
-    const { env, cwd } = home(t, spec, real.cli)
+    const { env, cwd, owned } = home(t, spec, real.cli)
     const meta = spec.disableBuiltInTools === true ? { sessionMeta: { disableBuiltInTools: true } } : {}
     const { command, args, env: launchEnv, driver } = launchOf(spec, real.cli, { cliEnv: env })
     const first = await bridge(t)
-    const opened = new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [first.server], ...meta, dshTools: true, onReady: () => first.backchannel.announce(first.record) })
-    t.after(() => opened.dispose())
+    const opened = owned(new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [first.server], ...meta, dshTools: true, onReady: () => first.backchannel.announce(first.record) }))
     let failure
     await opened.start().catch((error) => { failure = error })
     const receipt = launched(real, spec, env)
@@ -181,9 +177,8 @@ for (const real of REAL) {
     opened.dispose()
     first.backchannel.revoke(first.record)
     const second = await bridge(t)
-    const back = new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [second.server], ...meta, dshTools: true,
-      continuity: { sessionId: nativeSessionId, methods: ['resume'] }, onReady: () => second.backchannel.announce(second.record) })
-    t.after(() => back.dispose())
+    const back = owned(new AgentRun({ command, args, env: launchEnv, driver, cwd, name: spec.name, mcpServers: [second.server], ...meta, dshTools: true,
+      continuity: { sessionId: nativeSessionId, methods: ['resume'] }, onReady: () => second.backchannel.announce(second.record) }))
     await back.start().catch((error) => { failure = error })
     const deadline = Date.now() + 15_000
     while (failure === undefined && !second.record.listed && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 50))
